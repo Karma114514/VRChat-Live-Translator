@@ -1,0 +1,13 @@
+data/
+settings.json
+settings.json.tmp
+.env
+.env.*
+dist/
+bin/
+obj/
+.vs/
+*.exe
+*.pdb
+*.zip
+*.log
