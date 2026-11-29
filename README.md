@@ -1,11 +1,13 @@
-# VRC Translate
+# VRChat Live Translator
 
-A Windows app for translating text, speech, and screenshots in VRChat.
+Read translated conversations on a **SteamVR wrist panel**, reply through **VRChat Chatbox or synthesized speech**, and **translate signs and menus** without leaving VR.
 
-**English** · [日本語](#日本語) · [简体中文](#简体中文)
+**[Download for Windows](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** · [Setup](#get-started) · [日本語](#日本語) · [简体中文](#简体中文) · [Contributors](#contributors)
 
 > **One DeepSeek API key. A few minutes to set up.**
 > Translation requires a working API. With a DeepSeek key and some credit, paste the key and click **Test**. The app fills in the rest. The same key covers text translation, speech recognition, screenshot OCR, and Stella playback in supported languages.
+
+![VRChat Live Translator SteamVR wrist panel with a sample English–Japanese conversation and bilingual captions](docs/vrchat-live-translator.png)
 
 ## What you can do
 
@@ -42,7 +44,7 @@ Prices checked November 29, 2026. The weekly example uses the November 27 exchan
 
 ## Get started
 
-1. Download the Windows x64 ZIP from the **[latest release](https://github.com/Karma114514/vrc-translate/releases/latest)**. Extract the folder and run **VRChatTranslator.exe**.
+1. Download the Windows x64 ZIP from the **[latest release](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)**. Extract the folder and run **VRChatTranslator.exe**.
 2. Choose your language. Get a key from the [DeepSeek Platform](https://platform.deepseek.com/api_keys), paste it on the API page, and click **Test**.
 3. Choose two translation languages and try a short sentence. Pick a microphone or listening source when you need one.
 
@@ -56,9 +58,9 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 
 # 日本語
 
-VRChat でテキスト、会話、スクリーンショットを翻訳する Windows アプリです。
+SteamVR の手首パネルで VRChat の会話を字幕で読み、チャットボックスや合成音声で返事ができます。VR に入ったまま看板やメニューも翻訳できます。
 
-[English](#vrc-translate) · **日本語** · [简体中文](#简体中文)
+[English](#vrchat-live-translator) · **日本語** · [简体中文](#简体中文) · [開発協力](#contributors)
 
 > **DeepSeek API キーは1つ。設定は数分。**
 > 翻訳には API の設定が必要です。DeepSeek API キーと利用可能な残高があれば、キーを貼り付けて接続をテストするだけです。同じキーでテキスト翻訳、音声認識、画像の文字認識、対応言語の Stella 読み上げを使えます。
@@ -98,7 +100,7 @@ VRChat でテキスト、会話、スクリーンショットを翻訳する Win
 
 ## 使い始める
 
-1. **[最新リリース](https://github.com/Karma114514/vrc-translate/releases/latest)**から Windows x64 版の ZIP をダウンロードし、フォルダーごと展開して **VRChatTranslator.exe** を起動します。
+1. **[最新リリース](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)**から Windows x64 版の ZIP をダウンロードし、フォルダーごと展開して **VRChatTranslator.exe** を起動します。
 2. 表示言語を選び、[DeepSeek Platform](https://platform.deepseek.com/api_keys) で発行したキーを API の画面に貼り付けてテストします。
 3. 2つの言語を選び、短い文を翻訳してみます。マイクや聞き取りの音源は必要に応じて設定できます。
 
@@ -112,9 +114,9 @@ VRChat でテキスト、会話、スクリーンショットを翻訳する Win
 
 # 简体中文
 
-在 Windows 上翻译 VRChat 里的文字、对话和截图。
+在 SteamVR 手腕面板上看 VRChat 对话的双语字幕，可以用游戏聊天框或合成语音回复。看到看不懂的路牌、菜单，也可以直接在 VR 里截图翻译。
 
-[English](#vrc-translate) · [日本語](#日本語) · **简体中文**
+[English](#vrchat-live-translator) · [日本語](#日本語) · **简体中文** · [贡献者](#contributors)
 
 > **一把 DeepSeek API 密钥，几分钟配好。**
 > 翻译必须配置可用的 API。手上有 DeepSeek 密钥和可用余额时，粘贴密钥、点「测试」就行。文字翻译、语音识别、截图识字和支持语言的 Stella 朗读都用这把密钥。
@@ -154,7 +156,7 @@ VRChat でテキスト、会話、スクリーンショットを翻訳する Win
 
 ## 怎么开始
 
-1. 从 **[最新版本](https://github.com/Karma114514/vrc-translate/releases/latest)** 下载 Windows x64 ZIP，完整解压，打开 **VRChatTranslator.exe**。
+1. 从 **[最新版本](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** 下载 Windows x64 ZIP，完整解压，打开 **VRChatTranslator.exe**。
 2. 选好界面语言，在 API 页粘贴从 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) 申请的密钥，点「测试」。
 3. 选两种语言，先翻一句短句。麦克风和听译来源可以用到时再设置。
 
@@ -163,3 +165,12 @@ VRChat でテキスト、会話、スクリーンショットを翻訳する Win
 **系统和隐私。** 需要 Windows x64 和 .NET Framework 4.8。较旧的 Windows 版本可按播放设备听译，同一个设备上的其他应用声音也可能被采集。密钥保存在本机，需要翻译的文字、音频或截图会发给你配置的服务。其他兼容 API 可在「设置 → 自定义接口」中配置。[Windows 音频捕获](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio 的 VB-CABLE](https://www.vb-cable.com/)
 
 独立项目，使用 MIT 许可证。[更新记录](CHANGELOG.md) · [第三方声明](THIRD-PARTY-NOTICES.txt)
+
+---
+
+## Contributors
+
+| Contributor | Role |
+| --- | --- |
+| [Karma114514](https://github.com/Karma114514) | Project owner, product design, headset testing · プロジェクト管理、設計、実機テスト · 项目维护、功能设计、头显实测 |
+| [GPT (OpenAI Codex)](https://github.com/codex) | AI-assisted development, testing, and documentation · 開発、テスト、文書作成を支援 · 协助开发、测试和文档编写 |
