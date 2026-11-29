@@ -32,7 +32,7 @@ namespace VrLanguage {
                     token.ThrowIfCancellationRequested();
                     cachedAudio.Add(wave);
                 }
-                await PlayWaveAsync(cachedAudio[index++],token).ConfigureAwait(false);
+                await WavePlayback.PlayAsync(cachedAudio[index++],token).ConfigureAwait(false);
             }
         }
 
@@ -51,7 +51,10 @@ namespace VrLanguage {
             }
         }
 
-        static async Task PlayWaveAsync(byte[] wave,CancellationToken token) {
+    }
+
+    internal static class WavePlayback {
+        internal static async Task PlayAsync(byte[] wave,CancellationToken token) {
             using(var stream=new InMemoryRandomAccessStream()) {
                 using(var output=stream.GetOutputStreamAt(0))
                 using(var writer=new DataWriter(output)) {
@@ -82,6 +85,7 @@ namespace VrLanguage {
                         using(token.Register(()=>done.TrySetCanceled())) {
                             token.ThrowIfCancellationRequested();
                             player.Source=source;
+                            token.ThrowIfCancellationRequested();
                             player.Play();
                             await done.Task.ConfigureAwait(false);
                         }
@@ -94,13 +98,13 @@ namespace VrLanguage {
         }
     }
 
-    internal sealed class SpeechButton : Button {
+    internal sealed class SpeechButton : MotionButton {
         bool playing;
         public bool Playing {
             get {return playing;}
             set {
+                if(playing==value) return;
                 playing=value;
-                AccessibleName=value?"停止朗读":"朗读日文";
                 Invalidate();
             }
         }
@@ -110,19 +114,13 @@ namespace VrLanguage {
             var old=graphics.Save();
             try {
                 graphics.SmoothingMode=SmoothingMode.AntiAlias;
-                float size=Math.Min(ClientSize.Width,ClientSize.Height)*0.48f;
-                graphics.TranslateTransform((ClientSize.Width-size)/2,(ClientSize.Height-size)/2);
-                graphics.ScaleTransform(size/24,size/24);
+                float unit=Math.Min(ClientSize.Width,ClientSize.Height)*0.025f;
+                graphics.TranslateTransform(ClientSize.Width/2f,ClientSize.Height/2f);
+                graphics.ScaleTransform(unit,unit);
                 Color color=Enabled?Style.Text:Style.Muted;
-                using(var brush=new SolidBrush(color)) {
-                    if(playing) graphics.FillRectangle(brush,5,5,14,14);
-                    else graphics.FillPolygon(brush,new[]{new Point(2,9),new Point(6,9),new Point(12,4),
-                        new Point(12,20),new Point(6,15),new Point(2,15)});
-                }
-                if(!playing) using(var pen=new Pen(color,1.6f)) {
+                using(var pen=new Pen(color,1.55f)) {
                     pen.StartCap=pen.EndCap=LineCap.Round;
-                    graphics.DrawArc(pen,9,7,9,10,-48,96);
-                    graphics.DrawArc(pen,8,3,15,18,-48,96);
+                    UiGlyph.Draw(graphics,pen,playing?"stop":"read");
                 }
             } finally {graphics.Restore(old);}
         }

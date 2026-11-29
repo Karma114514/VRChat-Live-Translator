@@ -1,0 +1,26 @@
+{
+  "action_sets": [
+    {"name":"/actions/placement","usage":"leftright"},
+    {"name":"/actions/capture","usage":"leftright"}
+  ],
+  "actions": [
+    {"name":"/actions/placement/in/grip","type":"vector1","requirement":"optional"},
+    {"name":"/actions/placement/in/grip_click","type":"boolean","requirement":"optional"},
+    {"name":"/actions/placement/in/hand_pose","type":"pose","requirement":"optional"},
+    {"name":"/actions/capture/in/stick","type":"boolean","requirement":"optional"}
+  ],
+  "default_bindings": [
+    {"controller_type":"oculus_touch","binding_url":"touch-grip.json"}
+  ],
+  "localization": [
+    {
+      "language_tag":"en_US",
+      "/actions/placement":"Overlay placement",
+      "/actions/placement/in/grip":"Grip translation panel",
+      "/actions/placement/in/grip_click":"Grip translation panel (click)",
+      "/actions/placement/in/hand_pose":"Placement hand position",
+      "/actions/capture":"Screenshot shortcut",
+      "/actions/capture/in/stick":"Screenshot thumbstick click"
+    }
+  ]
+}

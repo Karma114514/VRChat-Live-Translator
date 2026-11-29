@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -51,6 +52,11 @@ public sealed class Recorder : IDisposable {
                 devices.Add(new InputDevice { Id=(int)i, Name=caps.name });
         }
         return devices;
+    }
+    internal static InputDevice FindDevice(IEnumerable<InputDevice> devices,int id,string name) {
+        if(id<0||String.IsNullOrWhiteSpace(name)) return null;
+        var named=devices.Where(device=>device.Name==name).ToArray();
+        return named.FirstOrDefault(device=>device.Id==id)??(named.Length==1?named[0]:null);
     }
     static void Check(uint code) { if(code != 0) throw new Exception("麦克风打开或录制失败（" + code + "）。请检查设备选择、连接状态和 Windows 麦克风权限。"); }
     public void Start(int device) {
@@ -112,10 +118,13 @@ public sealed class Recorder : IDisposable {
         lock(pcm) return Wav(pcm.ToArray());
     }
     public static byte[] Wav(byte[] data) {
+        return Wav(data,24000);
+    }
+    internal static byte[] Wav(byte[] data,int rate) {
         using(var stream=new MemoryStream()) using(var writer=new BinaryWriter(stream)) {
             writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(36+data.Length);
             writer.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16); writer.Write((short)1); writer.Write((short)1);
-            writer.Write(24000); writer.Write(48000); writer.Write((short)2); writer.Write((short)16);
+            writer.Write(rate); writer.Write(rate*2); writer.Write((short)2); writer.Write((short)16);
             writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(data.Length); writer.Write(data);
             return stream.ToArray();
         }

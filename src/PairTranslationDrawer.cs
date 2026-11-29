@@ -1,0 +1,120 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace VrLanguage {
+internal sealed partial class PairWindow {
+    readonly MotionTween translationDrawerMotion=new MotionTween();
+    MotionCard translationDrawer;
+    ThemeSwitch drawerAutoTranslate,drawerAutoCopy,drawerOutboundOnly;
+    DrawerDismissFilter translationDrawerFilter;
+
+    void RefreshTranslationOptionsButton() {
+        var title=ui.Get("translationOptionsShort");
+        translationOptionsButton.SetCaption(stacked?"":title,"");
+        Tooltip(translationOptionsButton,title);
+    }
+    void ToggleTranslationDrawer() {
+        if(translationDrawer!=null) {CloseTranslationDrawer();return;}
+        CloseToolsDrawer();
+        var drawer=new MotionCard {BackColor=Style.Panel,Padding=new Padding(13,10,13,10)};
+        var grid=new TableLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=3,
+            BackColor=Style.Panel};
+        for(int row=0;row<3;row++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute,DrawerRowHeight()));
+        drawerAutoTranslate=DrawerSwitch("autoTranslate",ToggleAutomaticTranslation);
+        drawerAutoCopy=DrawerSwitch("automaticCopy",ToggleQuickCopy);
+        drawerOutboundOnly=DrawerSwitch("copyOutboundOnly",ToggleDrawerCopyDirection);
+        grid.Controls.Add(drawerAutoTranslate,0,0);
+        grid.Controls.Add(drawerAutoCopy,0,1);
+        grid.Controls.Add(drawerOutboundOnly,0,2);
+        drawer.Controls.Add(grid);
+        translationDrawer=drawer;
+        Controls.Add(drawer);
+        drawer.BringToFront();
+        translationDrawerFilter=new DrawerDismissFilter(this);
+        Application.AddMessageFilter(translationDrawerFilter);
+        translationOptionsButton.SetIcon("optionsDown");
+        translationOptionsButton.AccessibleDescription=ui.Get("translationOptionsOpened");
+        RefreshTranslationDrawerState();
+        translationDrawerMotion.Run(0,1,130,value=>{
+            if(translationDrawer!=drawer) return;
+            var bounds=TranslationDrawerBounds();bounds.Y+=(int)Math.Round(8*(1-value));
+            drawer.Bounds=bounds;
+        });
+        drawerAutoTranslate.Focus();
+    }
+    ThemeSwitch DrawerSwitch(string title,Action click) {
+        var toggle=new ThemeSwitch {Dock=DockStyle.Fill,Text=ui.Get(title),AutoCheck=false,Margin=Padding.Empty,
+            ForeColor=Style.Text};
+        toggle.Click+=(s,e)=>click();
+        return toggle;
+    }
+    int DrawerRowHeight() {return Math.Max((int)Math.Round(37*DeviceDpi/96.0),Font.Height+12);}
+    Rectangle TranslationDrawerBounds() {
+        var anchor=RectangleToClient(translationOptionsButton.RectangleToScreen(translationOptionsButton.ClientRectangle));
+        int desired=(int)Math.Round(320*DeviceDpi/96.0);
+        foreach(var toggle in new[]{drawerAutoTranslate,drawerAutoCopy,drawerOutboundOnly})
+            desired=Math.Max(desired,TextRenderer.MeasureText(toggle.Text,toggle.Font).Width+70);
+        int width=Math.Min(ClientSize.Width-16,desired);
+        int height=DrawerRowHeight()*(settings.AutoCopy?3:2)+translationDrawer.Padding.Vertical;
+        return new Rectangle(Math.Max(8,Math.Min(anchor.Right-width,ClientSize.Width-width-8)),
+            Math.Max(8,anchor.Top-height-8),width,height);
+    }
+    void RefreshTranslationDrawerState() {
+        drawerAutoTranslate.Checked=settings.TranslateAutomatically;
+        drawerAutoCopy.Checked=settings.AutoCopy;
+        drawerOutboundOnly.Checked=!settings.CopyBothDirections;
+        drawerOutboundOnly.Visible=settings.AutoCopy;
+        translationDrawer.Bounds=TranslationDrawerBounds();
+    }
+    void ToggleAutomaticTranslation() {
+        var next=settings.Clone();
+        next.TranslateAutomatically=!next.TranslateAutomatically;
+        try {next.Save();settings=next;}
+        catch {status.Text=ui.Get("saveFailed");return;}
+        if(!settings.TranslateAutomatically) debounce.Stop();
+        else if(source>=0&&!currentResult&&request==null) Queue();
+        UpdateActions();
+        if(!settings.TranslateAutomatically&&request==null) ShowIdle();
+    }
+    void ToggleDrawerCopyDirection() {
+        var next=settings.Clone();
+        next.AutoCopyBothDirections=!settings.CopyBothDirections;
+        next.AutoCopyDirectionChosen=true;
+        try {next.Save();settings=next;}
+        catch {status.Text=ui.Get("saveFailed");return;}
+        if(!CanCopyResultAutomatically()) romajiCopyTicket=-1;
+        RefreshTranslationDrawerState();
+    }
+    void CloseTranslationDrawer(bool focus=false) {
+        if(translationDrawer==null) return;
+        var drawer=translationDrawer;
+        translationDrawer=null;
+        translationDrawerMotion.Stop();
+        Application.RemoveMessageFilter(translationDrawerFilter);
+        translationDrawerFilter=null;
+        drawer.Dispose();
+        drawerAutoTranslate=drawerAutoCopy=drawerOutboundOnly=null;
+        translationOptionsButton.SetIcon("optionsUp");
+        translationOptionsButton.AccessibleDescription="";
+        if(focus&&translationOptionsButton.CanFocus) translationOptionsButton.Focus();
+    }
+    sealed class DrawerDismissFilter : IMessageFilter {
+        readonly PairWindow owner;
+        internal DrawerDismissFilter(PairWindow owner) {this.owner=owner;}
+        public bool PreFilterMessage(ref Message message) {
+            if(owner.translationDrawer==null) return false;
+            if(message.Msg==0x100&&message.WParam.ToInt32()==(int)Keys.Escape) {
+                owner.CloseTranslationDrawer(true);return true;
+            }
+            if(message.Msg==0x201||message.Msg==0x204||message.Msg==0x207||message.Msg==0xA1) {
+                var point=Control.MousePosition;
+                if(!owner.translationDrawer.RectangleToScreen(owner.translationDrawer.ClientRectangle).Contains(point)&&
+                    !owner.translationOptionsButton.RectangleToScreen(owner.translationOptionsButton.ClientRectangle).Contains(point))
+                    owner.CloseTranslationDrawer();
+            }
+            return false;
+        }
+    }
+}
+}

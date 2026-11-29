@@ -1,0 +1,219 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace VrLanguage {
+internal sealed class MotionPicker : MotionButton {
+    readonly MotionTween reveal=new MotionTween();
+    string[] choices=new string[0];
+    int selected=-1;
+    ToolStripDropDown popup;
+    int anchorCloseTime;
+
+    public event EventHandler SelectedIndexChanged;
+    public event EventHandler SelectionChangeCommitted;
+    public int ChoiceCount { get { return choices.Length; } }
+    public int SelectedIndex {
+        get { return selected; }
+        set {
+            if(value < -1 || value >= choices.Length) throw new ArgumentOutOfRangeException("value");
+            bool changed=selected!=value;
+            selected=value;
+            Text=value<0?"":choices[value];
+            if(changed&&SelectedIndexChanged!=null) SelectedIndexChanged(this,EventArgs.Empty);
+        }
+    }
+    public void SetChoices(string[] labels,int index) {
+        if(popup!=null&&popup.Visible) popup.Close();
+        choices=labels;
+        SelectedIndex=index;
+    }
+    public MotionPicker() {
+        Dock=DockStyle.Fill;
+        Margin=new Padding(4,8,4,8);
+        Padding=new Padding(8,0,24,0);
+        BackColor=Style.Panel;
+        ForeColor=Style.Text;
+        FlatStyle=FlatStyle.Flat;
+        FlatAppearance.BorderColor=DesktopTheme.Current.Border;
+        FlatAppearance.MouseOverBackColor=Style.Panel;
+        FlatAppearance.MouseDownBackColor=Style.Panel;
+        TextAlign=ContentAlignment.MiddleLeft;
+        AutoEllipsis=true;
+        UseMnemonic=false;
+        Cursor=Cursors.Hand;
+    }
+    protected override void OnClick(EventArgs e) {
+        base.OnClick(e);
+        uint since=unchecked((uint)(Environment.TickCount-anchorCloseTime));
+        if(anchorCloseTime!=0&&since<120) {anchorCloseTime=0;return;}
+        OpenMenu();
+    }
+    protected override bool ProcessCmdKey(ref Message message,Keys key) {
+        if(key==Keys.Down||key==Keys.Up||key==(Keys.Alt|Keys.Down)) { OpenMenu();return true; }
+        return base.ProcessCmdKey(ref message,key);
+    }
+    int PickerPixels(int value) {return (int)Math.Round(value*DeviceDpi/96.0);}
+    int RowHeight {get {return Math.Max(PickerPixels(27),Font.Height+PickerPixels(10));}}
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        int x=Width-PickerPixels(15),y=Height/2;
+        bool open=popup!=null&&popup.Visible;
+        int dy=PickerPixels(open?2:-2),side=PickerPixels(4);
+        var graphics=e.Graphics;
+        var original=graphics.SmoothingMode;
+        graphics.SmoothingMode=SmoothingMode.AntiAlias;
+        using(var pen=new Pen(Enabled?Style.Muted:Color.Gray,1.5f*DeviceDpi/96f)) {
+            pen.StartCap=pen.EndCap=LineCap.Round;
+            graphics.DrawLines(pen,new[]{new Point(x-side,y+dy),new Point(x,y-dy),new Point(x+side,y+dy)});
+        }
+        graphics.SmoothingMode=original;
+    }
+
+    void OpenMenu(int requestedPage=-1) {
+        if(!Enabled||choices.Length==0||!Visible) return;
+        if(popup!=null&&popup.Visible) {popup.Close();return;}
+        var anchor=RectangleToScreen(ClientRectangle);
+        var work=Screen.FromRectangle(anchor).WorkingArea;
+        int room=Math.Max(work.Bottom-anchor.Bottom,anchor.Top-work.Top)-PickerPixels(10);
+        int padding=PickerPixels(6),gap=PickerPixels(5);
+        int row=RowHeight;
+        int available=Math.Max(3,(room-padding*2)/row);
+        bool paged=choices.Length>available;
+        int perPage=paged?available-2:choices.Length;
+        int lastPage=(choices.Length-1)/perPage;
+        int page=requestedPage<0?Math.Max(0,selected)/perPage:Math.Max(0,Math.Min(lastPage,requestedPage));
+        int start=page*perPage;
+        int count=Math.Min(perPage,choices.Length-start);
+        int width=Math.Min(work.Width,Math.Max(Width,choices.Max(text=>TextRenderer.MeasureText(text,Font).Width)+PickerPixels(56)));
+        int height=row*(count+(paged?2:0))+padding*2;
+        bool above=anchor.Bottom+height+9>work.Bottom&&anchor.Top-work.Top>work.Bottom-anchor.Bottom;
+        int x=Math.Max(work.Left,Math.Min(anchor.Left,work.Right-width));
+        int y=Math.Max(work.Top,Math.Min(above?anchor.Top-height-gap:anchor.Bottom+gap,work.Bottom-height));
+
+        var menu=BuildMenu(width,height,row,start,count,padding);
+        if(paged) {
+            var previous=PageItem(menu,width-padding*2,row,page,-1,page>0);
+            var next=PageItem(menu,width-padding*2,row,page,1,page<lastPage);
+            menu.Items.Insert(0,previous);
+            menu.Items.Add(next);
+            menu.MouseWheel+=(s,e)=>{
+                int step=e.Delta>0?-1:1;
+                if(page+step>=0&&page+step<=lastPage) MovePage(menu,page+step);
+            };
+        }
+        menu.Closing+=(s,e)=>{
+            if(e.CloseReason==ToolStripDropDownCloseReason.AppClicked&&anchor.Contains(Control.MousePosition))
+                anchorCloseTime=Environment.TickCount;
+        };
+        menu.Closed+=(s,e)=>{
+            if(popup==menu) {
+                popup=null;
+                reveal.Stop();
+                Invalidate();
+            }
+            if(IsHandleCreated&&!IsDisposed) BeginInvoke((Action)(()=>{
+                menu.Dispose();
+                if(e.CloseReason==ToolStripDropDownCloseReason.Keyboard&&popup==null&&CanFocus) Focus();
+            }));
+            else menu.Dispose();
+        };
+        popup=menu;
+        bool animate=MotionTween.Enabled;
+        int offset=PickerPixels(above?7:-7);
+        menu.Opacity=animate?0.50:1;
+        using(var shape=MotionCard.Rounded(new Rectangle(0,0,menu.Width,menu.Height),PickerPixels(9))) menu.Region=new Region(shape);
+        menu.Show(this,PointToClient(new Point(x,y+(animate?offset:0))),ToolStripDropDownDirection.BelowRight);
+        if(selected>=start&&selected<start+count) menu.Items[selected-start+(paged?1:0)].Select();
+        Invalidate();
+        reveal.Run(0,1,155,amount=>{
+            if(popup!=menu||!menu.Visible) return;
+            menu.Opacity=.50+.50*amount;
+            menu.Location=new Point(x,y+(int)Math.Round(offset*(1-amount)));
+        },animate);
+    }
+    ToolStripDropDown BuildMenu(int width,int height,int row,int start,int count,int padding) {
+        var menu=new ToolStripDropDown {AutoSize=false,CanOverflow=false,LayoutStyle=ToolStripLayoutStyle.VerticalStackWithOverflow,
+            Size=new Size(width,height),BackColor=Style.Panel,ForeColor=Style.Text,Font=Font,Padding=new Padding(padding),
+            Renderer=new PickerRenderer()};
+        for(int i=start;i<start+count;i++) {
+            int index=i;
+            var item=new ToolStripMenuItem(choices[i]) {AutoSize=false,Size=new Size(width-padding*2,row),Checked=i==selected,
+                ForeColor=Style.Text,Margin=Padding.Empty,Padding=new Padding(8,0,22,0),TextAlign=ContentAlignment.MiddleLeft};
+            item.Click+=(s,e)=>Commit(index);
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+    ToolStripMenuItem PageItem(ToolStripDropDown menu,int width,int row,int page,int direction,bool active) {
+        var item=new ToolStripMenuItem(direction<0?"↑":"↓") {AutoSize=false,Size=new Size(width,row),
+            Enabled=active,Margin=Padding.Empty,Padding=new Padding(8,0,22,0)};
+        item.Click+=(s,e)=>MovePage(menu,page+direction);
+        return item;
+    }
+    void MovePage(ToolStripDropDown menu,int page) {
+        menu.Close(ToolStripDropDownCloseReason.ItemClicked);
+        if(IsHandleCreated&&!IsDisposed) BeginInvoke((Action)(()=>OpenMenu(page)));
+    }
+    void Commit(int index) {
+        if(popup!=null&&popup.Visible) popup.Close(ToolStripDropDownCloseReason.ItemClicked);
+        if(CanFocus) Focus();
+        if(index==selected) return;
+        SelectedIndex=index;
+        if(SelectionChangeCommitted!=null) SelectionChangeCommitted(this,EventArgs.Empty);
+    }
+    protected override void OnVisibleChanged(EventArgs e) {
+        if(!Visible&&popup!=null) popup.Close();
+        base.OnVisibleChanged(e);
+    }
+    protected override void Dispose(bool disposing) {
+        if(disposing) {
+            if(popup!=null) popup.Close();
+            reveal.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    sealed class PickerRenderer : ToolStripRenderer {
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) { e.Graphics.Clear(DesktopTheme.Current.Button); }
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+            var bounds=new Rectangle(0,0,e.ToolStrip.Width-1,e.ToolStrip.Height-1);
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var outline=MotionCard.Rounded(bounds,9))
+            using(var pen=new Pen(DesktopTheme.Current.Border)) e.Graphics.DrawPath(pen,outline);
+        }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+            var item=(ToolStripMenuItem)e.Item;
+            var rect=Rectangle.Inflate(new Rectangle(Point.Empty,item.Size),-1,-2);
+            if(item.Selected||item.Checked) {
+                using(var path=MotionCard.Rounded(rect,6))
+                using(var fill=new SolidBrush(DesktopTheme.Current.Highlight))
+                    e.Graphics.FillPath(fill,path);
+            }
+            if(item.Checked) {
+                var previous=e.Graphics.Save();
+                try {
+                    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                    e.Graphics.PixelOffsetMode=PixelOffsetMode.Half;
+                    float scale=e.Graphics.DpiX/96f;
+                    e.Graphics.TranslateTransform(item.Width-18*scale,(float)Math.Round(item.Height/2f));
+                    e.Graphics.ScaleTransform(scale,scale);
+                    using(var pen=new Pen(DesktopTheme.Current.Accent,2.25f) {
+                        StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
+                    }) e.Graphics.DrawLines(pen,new[]{new Point(-6,0),new Point(-2,4),new Point(6,-5)});
+                } finally {e.Graphics.Restore(previous);}
+            }
+        }
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) { }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+            float scale=e.Graphics.DpiX/96f;
+            int left=(int)Math.Ceiling(10*scale),right=(int)Math.Ceiling(28*scale);
+            var bounds=new Rectangle(left,0,Math.Max(0,e.Item.Width-left-right),e.Item.Height);
+            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,bounds,e.Item.Enabled?Style.Text:DesktopTheme.Current.Disabled,
+                TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+        }
+    }
+}
+}

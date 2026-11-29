@@ -1,6 +1,10 @@
 data/
 settings.json
 settings.json.tmp
+settings.json.bak
+settings.json.*.tmp
+settings.json.bak.*.tmp
+settings.json.corrupt-*
 .env
 .env.*
 dist/
@@ -11,3 +15,4 @@ obj/
 *.pdb
 *.zip
 *.log
+!src/voice-assets/VBCABLE_Driver_Pack46.zip

@@ -12,29 +12,86 @@ using System.Windows.Forms;
 
 namespace VrLanguage {
 public static class Program {
+#if TRIAL
+    const string InstanceName="Local\\VRCTranslate-Multilingual-Trial";
+#else
+    const string InstanceName="Local\\VRCTranslate";
+#endif
+    internal static readonly string DisplayVersion="v"+typeof(Program).Assembly.GetName().Version.ToString(3);
+    internal static string MainTitle(InterfaceText ui) {
+        return ui.Get("appTitle")+" · "+DisplayVersion;
+    }
+    internal static string SetupTitle(InterfaceText ui) { return ui.Get("appTitle")+" · "+ui.Get("getStarted"); }
     public static EventWaitHandle ShowRequest;
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string className,string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint process);
     [STAThread] public static void Main(string[] args) {
         if(args.Length==1&&args[0]=="--read-screenshot") {Screenshot.ReadClipboardWorker();return;}
+        if(args.Length==1&&(args[0]=="--read-vr-game"||args[0]=="--read-vr-preview")) {
+            VrGameWindow.CaptureWorker(args[0]=="--read-vr-preview");return;
+        }
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        if(args.Length==1&&args[0]=="--preview-setup") {
+            using(var api=new Api())
+            using(var setup=new PairSetupWindow(new Settings(),api,true,persist:false)) setup.ShowDialog();
+            return;
+        }
         bool created;
-        using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\VRCTranslate-Show"))
-        using(var mutex=new Mutex(true,"Local\\VRCTranslate",out created)) {
+        using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,InstanceName+"-Show"))
+        using(var mutex=new Mutex(true,InstanceName,out created)) {
             if(!created) {
-                uint process;var window=FindWindow(null,"VRC翻译");
+                uint process;
+                var window=IntPtr.Zero;
+                foreach(string locale in InterfaceText.Supported) {
+                    var language=new InterfaceText(locale);
+                    window=FindWindow(null,MainTitle(language));
+                    if(window==IntPtr.Zero) window=FindWindow(null,SetupTitle(language));
+                    if(window!=IntPtr.Zero) break;
+                }
                 if(window!=IntPtr.Zero) {GetWindowThreadProcessId(window,out process);AllowSetForegroundWindow(process);}
                 show.Set();return;
             }
             ShowRequest=show;
-            try { Application.Run(new MainWindow()); }
-            catch(Exception) { MessageBox.Show("程序启动失败。请保留程序目录和 data 设置文件，联系我检查。", "VRC翻译"); }
+            var ui=new InterfaceText("");
+            try {
+                string recoveredProfile;
+                var settings=Settings.Load(out recoveredProfile);
+                DesktopTheme.Current=DesktopTheme.FromId(settings.DesktopAppearance);
+                ui=new InterfaceText(settings.InterfaceLanguage);
+                if(recoveredProfile!=null)
+                    MessageBox.Show(ui.Get("settingsRecovered"),MainTitle(ui),MessageBoxButtons.OK,MessageBoxIcon.Information);
+                VoiceCableSetup.TryRecoverInstallationDefaults();
+                using(var api=new Api()) {
+                    if(PairSetupWindow.NeedsOnboarding(settings)) {
+                        using(var setup=new PairSetupWindow(settings,api,true)) {
+                            if(setup.ShowDialog()!=DialogResult.OK) return;
+                            settings=setup.Result;
+                            ui=new InterfaceText(settings.InterfaceLanguage);
+                        }
+                    }
+                    using(var main=new PairWindow(settings,api,show)) {
+                        main.Shown+=(s,e)=>main.BeginInvoke((Action)main.ResumeVoiceOutput);
+                        Application.Run(main);
+                    }
+                }
+            } catch(SettingsFormatException) {
+                if(MessageBox.Show(ui.Get("settingsRecoveryUnavailable"),MainTitle(ui),MessageBoxButtons.YesNo,MessageBoxIcon.Warning)==DialogResult.Yes) {
+                    try {Process.Start(new ProcessStartInfo(Settings.Folder){UseShellExecute=true});}
+                    catch(System.ComponentModel.Win32Exception) {MessageBox.Show(ui.Get("startupFailed"),MainTitle(ui));}
+                }
+            } catch(Exception) {
+                MessageBox.Show(ui.Get("startupFailed"),MainTitle(ui));
+            } finally {
+                VoiceCableSetup.TryRecoverInstallationDefaults();
+            }
         }
     }
 }
 public class InputBox : TextBox {
     public bool Composing {get;private set;}
+    public event EventHandler CompositionStarted;
+    public event EventHandler CompositionEnded;
     public event Action ViewChanged;
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr w,IntPtr l);
     public int FirstLine {get{return (int)SendMessage(Handle,0xce,IntPtr.Zero,IntPtr.Zero);}}
@@ -53,10 +110,16 @@ public class InputBox : TextBox {
         ScrollToLine(FirstLine-steps*(lines<0?PageLines:lines));
     }
     protected override void WndProc(ref Message m) {
-        if(m.Msg==0x10d) Composing=true;
+        if(m.Msg==0x10d) {
+            Composing=true;
+            if(CompositionStarted!=null) CompositionStarted(this,EventArgs.Empty);
+        }
         if(m.Msg==0x20a&&ViewChanged!=null) {ScrollWheel((short)(m.WParam.ToInt64()>>16));return;}
         base.WndProc(ref m);
-        if(m.Msg==0x10e) Composing=false;
+        if(m.Msg==0x10e) {
+            Composing=false;
+            if(CompositionEnded!=null) CompositionEnded(this,EventArgs.Empty);
+        }
         if(ViewChanged!=null&&(m.Msg==0xf||m.Msg==0xb6||m.Msg==0x115||m.Msg==0x5||m.Msg==0x100||m.Msg==0xc||m.Msg==0xb1)) ViewChanged();
     }
 }
@@ -74,50 +137,28 @@ sealed class PremiseBox : TextBox {
 }
 // The native edit control keeps selection, wrapping and IME behavior. This
 // separate thumb reads and scrolls its real display lines, including soft wraps.
-sealed class TextScrollRail : Control {
+sealed class TextScrollRail : ThemeScrollRail {
     readonly InputBox editor;
-    int grabOffset;
-    public TextScrollRail(InputBox editor) {
-        this.editor=editor;DoubleBuffered=true;TabStop=false;Width=18;Dock=DockStyle.Right;
-        BackColor=Style.Panel;Cursor=Cursors.Hand;
-        AccessibleName="垂直滚动条";AccessibleRole=AccessibleRole.ScrollBar;
+    public TextScrollRail(InputBox editor) : base("垂直滚动条",()=>editor.FirstLine,
+        ()=>Math.Max(0,editor.LineCount-editor.PageLines),()=>editor.PageLines,editor.ScrollToLine,editor.ScrollWheel) {
+        this.editor=editor;BackColor=Style.Panel;
         editor.ViewChanged+=RefreshRail;
     }
-    void RefreshRail(){if(!IsDisposed) Invalidate();}
-    Rectangle Thumb() {
-        int count=editor.LineCount,page=editor.PageLines;
-        if(count<=page||Height<2) return Rectangle.Empty;
-        int size=Math.Min(Height-1,Math.Max(22,Height*page/count));
-        int top=(int)Math.Round((Height-size)*Math.Min(1.0,(double)editor.FirstLine/(count-page)));
-        return new Rectangle(3,top,Math.Max(1,Width-6),size);
+    void RefreshRail() {if(!IsDisposed) Invalidate();}
+    protected override void Dispose(bool disposing) {
+        if(disposing) editor.ViewChanged-=RefreshRail;
+        base.Dispose(disposing);
     }
-    protected override void OnPaint(PaintEventArgs e) {
-        var thumb=Thumb();
-        if(thumb.IsEmpty) return;
-        using(var track=new SolidBrush(Style.Background)) e.Graphics.FillRectangle(track,3,0,Width-6,Height);
-        using(var fill=new SolidBrush(Capture?Style.Accent:Color.FromArgb(76,100,123))) e.Graphics.FillRectangle(fill,thumb);
-    }
-    protected override void OnMouseDown(MouseEventArgs e) {
-        if(e.Button!=MouseButtons.Left) return;
-        var thumb=Thumb();if(thumb.IsEmpty)return;
-        grabOffset=thumb.Contains(e.Location)?e.Y-thumb.Top:thumb.Height/2;
-        Capture=true;DragTo(e.Y);Invalidate();
-    }
-    void DragTo(int y) {
-        var thumb=Thumb();if(thumb.IsEmpty)return;
-        double pos=(double)(y-grabOffset)/Math.Max(1,Height-thumb.Height);
-        editor.ScrollToLine((int)Math.Round(Math.Max(0,Math.Min(1,pos))*(editor.LineCount-editor.PageLines)));
-    }
-    protected override void OnMouseMove(MouseEventArgs e){if(Capture)DragTo(e.Y);}
-    protected override void OnMouseUp(MouseEventArgs e){Capture=false;Invalidate();}
-    protected override void OnMouseWheel(MouseEventArgs e){editor.ScrollWheel(e.Delta);}
-    protected override void Dispose(bool disposing){if(disposing)editor.ViewChanged-=RefreshRail;base.Dispose(disposing);}
 }
 public static class Style {
-    public static Color Background=Color.FromArgb(18,24,35), Panel=Color.FromArgb(28,37,51), Text=Color.FromArgb(237,242,249), Muted=Color.FromArgb(160,178,199), Accent=Color.FromArgb(65,160,190);
+    public static Color Background { get { return DesktopTheme.Current.Background; } }
+    public static Color Panel { get { return DesktopTheme.Current.Panel; } }
+    public static Color Text { get { return DesktopTheme.Current.Text; } }
+    public static Color Muted { get { return DesktopTheme.Current.Muted; } }
+    public static Color Accent { get { return DesktopTheme.Current.Accent; } }
     public static Button Button(string text, Action click) {
-        var b=new Button {Text=text, AutoSize=false, Width=160, Height=48, FlatStyle=FlatStyle.Flat, BackColor=Panel, ForeColor=Text, Margin=new Padding(4), Cursor=Cursors.Hand};
-        b.FlatAppearance.BorderColor=Color.FromArgb(65,84,105); b.Click+=(s,e)=>click(); return b;
+        var b=new MotionButton {Text=text, AutoSize=false, Width=160, Height=48, FlatStyle=FlatStyle.Flat, BackColor=DesktopTheme.Current.Button, ForeColor=Text, Margin=new Padding(4), Cursor=Cursors.Hand};
+        b.FlatAppearance.BorderColor=DesktopTheme.Current.Border; b.Click+=(s,e)=>click(); return b;
     }
     public static TextBox Box(bool readOnly, float size) {
         return new InputBox { Multiline=true, ReadOnly=readOnly, Dock=DockStyle.Fill, Font=new Font("Microsoft YaHei UI",size), BackColor=Panel, ForeColor=Text, BorderStyle=BorderStyle.None, ScrollBars=ScrollBars.None, MaxLength=Int32.MaxValue, Margin=new Padding(10), AcceptsReturn=true };
@@ -173,8 +214,8 @@ public class MainWindow : Form {
         api=injectedApi??new Api();
         writeClipboard=clipboardWriter??(text=>Clipboard.SetText(text,TextDataFormat.UnicodeText));
         settings=overrideSettings ?? Settings.Load();
-        if(!settings.Translation.IsConfigured) status.Text="请先在设置中配置文字翻译接口。";
-        Text="VRC翻译"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); ClientSize=new Size(1000,930); MinimumSize=new Size(860,830); StartPosition=FormStartPosition.CenterScreen;
+        if(!settings.Translation.IsConfigured) status.Text="首次使用，请点「快速开始」配置。";
+        Text=Program.MainTitle(new InterfaceText("zh-Hans")); Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); ClientSize=new Size(1000,930); MinimumSize=new Size(860,830); StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Microsoft YaHei UI",12); BackColor=Style.Background; ForeColor=Style.Text; AutoScaleMode=AutoScaleMode.Dpi;
         var root=new TableLayoutPanel {Dock=DockStyle.Fill, ColumnCount=1,RowCount=6,Padding=new Padding(22)};
         root.RowStyles.Add(new RowStyle(SizeType.Percent,30)); root.RowStyles.Add(new RowStyle(SizeType.Percent,35)); root.RowStyles.Add(new RowStyle(SizeType.Percent,35));
@@ -227,7 +268,7 @@ public class MainWindow : Form {
         var automatic=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=new Padding(4,0,4,0)};
         automatic.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));automatic.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
         automatic.RowStyles.Add(new RowStyle(SizeType.Percent,50));automatic.RowStyles.Add(new RowStyle(SizeType.Percent,50));
-        autoCopy=new CheckBox {Text="自动复制",Appearance=Appearance.Button,FlatStyle=FlatStyle.Flat,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Checked=settings.AutoCopy,Margin=new Padding(2)};
+        autoCopy=new ThemeSwitch {Text="自动复制",Dock=DockStyle.Fill,Checked=settings.AutoCopy,Margin=new Padding(2)};
         autoJa=new RadioButton {Text="日文",Appearance=Appearance.Button,FlatStyle=FlatStyle.Flat,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Checked=settings.AutoCopyTarget!="romaji",Margin=new Padding(2)};
         autoRo=new RadioButton {Text="罗马文",Appearance=Appearance.Button,FlatStyle=FlatStyle.Flat,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Checked=settings.AutoCopyTarget=="romaji",Margin=new Padding(2)};
         automatic.Controls.Add(autoCopy,0,0);automatic.SetColumnSpan(autoCopy,2);automatic.Controls.Add(autoJa,0,1);automatic.Controls.Add(autoRo,1,1);
@@ -292,7 +333,7 @@ public class MainWindow : Form {
         if(buttonText!=null) {button=Style.Button(buttonText,()=>{});button.Dock=DockStyle.Fill;button.Font=new Font(Font.FontFamily,box==source?12:16,FontStyle.Bold);button.BackColor=Color.FromArgb(42,66,83);panel.Controls.Add(button,box==japanese?2:1,0);}
         if(box==japanese) {
             speakJapanese=new SpeechButton {Dock=DockStyle.Fill,FlatStyle=FlatStyle.Flat,BackColor=Style.Panel,
-                Margin=new Padding(4,10,4,10),Cursor=Cursors.Hand,Playing=false};
+                Margin=new Padding(4,10,4,10),Cursor=Cursors.Hand,AccessibleName="朗读日文"};
             speakJapanese.FlatAppearance.BorderColor=Color.FromArgb(65,84,105);
             speakJapanese.Click+=(s,e)=>ToggleJapaneseSpeech();
             speechHint.SetToolTip(speakJapanese,"朗读日文");
@@ -301,7 +342,7 @@ public class MainWindow : Form {
         if(box==source) {
             copyZh=Style.Button("复制原文",()=>Copy(source));copyZh.Dock=DockStyle.Fill;copyZh.Font=new Font(Font.FontFamily,15,FontStyle.Bold);copyZh.BackColor=Color.FromArgb(42,66,83);panel.Controls.Add(copyZh,2,0);
             clear=Style.Button("清除",ClearAll);clear.Dock=DockStyle.Fill;panel.Controls.Add(clear,3,0);
-            configure=Style.Button("设置",OpenSettings);configure.Dock=DockStyle.Fill;panel.Controls.Add(configure,4,0);
+            configure=Style.Button(settings.Translation.IsConfigured?"设置":"快速开始",OpenSettings);configure.Dock=DockStyle.Fill;panel.Controls.Add(configure,4,0);
         }
         Control editor=Style.Scrollable(box);panel.Controls.Add(editor,0,1);panel.SetColumnSpan(editor,panel.ColumnCount);return panel;
     }
@@ -314,6 +355,7 @@ public class MainWindow : Form {
         var playback=new CancellationTokenSource();
         speechPlayback=playback;
         speakJapanese.Playing=true;
+        speakJapanese.AccessibleName="停止朗读";
         speechHint.SetToolTip(speakJapanese,"停止朗读");
         try {
             await japaneseSpeech.PlayAsync(api,settings,japanese.Text,playback.Token);
@@ -327,6 +369,7 @@ public class MainWindow : Form {
             playback.Dispose();
             if(!closing) {
                 speakJapanese.Playing=false;
+                speakJapanese.AccessibleName="朗读日文";
                 speechHint.SetToolTip(speakJapanese,"朗读日文");
                 UpdateControls();
             }
@@ -470,10 +513,22 @@ public class MainWindow : Form {
         if(busy||recorder!=null) return;
         StopPending();UpdateControls();
         modal=true;
-        using(var dialog=new SettingsWindow(settings)) {
-            if(dialog.ShowDialog(this)==DialogResult.OK) {settings=dialog.Result; InvalidateResults(); status.Text="设置已保存";RegisterScreenshotKey();}
-        }
-        modal=false;UpdateControls();
+        bool changed=false;
+        try {
+            DialogResult choice;
+            using(var quick=new QuickSetupWindow(settings,api)) {
+                choice=quick.ShowDialog(this);
+                if(quick.Saved) {settings=quick.Result;changed=true;}
+            }
+            if(choice==DialogResult.Retry) using(var advanced=new SettingsWindow(settings)) {
+                if(advanced.ShowDialog(this)==DialogResult.OK) {settings=advanced.Result;changed=true;}
+            }
+            if(changed) {
+                InvalidateResults();
+                configure.Text=settings.Translation.IsConfigured?"设置":"快速开始";
+                status.Text="设置已保存";RegisterScreenshotKey();
+            }
+        } finally {modal=false;UpdateControls();}
     }
     void Copy(TextBox box) {
         if(busy||recorder!=null||String.IsNullOrWhiteSpace(box.Text)) return;
@@ -730,19 +785,18 @@ public class SettingsWindow : Form {
     public SettingsWindow(Settings initial) {
         Result=initial.Clone(); Text="VRC翻译 · 设置"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); ClientSize=new Size(900,840); MinimumSize=new Size(870,800); StartPosition=FormStartPosition.CenterParent;
         BackColor=Style.Background; ForeColor=Style.Text; Font=new Font("Microsoft YaHei UI",11); AutoScaleMode=AutoScaleMode.Dpi;
-        var tabs=new TabControl {Dock=DockStyle.Fill,Padding=new Point(24,12)};
+        var tabs=new ThemeTabs();
         translation=new EndpointEditor("文字翻译",Result.Translation,"/v1/chat/completions",false);
         recognition=new EndpointEditor("语音识别",Result.Recognition,"/v1/audio/transcriptions",false);
         ocr=new EndpointEditor("截图识字",Result.Ocr,"/v1/chat/completions",false);
         speech=new EndpointEditor("日文朗读",Result.Speech,"/v1/audio/speech",true);
-        foreach(var editor in new[]{translation,recognition,ocr,speech}) tabs.TabPages.Add(editor);
-        var audioTab=new TabPage("麦克风") {BackColor=Style.Background};var promptTab=new TabPage("翻译提示词") {BackColor=Style.Background};
-        tabs.TabPages.Add(audioTab);tabs.TabPages.Add(promptTab);
-        var captureTab=new TabPage("截图选项") {BackColor=Style.Background};tabs.TabPages.Add(captureTab);
+        var audioTab=new Panel {Text="麦克风"};var promptTab=new Panel {Text="翻译提示词"};
+        var captureTab=new Panel {Text="截图选项"};
+        tabs.AddPages(translation,recognition,ocr,speech,audioTab,promptTab,captureTab);
         var captureLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(24)};
         foreach(int height in new[]{52,52}) captureLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,height));captureLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));captureTab.Controls.Add(captureLayout);
-        screenshotEnabled=new CheckBox {Text="启用截图翻译（F8 或主界面按钮）",Checked=Result.ScreenshotEnabled,AutoSize=true,ForeColor=Style.Text};captureLayout.Controls.Add(screenshotEnabled,0,0);
-        watchPrint=new CheckBox {Text="也自动处理 Print Screen 框选的新截图",Checked=Result.WatchPrintScreen,AutoSize=true,ForeColor=Style.Text};captureLayout.Controls.Add(watchPrint,0,1);
+        screenshotEnabled=new ThemeSwitch {Text="启用截图翻译（F8 或主界面按钮）",Checked=Result.ScreenshotEnabled,Dock=DockStyle.Fill};captureLayout.Controls.Add(screenshotEnabled,0,0);
+        watchPrint=new ThemeSwitch {Text="也自动处理 Print Screen 框选的新截图",Checked=Result.WatchPrintScreen,Dock=DockStyle.Fill};captureLayout.Controls.Add(watchPrint,0,1);
         captureLayout.Controls.Add(Style.Label("只向已配置的截图识字接口提交本次框选的图片。\n识别出的文字会送到文字翻译接口。",11,Style.Muted),0,2);
         var outer=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Padding=new Padding(12)};
         outer.RowStyles.Add(new RowStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,64));Controls.Add(outer);outer.Controls.Add(tabs,0,0);
@@ -790,33 +844,37 @@ public class SettingsWindow : Form {
         catch {MessageBox.Show(this,"保存失败，请检查当前 Windows 用户的配置目录是否可写。","设置");}
     }
 
-    sealed class EndpointEditor : TabPage {
+    internal sealed class EndpointEditor : Panel {
         readonly EndpointSettings saved;
         readonly TextBox url,model,key,voice;
         readonly CheckBox removeKey;
-        readonly string route;
+        readonly InterfaceText ui;
 
-        public EndpointEditor(string title,EndpointSettings saved,string route,bool hasVoice) : base(title) {
-            this.saved=saved;this.route=route;BackColor=Style.Background;
-            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,AutoScroll=true,Padding=new Padding(24)};
-            Controls.Add(layout);
+        public EndpointEditor(string title,EndpointSettings saved,string route,bool hasVoice,InterfaceText language=null) {
+            this.saved=saved;ui=language??new InterfaceText("zh-Hans");Text=title;BackColor=Style.Background;
+            var layout=new TableLayoutPanel {AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,Padding=new Padding(24)};
+            Controls.Add(new ThemeScrollView(layout,ui.Get("verticalScrollbar")));
             url=Field(saved.Url);
             model=Field(saved.Model);
             key=Field("");key.UseSystemPasswordChar=true;
-            removeKey=new CheckBox {Text="清除已保存的密钥",AutoSize=true,ForeColor=Style.Text};
-            Add(layout,Style.Label("OpenAI 兼容接口 · "+route,13,Style.Text),44);
-            Add(layout,Row("完整接口地址",url),46);
-            Add(layout,Row("模型名称",model),46);
-            Add(layout,Row("API 密钥",key),46);
+            removeKey=new ThemeSwitch {Text=ui.Get("removeKey"),Dock=DockStyle.Fill};
+            Add(layout,Style.Label(ui.Get("compatibleEndpoint",route),13,Style.Text),44);
+            Add(layout,Row(ui.Get("endpointUrl"),PairUi.CardField(url)),46);
+            Add(layout,Row(ui.Get("modelName"),PairUi.CardField(model)),46);
+            Add(layout,Row(ui.Get("apiKey"),PairUi.CardField(key)),46);
             Add(layout,removeKey,36);
             if(hasVoice) {
                 voice=Field(saved.Voice);
-                Add(layout,Row("音色名称",voice),46);
+                Add(layout,Row(ui.Get("voiceName"),PairUi.CardField(voice)),46);
             }
-            Add(layout,Style.Label((String.IsNullOrEmpty(saved.EncryptedKey)?"当前没有已保存的密钥。":"当前已保存密钥。")+" 无需鉴权的本机接口可留空。\n更换服务地址的域名、协议或端口后，请重新填写对应密钥。",11,Style.Muted),75);
+            var note=ui.Get(String.IsNullOrEmpty(saved.EncryptedKey)?"keyNotSaved":"keySaved");
+            var noteLabel=Style.Label(note+"\n"+ui.Get("endpointKeyNote"),10,Style.Muted);
+            noteLabel.AutoSize=false;
+            noteLabel.Dock=DockStyle.Fill;
+            Add(layout,noteLabel,105);
         }
         static TextBox Field(string value) {
-            return new TextBox {Text=value,Dock=DockStyle.Fill,BackColor=Style.Panel,ForeColor=Style.Text,BorderStyle=BorderStyle.FixedSingle};
+            return new TextBox {Text=value,Dock=DockStyle.Fill,BackColor=Style.Panel,ForeColor=Style.Text,BorderStyle=BorderStyle.None};
         }
         static void Add(TableLayoutPanel layout,Control value,int height) {
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
@@ -824,12 +882,13 @@ public class SettingsWindow : Form {
         }
         public EndpointSettings Read() {
             var next=new EndpointSettings {Url=url.Text.Trim(),Model=model.Text.Trim(),Voice=voice==null?"":voice.Text.Trim()};
+            if(String.Equals(next.Url,saved.Url,StringComparison.OrdinalIgnoreCase)) next.Protocol=saved.Protocol;
             if(next.Url.Length==0&&next.Model.Length==0&&next.Voice.Length==0&&String.IsNullOrWhiteSpace(key.Text)) return next;
             Uri current,prior;
             if(!EndpointSettings.TryUrl(next.Url,out current))
-                throw new InvalidOperationException(Text+"需要 HTTPS 完整接口地址。本机回环地址允许 HTTP。");
+                throw new InvalidOperationException(ui.Get("endpointRequired"));
             if(next.Model.Length==0||(voice!=null&&next.Voice.Length==0))
-                throw new InvalidOperationException("请填写"+Text+"的模型"+(voice==null?"。":"和音色。"));
+                throw new InvalidOperationException(ui.Get(voice==null?"modelRequired":"modelAndVoiceRequired"));
             if(String.IsNullOrWhiteSpace(key.Text)) {
                 if(!removeKey.Checked&&EndpointSettings.TryUrl(saved.Url,out prior)&&
                     current.GetLeftPart(UriPartial.Authority)==prior.GetLeftPart(UriPartial.Authority))

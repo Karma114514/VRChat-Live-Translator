@@ -1,0 +1,31 @@
+{
+  "controller_type":"oculus_touch",
+  "name":"VRC Translate placement",
+  "description":"Read the side grips while positioning the translation panel.",
+  "bindings":{
+    "/actions/placement":{
+      "poses":[
+        {"path":"/user/hand/left/pose/raw","output":"/actions/placement/in/hand_pose"},
+        {"path":"/user/hand/right/pose/raw","output":"/actions/placement/in/hand_pose"}
+      ],
+      "sources":[
+        {
+          "path":"/user/hand/left/input/grip",
+          "mode":"trigger",
+          "inputs":{"pull":{"output":"/actions/placement/in/grip"},"click":{"output":"/actions/placement/in/grip_click"}}
+        },
+        {
+          "path":"/user/hand/right/input/grip",
+          "mode":"trigger",
+          "inputs":{"pull":{"output":"/actions/placement/in/grip"},"click":{"output":"/actions/placement/in/grip_click"}}
+        }
+      ]
+    },
+    "/actions/capture":{
+      "sources":[
+        {"path":"/user/hand/left/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"}}},
+        {"path":"/user/hand/right/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"}}}
+      ]
+    }
+  }
+}
