@@ -64,6 +64,7 @@ internal sealed partial class PairWindow {
     void InitializeVoice() {
         record.Click+=(s,e)=>ToggleRecording();
         voiceTick.Tick+=(s,e)=>{
+            if(record.Visible&&record.RecordingWave&&MotionTween.Enabled) record.Invalidate();
             var session=voice;
             if(session==null||session.Capture==null||!session.CanStop) return;
             if(Recorder.ShouldFinish(session.Clock.Elapsed.TotalSeconds,session.Capture.Finished)) {
@@ -113,6 +114,8 @@ internal sealed partial class PairWindow {
         if(resourcesDisposed) return;
         bool canStop=voice!=null&&voice.CanStop;
         record.Enabled=canStop||voice==null;
+        record.RecordingWave=canStop;
+        if(canStop) record.Invalidate();
         record.SetIcon(canStop?"stop":"microphone");
         record.BackColor=canStop?DesktopTheme.Current.Recording:DesktopTheme.Current.Button;
         record.ForeColor=canStop?DesktopTheme.Current.OnRecording:Style.Text;
@@ -124,8 +127,8 @@ internal sealed partial class PairWindow {
         UpdateRecordCaption();
     }
     void UpdateRecordCaption() {
-        record.SetCaption(compactRail?"":ui.Get(voice!=null&&voice.CanStop?"stopRecording":"recordTool"),
-            compactRail?"":DesktopShortcutText(DesktopShortcutAction.Record));
+        record.SetCaption(stacked?"":ui.Get(voice!=null&&voice.CanStop?"stopRecording":"recordTool"),
+            stacked?"":DesktopShortcutText(DesktopShortcutAction.Record));
     }
     void ShowVoiceChoices(string transcript,bool fromScreenshot=false) {
         if(transcript==null||fromScreenshot) pendingDirectionVoiceArm=-1;

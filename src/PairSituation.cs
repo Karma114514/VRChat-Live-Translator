@@ -58,7 +58,7 @@ internal sealed partial class PairWindow {
         bool canClear=editors[0].TextLength>0||editors[1].TextLength>0||voice!=null||pendingVoiceText!=null||screenshotOperation!=null;
         for(int i=0;i<2;i++) {
             situationColumns[i].Width=i==original?42:0;
-            clearColumns[i].Width=i==original?34:0;
+            clearColumns[i].Width=0;
             situationRows[i].Height=i==original&&situationOpen?45:0;
             situationButtons[i].Visible=i==original;
             clearSource[i].Visible=i==original;clearSource[i].Enabled=canClear;

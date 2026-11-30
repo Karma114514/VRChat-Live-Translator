@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,17 +40,71 @@ internal static partial class ListenCapture {
         return FindProcess("VRChat");
     }
     internal static int FindProcess(string name) {
-        int id=0;
+        if(String.IsNullOrWhiteSpace(name)) return 0;
+        name=name.Trim();
+        if(name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)) name=name.Substring(0,name.Length-4);
+        var candidates=new Dictionary<int,ProcessCandidate>();
         var list=Process.GetProcessesByName(name);
         try {
             foreach(var process in list) {
-                try {if(!process.HasExited&&process.SessionId==CurrentSession&&process.Id>id) id=process.Id;}
-                catch(InvalidOperationException) { /* The game exited during enumeration. */ }
+                try {
+                    if(process.HasExited||process.SessionId!=CurrentSession) continue;
+                    candidates[process.Id]=new ProcessCandidate(process.StartTime,process.MainWindowHandle!=IntPtr.Zero);
+                } catch(InvalidOperationException) { /* The app exited during enumeration. */ }
                 catch(Win32Exception) { /* The process is unavailable to this session. */ }
             }
         } finally {foreach(var process in list) process.Dispose();}
-        return id;
+        if(candidates.Count<=1) return candidates.Keys.FirstOrDefault();
+        var parents=ProcessParents();
+        return ChooseProcessRoot(candidates,parents);
     }
+    internal struct ProcessCandidate {
+        internal readonly DateTime Started;
+        internal readonly bool HasWindow;
+        internal ProcessCandidate(DateTime started,bool hasWindow) {Started=started;HasWindow=hasWindow;}
+    }
+    internal static int ChooseProcessRoot(Dictionary<int,ProcessCandidate> candidates,Dictionary<int,int> parents) {
+        // Chrome, Firefox and other multi-process apps reuse the executable for their workers.
+        // Windows loopback includes descendants of the selected PID, so attach to a root.
+        return candidates.Where(candidate=>!HasMatchingAncestor(candidate.Key,candidate.Value.Started,candidates,parents))
+            .OrderByDescending(candidate=>candidate.Value.HasWindow).ThenBy(candidate=>candidate.Value.Started)
+            .ThenBy(candidate=>candidate.Key).Select(candidate=>candidate.Key).FirstOrDefault();
+    }
+    static bool HasMatchingAncestor(int pid,DateTime started,Dictionary<int,ProcessCandidate> candidates,Dictionary<int,int> parents) {
+        var visited=new HashSet<int> {pid};
+        int parent;
+        while(parents.TryGetValue(pid,out parent)&&parent>0&&visited.Add(parent)) {
+            ProcessCandidate ancestor;
+            if(candidates.TryGetValue(parent,out ancestor)) return ancestor.Started<=started;
+            pid=parent;
+        }
+        return false;
+    }
+    static Dictionary<int,int> ProcessParents() {
+        var parents=new Dictionary<int,int>();
+        var snapshot=CreateToolhelp32Snapshot(2,0); // TH32CS_SNAPPROCESS
+        if(snapshot==new IntPtr(-1)) return parents;
+        try {
+            var entry=new ProcessEntry {Size=(uint)Marshal.SizeOf(typeof(ProcessEntry))};
+            if(Process32First(snapshot,ref entry)) {
+                do {parents[(int)entry.Pid]=(int)entry.ParentPid;} while(Process32Next(snapshot,ref entry));
+            }
+        } finally {CloseHandle(snapshot);}
+        return parents;
+    }
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct ProcessEntry {
+        internal uint Size,Usage,Pid;
+        internal UIntPtr DefaultHeap;
+        internal uint ModuleId,Threads,ParentPid;
+        internal int BasePriority;
+        internal uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] internal string Name;
+    }
+    [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags,uint pid);
+    [DllImport("kernel32.dll",EntryPoint="Process32FirstW")] static extern bool Process32First(IntPtr snapshot,ref ProcessEntry entry);
+    [DllImport("kernel32.dll",EntryPoint="Process32NextW")] static extern bool Process32Next(IntPtr snapshot,ref ProcessEntry entry);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     internal static string[] Processes() {
         var names=new SortedSet<string>(StringComparer.CurrentCultureIgnoreCase);
         int self;

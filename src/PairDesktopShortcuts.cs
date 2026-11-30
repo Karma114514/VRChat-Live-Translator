@@ -104,7 +104,7 @@ internal sealed partial class PairWindow {
             case DesktopShortcutAction.Screenshot: BeginScreenshot();break;
             case DesktopShortcutAction.Listen:
                 if(listenSession==null&&(!IsListenSourceSaved()||!settings.Translation.IsConfigured||!HasVoiceProvider()))
-                    OpenListening();
+                    SetListeningExpanded(true);
                 ToggleListening();
                 break;
         }

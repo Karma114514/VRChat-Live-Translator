@@ -29,8 +29,8 @@ internal sealed partial class PairWindow {
         UpdateCaptureCaption();
     }
     void UpdateCaptureCaption() {
-        captureButton.SetCaption(compactRail?"":ui.Get("screenshotTranslate"),
-            compactRail?"":DesktopShortcutText(DesktopShortcutAction.Screenshot));
+        captureButton.SetCaption(stacked?"":ui.Get("screenshotTranslate"),
+            stacked?"":DesktopShortcutText(DesktopShortcutAction.Screenshot));
     }
     void CancelScreenshot() {
         var pending=screenshotOperation;

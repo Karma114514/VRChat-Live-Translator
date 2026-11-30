@@ -6,6 +6,58 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace VrLanguage {
+internal static class WindowReveal {
+    internal static void Prepare(Form form,bool slide) {
+        var tween=new MotionTween();
+        form.Load+=(s,e)=>{if(form.TopLevel) form.Opacity=0;};
+        form.Shown+=(s,e)=>{
+            if(!form.TopLevel||form.IsDisposed) return;
+            form.PerformLayout();
+            form.Invalidate(true);
+            form.Update();
+            var final=form.Location;
+            int distance=slide?Math.Max(1,8*form.DeviceDpi/96):0;
+            tween.Run(0,1,slide?250:180,value=>{
+                if(form.IsDisposed) return;
+                if(distance!=0) form.Location=new Point(final.X,final.Y+(int)Math.Round(distance*(1-value)));
+                form.Opacity=value;
+            });
+        };
+        form.Disposed+=(s,e)=>tween.Dispose();
+    }
+}
+internal sealed class PaintLayout : TableLayoutPanel {
+    internal PaintLayout() {DoubleBuffered=true;ResizeRedraw=true;}
+}
+internal sealed class TranslationLayout : TableLayoutPanel {
+    bool arranging;
+    internal TranslationLayout() {DoubleBuffered=true;ResizeRedraw=true;}
+    protected override void OnLayout(LayoutEventArgs args) {
+        if(arranging||RowStyles.Count!=5) return;
+        arranging=true;
+        try {
+            int remaining=Math.Max(0,ClientSize.Height-Padding.Vertical);
+            float weight=0;
+            foreach(RowStyle row in RowStyles) {
+                if(row.SizeType==SizeType.Absolute) remaining-=(int)row.Height;
+                else weight+=row.Height;
+            }
+            int y=Padding.Top;
+            for(int i=0;i<RowStyles.Count;i++) {
+                var row=RowStyles[i];
+                int height=row.SizeType==SizeType.Absolute?(int)row.Height:
+                    weight<=0?0:(int)(Math.Max(0,remaining)*row.Height/weight);
+                foreach(Control child in Controls) if(height>0&&GetRow(child)==i) {
+                    var margin=child.Margin;
+                    child.Bounds=new Rectangle(Padding.Left+margin.Left,y+margin.Top,
+                        Math.Max(0,ClientSize.Width-Padding.Horizontal-margin.Horizontal),Math.Max(0,height-margin.Vertical));
+                }
+                y+=height;
+            }
+            Invalidate();
+        } finally {arranging=false;}
+    }
+}
 internal sealed class MotionTween : IDisposable {
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action,uint size,out int value,uint flags);
     readonly Timer clock=new Timer { Interval=15 };
@@ -15,8 +67,10 @@ internal sealed class MotionTween : IDisposable {
     int duration;
 
     public MotionTween() { clock.Tick+=(s,e)=>Advance(); }
+    internal static bool Reduced;
     internal static bool Enabled {
         get {
+            if(Reduced) return false;
             int value;
             return !SystemParametersInfo(0x1042,0,out value,0)||value!=0; // SPI_GETCLIENTAREAANIMATION
         }
@@ -46,6 +100,7 @@ internal class MotionButton : Button {
     float tint;
     bool hovered;
     public int CornerRadius { get; set; }
+    public MotionButton() {DoubleBuffered=true;ResizeRedraw=true;}
 
     void Tint(float target,int milliseconds) {
         if(IsDisposed) return;
@@ -92,7 +147,7 @@ internal class MotionButton : Button {
 internal sealed class MotionCard : Panel {
     readonly MotionTween motion=new MotionTween();
     float accent;
-    public MotionCard() {DoubleBuffered=true;}
+    public MotionCard() {DoubleBuffered=true;ResizeRedraw=true;}
     public void Pulse() {
         if(!Visible||!MotionTween.Enabled) return;
         motion.Run(1,0,365,amount=>{accent=amount;Invalidate();});

@@ -49,6 +49,7 @@ internal static class PairUi {
         form.Font=new Font("Microsoft YaHei UI",11);
         form.AutoScaleMode=AutoScaleMode.Dpi;
         form.HandleCreated+=(s,e)=>DesktopTheme.Current.ApplyCaption(form);
+        if(form.FormBorderStyle!=FormBorderStyle.None) WindowReveal.Prepare(form,!(form is PairWindow));
     }
     public static Button Action(string text,Action click) {
         var button=(MotionButton)Style.Button(text,click);
@@ -80,6 +81,7 @@ internal sealed class PairSetupWindow : Form {
     readonly Label microphoneLabel=Style.Label("",11,Style.Text);
     readonly Label status=Style.Label("",10,Style.Muted);
     Label versionLabel;
+    readonly ThemeSwitch reduceMotion=new ThemeSwitch {Dock=DockStyle.Fill};
     readonly Button help,primary,secondary,advanced,next,back,retryProvider;
     readonly TableLayoutPanel providerPage,languagePage;
     ThemeTabs categories;
@@ -226,7 +228,7 @@ internal sealed class PairSetupWindow : Form {
         categories=new ThemeTabs(showFrame:false);
         generalTab=new Panel();apiTab=new Panel();
         categories.AddPages(generalTab,apiTab);
-        var general=Category(generalTab,54,54,-1,28);
+        var general=Category(generalTab,54,54,48,-1,28);
         general.Controls.Add(old.GetControlFromPosition(0,2),0,0);
         general.Controls.Add(old.GetControlFromPosition(0,6),0,1);
         versionLabel=Style.Label("",10,Style.Muted);
@@ -234,7 +236,9 @@ internal sealed class PairSetupWindow : Form {
         versionLabel.Dock=DockStyle.Fill;
         versionLabel.TextAlign=ContentAlignment.MiddleRight;
         versionLabel.Margin=Padding.Empty;
-        general.Controls.Add(versionLabel,0,3);
+        general.Controls.Add(versionLabel,0,4);
+        reduceMotion.Checked=Result.ReduceDesktopMotion;
+        general.Controls.Add(reduceMotion,0,2);
         var apiPanel=Category(apiTab,67,54,52,52,-1);
         apiPanel.Controls.Add(instructions,0,0);
         apiPanel.Controls.Add(old.GetControlFromPosition(0,5),0,1);
@@ -264,7 +268,8 @@ internal sealed class PairSetupWindow : Form {
     }
 
     static TableLayoutPanel Page(params int[] heights) {
-        var page=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(22,14,22,10),ColumnCount=1,RowCount=heights.Length };
+        var page=new PaintLayout { Dock=DockStyle.Fill,BackColor=Style.Background,
+            Padding=new Padding(22,14,22,10),ColumnCount=1,RowCount=heights.Length };
         foreach(int height in heights)
             page.RowStyles.Add(height<0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,height));
         return page;
@@ -282,11 +287,12 @@ internal sealed class PairSetupWindow : Form {
             activePage.Visible=false;
             pageHost.Controls.Remove(activePage);
         }
+        page.Visible=false;
         if(page.Parent!=pageHost) pageHost.Controls.Add(page);
         page.Dock=DockStyle.None;
         activePage=page;
         int start=Visible?direction:0;
-        pageMotion.Run(start,0,185,value=>{slideOffset=(int)Math.Round(value);PositionPage();});
+        pageMotion.Run(start,0,230,value=>{slideOffset=(int)Math.Round(value);PositionPage();});
         page.Visible=true;
         page.BringToFront();
     }
@@ -400,6 +406,7 @@ internal sealed class PairSetupWindow : Form {
         } else {
             advanced.Text=ui.Get("settingsEndpoints");
             generalTab.Text=ui.Get("settingsGeneral");
+            reduceMotion.Text=ui.Get("desktopReduceMotion");
             apiTab.Text="API";
             versionLabel.Text=String.Format(ui.Get("settingsVersion"),Program.DisplayVersion);
         }
@@ -470,7 +477,7 @@ internal sealed class PairSetupWindow : Form {
             var pair=PairLanguage.Defaults(Result,ui);
             next.MyLanguage=pair[0].Code;
             next.OtherLanguage=pair[1].Code;
-        } else WriteMicrophone(next);
+        } else {WriteMicrophone(next);next.ReduceDesktopMotion=reduceMotion.Checked;}
     }
     void OpenServiceChecks() {
         if(testing!=null) return;

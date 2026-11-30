@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
-using System.Runtime.InteropServices;
+
 using System.Windows.Forms;
 
 namespace VrLanguage {
@@ -10,42 +10,30 @@ internal sealed partial class PairWindow {
     readonly IconButton historyButton=new IconButton("history");
     DesktopHistoryWindow historyWindow;
 
+
     void ToggleDesktopHistory() {
         if(historyWindow!=null) {historyWindow.Close();return;}
+        CloseTranslationDrawer();
         var panel=new DesktopHistoryWindow(ui,vrHistory,CopyHistoryEntry);
         historyWindow=panel;
         panel.FormClosed+=(s,e)=>{
             if(historyWindow!=panel) return;
             historyWindow=null;
-            if(!resourcesDisposed&&!IsDisposed&&historyButton.CanFocus) historyButton.Focus();
+            if(!resourcesDisposed&&!IsDisposed&&ContainsFocus&&historyButton.CanFocus) historyButton.Focus();
         };
-        PositionDesktopHistory();
+        sidePanels.Attach(panel,true,396);
         panel.Show(this);
-        PositionDesktopHistory();
-        panel.FocusHistory();
+        sidePanels.Reveal(panel);
+
     }
-    void PositionDesktopHistory() {
-        if(historyWindow==null||WindowState==FormWindowState.Minimized) return;
-        historyWindow.Bounds=DesktopHistoryWindow.Beside(VisibleWindowBounds(),Screen.FromControl(this).WorkingArea,DeviceDpi);
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct WindowFrame {public int Left,Top,Right,Bottom;}
-    [DllImport("dwmapi.dll")]
-    static extern int DwmGetWindowAttribute(IntPtr window,int attribute,out WindowFrame bounds,int size);
-    Rectangle VisibleWindowBounds() {
-        WindowFrame frame;
-        // Form.Bounds also includes the invisible resize border on Windows.
-        if(IsHandleCreated&&DwmGetWindowAttribute(Handle,9,out frame,Marshal.SizeOf(typeof(WindowFrame)))==0&&
-            frame.Right>frame.Left&&frame.Bottom>frame.Top)
-            return Rectangle.FromLTRB(frame.Left,frame.Top,frame.Right,frame.Bottom);
-        return Bounds;
-    }
+    void PositionDesktopHistory() {PositionSidePanels();}
     bool CopyHistoryEntry(VrHistoryEntry entry) {
         romajiCopyTicket=-1;
         return CopyClipboardText(entry.ClipboardText(),"copied","clipboardBusy");
     }
 
     sealed class DesktopHistoryWindow : Form {
+        protected override bool ShowWithoutActivation {get {return true;}}
         readonly InterfaceText ui;
         readonly VrHistory history;
         readonly Func<VrHistoryEntry,bool> copy;
@@ -62,6 +50,7 @@ internal sealed partial class PairWindow {
 
         internal DesktopHistoryWindow(InterfaceText ui,VrHistory history,Func<VrHistoryEntry,bool> copy) {
             this.ui=ui;this.history=history;this.copy=copy;
+            FormBorderStyle=FormBorderStyle.None;
             PairUi.StyleForm(this);
             Text=ui.Get("vrHistoryTitle");ShowInTaskbar=false;
             FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
@@ -95,14 +84,10 @@ internal sealed partial class PairWindow {
         }
 
         internal void FocusHistory() {viewport.Focus();}
-        internal static Rectangle Beside(Rectangle owner,Rectangle work,int dpi=96) {
-            int desired=(int)Math.Round(396*dpi/96.0),minimum=(int)Math.Round(300*dpi/96.0);
-            int available=work.Right-owner.Right;
-            int width=Math.Min(work.Width,available>=minimum?Math.Min(available,desired):desired);
-            int height=Math.Max(1,Math.Min(owner.Height,work.Height));
-            int x=Math.Max(work.Left,Math.Min(owner.Right,work.Right-width));
-            int y=Math.Max(work.Top,Math.Min(owner.Top,work.Bottom-height));
-            return new Rectangle(x,y,width,height);
+        internal void FocusEntry(int id) {
+            HistoryCard card;
+            if(cards.TryGetValue(id,out card)) SetScroll(card.Top);
+            FocusHistory();
         }
         protected override bool ProcessDialogKey(Keys key) {
             if(key==Keys.Escape) {Close();return true;}

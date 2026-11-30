@@ -17,8 +17,8 @@ internal sealed partial class PairWindow {
     void ToggleTranslationDrawer() {
         if(translationDrawer!=null) {CloseTranslationDrawer();return;}
         CloseToolsDrawer();
-        var drawer=new MotionCard {BackColor=Style.Panel,Padding=new Padding(13,10,13,10)};
-        var grid=new TableLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=3,
+        var drawer=new MotionCard {BackColor=Style.Panel,Padding=new Padding(13,10,13,10),Visible=false};
+        var grid=new PaintLayout {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=3,
             BackColor=Style.Panel};
         for(int row=0;row<3;row++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute,DrawerRowHeight()));
         drawerAutoTranslate=DrawerSwitch("autoTranslate",ToggleAutomaticTranslation);
@@ -36,11 +36,12 @@ internal sealed partial class PairWindow {
         translationOptionsButton.SetIcon("optionsDown");
         translationOptionsButton.AccessibleDescription=ui.Get("translationOptionsOpened");
         RefreshTranslationDrawerState();
-        translationDrawerMotion.Run(0,1,130,value=>{
+        translationDrawerMotion.Run(0,1,230,value=>{
             if(translationDrawer!=drawer) return;
             var bounds=TranslationDrawerBounds();bounds.Y+=(int)Math.Round(8*(1-value));
             drawer.Bounds=bounds;
         });
+        drawer.Visible=true;
         drawerAutoTranslate.Focus();
     }
     ThemeSwitch DrawerSwitch(string title,Action click) {

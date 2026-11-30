@@ -74,6 +74,7 @@ public class Settings {
     public string Premise = "";
     public string InterfaceLanguage = "";
     public string DesktopAppearance = "midnight";
+    public bool ReduceDesktopMotion;
     public string MyLanguage = "";
     public string OtherLanguage = "";
     public bool PairSwapped = false;

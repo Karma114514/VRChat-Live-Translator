@@ -83,8 +83,9 @@ internal sealed class VrRuntime : IDisposable {
     readonly VrPose[] poses=new VrPose[64];
     readonly Dictionary<uint,ControllerParts> parts=new Dictionary<uint,ControllerParts>();
     readonly int serverPid;
+    public int ServerPid {get {return serverPid;}}
     public bool SameServer {get {return serverPid!=0&&serverPid==FindServer();}}
-    static int FindServer() {
+    internal static int FindServer() {
         var processes=Process.GetProcessesByName("vrserver");
         try {return processes.Length==1?processes[0].Id:0;}
         finally {foreach(var process in processes) process.Dispose();}
@@ -156,6 +157,7 @@ internal sealed class VrRuntime : IDisposable {
     delegate bool ComponentState(string model,string component,ulong source,ref byte mode,out PartState result);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] [return:MarshalAs(UnmanagedType.I1)] delegate bool Event(ulong handle,out VrEvent item,uint size);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] [return:MarshalAs(UnmanagedType.I1)] delegate bool SystemEvent(out VrEvent item,uint size);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void AcknowledgeQuit();
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] [return:MarshalAs(UnmanagedType.I1)] delegate bool Visible();
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void GetPoses(int origin,float predict,[Out] VrPose[] poses,uint count);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint GetHand(int hand);
@@ -169,9 +171,10 @@ internal sealed class VrRuntime : IDisposable {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void SetString(string section,string key,[MarshalAs(UnmanagedType.LPUTF8Str)] string value,ref int error);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void Remove(string section,string key,ref int error);
 
-    public VrRuntime(bool withOverlay) {
+    public VrRuntime(bool withOverlay,int quittingServer=0) {
         serverPid=FindServer();
         if(serverPid==0) throw new InvalidOperationException("SteamVR is not running.");
+        if(serverPid==quittingServer) throw new InvalidOperationException("SteamVR is shutting down.");
         var paths=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"openvr","openvrpaths.vrpath");
         var data=Json.Read<Dictionary<string,object>>(File.ReadAllText(paths));
         var roots=Json.Read<string[]>(Json.Write(data["runtime"]));
@@ -437,8 +440,13 @@ internal sealed class VrRuntime : IDisposable {
     }
     public bool QuitRequested() {
         VrEvent item;
-        for(int i=0;i<32&&Slot<SystemEvent>(system,29)(out item,64);i++) if(item.Type==700) return true;
+        for(int i=0;i<64&&Slot<SystemEvent>(system,29)(out item,64);i++) {
+            if(item.Type==700) return true; // VREvent_Quit
+        }
         return false;
+    }
+    public void ConfirmQuit() {
+        Slot<AcknowledgeQuit>(system,44)(); // IVRSystem_023::AcknowledgeQuit_Exiting
     }
     public void ReadPoses() { Slot<GetPoses>(system,11)(Standing,0,poses,(uint)poses.Length); }
     public bool Pose(uint device,out VrTransform transform) {

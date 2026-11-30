@@ -46,17 +46,18 @@ internal sealed partial class PairWindow {
         toolsButton.SetIcon("drawerOpen");
         toolsButton.AccessibleDescription=ui.Get("toolsDrawerOpened");
         bool animate=MotionTween.Enabled;
-        menu.Opacity=animate?.58:1;
+        menu.Opacity=0;
         using(var shape=MotionCard.Rounded(new Rectangle(Point.Empty,menu.Size),11))
             menu.Region=new Region(shape);
         menu.Show(toolsButton,toolsButton.PointToClient(new Point(x+(animate?offset:0),y)),ToolStripDropDownDirection.BelowRight);
         if(toolsDrawer!=menu||!menu.Visible) return;
         menu.Items[1].Select();
-        toolsReveal.Run(0,1,145,value=>{
+        menu.Update();
+        toolsReveal.Run(0,1,210,value=>{
             if(toolsDrawer!=menu||!menu.Visible) return;
-            menu.Opacity=.58+.42*value;
+            menu.Opacity=value;
             menu.Location=new Point(x+(int)Math.Round(offset*(1-value)),y);
-        });
+        },animate);
     }
 
     internal ToolStripDropDown BuildToolsDrawer(Size max) {

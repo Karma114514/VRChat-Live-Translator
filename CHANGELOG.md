@@ -4,7 +4,18 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
-## v0.4.44 · 当前版本 / Current release
+## v0.4.52 · 桌面与听译更新 / Desktop and Listen update
+
+- 听译移到双框下方，识别语言、音量指示、开关和设置集中在一行。修复部分指定程序有声音却无法听译的问题。
+- 日语假名、罗马字和其他语言的读音可选中和复制。点击正文时保留读音及位置，修复部分汉字缺少拼音的问题。
+- 术语检索按主题整理候选词，支持全选导入和逐条删除。改进翻译条件的应用和校验。
+- 优化窗口缩放、启动和弹窗过渡，修复覆盖层有时阻碍 SteamVR 退出的问题。
+- Listen now sits below the translation panes, with source language, audio level, toggle, and settings in one row. Fixed audio capture for some selected apps.
+- Kana, romaji, and other pronunciation guides can be selected and copied. They stay visible and in place when editing. Fixed missing pinyin for some characters.
+- Glossary search groups suggestions by topic and supports bulk import and individual deletion. Improved how translation rules are applied and checked.
+- Smoothed resizing, startup, and dialogs. Fixed an issue that could keep SteamVR from closing while the overlay was active.
+
+## v0.4.44 · 正式版首发 / First stable release
 
 - 听译加入独立的本地音量检查，并区分等待程序、已连接无声、检测到声音和 API 失败。
 - 优化语言下拉、翻译选项抽屉和历史滚动的键盘焦点及缩放表现。

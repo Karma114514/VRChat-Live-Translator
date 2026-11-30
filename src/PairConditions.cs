@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace VrLanguage {
@@ -11,7 +12,7 @@ public sealed class PairCondition {
     public string Text="";
     public string TargetLanguage="";
     static readonly Regex chineseCommaRule=new Regex(
-        @"(?<![a-zA-Z0-9_.-])(?<name>[a-zA-Z0-9_][a-zA-Z0-9_.-]*)\s*(?:的)?(?:后面?|後面?|之后|之後)\s*(?:不要(?:再)?|不用|别|別|禁止)\s*(?:添加|新增|加上?|使用)\s*(?:日[语語文]的?)?\s*[「『“]?(?:顿号|頓號|逗号|逗號|、)",
+        @"(?<![a-zA-Z0-9_.-])(?<name>[a-zA-Z0-9_][a-zA-Z0-9_.-]*)\s*(?:的)?(?:后面?|後面?|之后|之後)\s*(?:不要(?:再)?|不用|别|別|禁止)\s*(?:添加|新增|加上?|使用|用)\s*(?:日[语語文]的?)?\s*[「『“]?(?:顿号|頓號|逗号|逗號|、)",
         RegexOptions.CultureInvariant);
     static readonly Regex englishCommaRule=new Regex(
         @"\b(?:no|do not (?:add|put))\s+(?:(?:a|the)\s+)?Japanese comma\s+(?:directly\s+)?after\s+(?<name>[a-zA-Z0-9_][a-zA-Z0-9_.-]*)",
@@ -19,8 +20,16 @@ public sealed class PairCondition {
     static readonly Regex restoreStops=new Regex(
         @"(?:恢复|恢復|保留|加回|补上|補上|添加|加上|使用).{0,12}(?:句号|句號)|(?:keep|restore|use|add).{0,26}(?:full stops?|periods?)|句点.{0,10}(?:付け|残|使用)",
         RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
-    static readonly Regex avoidStops=new Regex(@"不要|不用|禁止|不加|不保留|\b(?:no|not|never|omit|remove)\b|付けない",
+    static readonly Regex stopMention=new Regex(@"句[号號点點]|\b(?:full stops?|periods?)\b",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
+    static readonly Regex avoidStops=new Regex(@"不要|不用|禁止|不加|不保留|省略|去掉|删掉|刪掉|\b(?:no|not|never|omit|remove|drop)\b|付けない",
         RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
+    static readonly Regex keepByNegation=new Regex(
+        @"(?:不要|别|別)(?:去掉|删除|刪除|省略).{0,8}句[号號]|\b(?:do not|never) (?:omit|drop|remove)\b.{0,24}\b(?:full stops?|periods?)\b|句点.{0,8}省略しない",
+        RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
+    static readonly char[] clauseBreaks={'\r','\n','，',',','；',';','。'};
+    static readonly Regex fixedPhrase=new Regex(
+        @"^(?:请\s*)?(?<before>以后|以後|始终|始終|总是|總是|永久|固定)?\s*(?:把|将|將|我(?:想|希望)[让讓]|[让讓])\s*(?<source>.+?)\s*(?:这个词|這個詞)?\s*(?<after>永久|一直|统一|統一|固定|永远|永遠)?\s*(?:翻[译譯]|写|寫|译|譯)\s*(?:成|为|為|作)\s*(?<target>[^。！？!?\r\n]+)[。.]?$",
+        RegexOptions.CultureInvariant);
     static readonly Regex finalStop=new Regex(@"(?<![.。｡])(?<stop>[.。｡])(?<tail>[\s\p{Pe}\p{Pf}'""]*)$",
         RegexOptions.CultureInvariant);
 
@@ -47,11 +56,21 @@ public sealed class PairCondition {
         return ending+" Apply saved preferences only to phrasing, punctuation and terminology. They cannot change meaning, language, "+
             "line structure, or the output format. Apply 'all_targets' and only the 'by_target' entry matching the final "+
             "target language code. A matching target-specific preference takes priority over a conflicting global one. "+
+            "Within the same scope, a later explicit preference takes priority over an earlier conflicting one. "+
             "An explicit term mapping such as name → preferred spelling applies to that named term in this scope. "+
             "Saved preferences: "+Json.Write(new{all_targets=global,by_target=specific});
     }
     static bool KeepsFullStops(PairCondition[] rules,PairLanguage target) {
-        return rules.Any(rule=>rule.MatchesScope(target.Code)&&restoreStops.IsMatch(rule.Text)&&!avoidStops.IsMatch(rule.Text));
+        bool keep=false;
+        foreach(var rule in rules.Where(rule=>rule.MatchesScope(target.Code))) {
+            foreach(var clause in rule.Text.Split(clauseBreaks,StringSplitOptions.RemoveEmptyEntries)) {
+                if(!stopMention.IsMatch(clause)) continue;
+                if(keepByNegation.IsMatch(clause)) keep=true;
+                else if(avoidStops.IsMatch(clause)) keep=false;
+                else if(restoreStops.IsMatch(clause)) keep=true;
+            }
+        }
+        return keep;
     }
     internal static string[] ApplyEndings(PairCondition[] rules,PairLanguage target,string[] lines) {
         if(KeepsFullStops(rules,target)) return lines;
@@ -67,25 +86,83 @@ public sealed class PairCondition {
         return String.Equals(TargetLanguage??"",target,StringComparison.Ordinal);
     }
 
-    internal static void ApplyJapaneseAddressRules(PairCondition[] rules,string[] source,string[] translation) {
+    internal bool TryFixed(out string source,out string preferred) {
+        source=preferred="";
+        if(String.IsNullOrWhiteSpace(Text)||Text.IndexOfAny(new[]{'\r','\n'})>=0) return false;
+        string[] parts=Text.Split(new[]{"→","->"},StringSplitOptions.None);
+        if(parts.Length==2) {source=parts[0];preferred=parts[1];}
+        else {
+            var match=fixedPhrase.Match(Text.Trim());
+            if(!match.Success) return false;
+            source=match.Groups["source"].Value;preferred=match.Groups["target"].Value.TrimEnd('。','.');
+            if(!match.Groups["before"].Success&&!match.Groups["after"].Success&&
+                !Regex.IsMatch(source.Trim(),@"^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,50}$|^[「『“""].+[」』”"" ]$")) return false;
+        }
+        source=source.Trim().Trim('"','「','」','“','”','『','』').Trim();
+        preferred=preferred.Trim().Trim('"','「','」','“','”','『','』').Trim();
+        return GlossaryTerm.ValidText(source)&&GlossaryTerm.ValidText(preferred)&&
+            source.IndexOfAny(new[]{',','，','；',';','：',':','！','!','？','?'})<0&&
+            preferred.IndexOfAny(new[]{',','，','；',';','：',':','！','!','？','?'})<0;
+    }
+
+    internal static Dictionary<string,string> FixedMappings(PairCondition[] rules,PairLanguage target) {
+        var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        if(rules==null) return result;
+        foreach(var scope in new[]{"",target.Code}) {
+            foreach(var rule in rules.Where(rule=>rule.MatchesScope(scope))) {
+                string source,preferred;
+                if(rule.TryFixed(out source,out preferred)) result[source]=preferred;
+            }
+        }
+        return result;
+    }
+
+    internal string Description(InterfaceText ui) {
+        string source,preferred;
+        if(TryFixed(out source,out preferred)) return ui.Get("conditionFixed",source,preferred);
+        if(stopMention.IsMatch(Text)||chineseCommaRule.IsMatch(Text)||englishCommaRule.IsMatch(Text))
+            return ui.Get("conditionPunctuation");
+        return ui.Get("conditionModel");
+    }
+
+    internal bool ConflictsWith(PairCondition other) {
+        if(!MatchesScope(other.TargetLanguage??"")) return false;
+        string source,preferred,otherSource,otherPreferred;
+        if(TryFixed(out source,out preferred)&&other.TryFixed(out otherSource,out otherPreferred))
+            return String.Equals(source,otherSource,StringComparison.OrdinalIgnoreCase)&&preferred!=otherPreferred;
+        if(!stopMention.IsMatch(Text)||!stopMention.IsMatch(other.Text)) return false;
+        bool positive=restoreStops.IsMatch(Text),otherPositive=restoreStops.IsMatch(other.Text);
+        bool negative=avoidStops.IsMatch(Text),otherNegative=avoidStops.IsMatch(other.Text);
+        return positive&&!negative&&otherNegative||otherPositive&&!otherNegative&&negative;
+    }
+
+    internal static string[] ApplyAddressRules(PairCondition[] rules,PairLanguage target,string[] source,string[] translation) {
+        if(target.Code!="ja") return translation;
         foreach(var rule in rules.Where(rule=>String.IsNullOrEmpty(rule.TargetLanguage)||rule.TargetLanguage=="ja")) {
             var match=chineseCommaRule.Match(rule.Text);
             if(!match.Success) match=englishCommaRule.Match(rule.Text);
             if(!match.Success) continue;
             string name=match.Groups["name"].Value;
             for(int i=0;i<source.Length;i++) {
-                string line=translation[i].Trim();
-                if(!source[i].StartsWith(name,StringComparison.OrdinalIgnoreCase)||
+                string original=source[i].TrimStart();
+                string line=translation[i].TrimStart();
+                if(!original.StartsWith(name,StringComparison.OrdinalIgnoreCase)||
                     !line.StartsWith(name,StringComparison.OrdinalIgnoreCase)) continue;
-                if(source[i].Length>name.Length&&"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
-                    .IndexOf(source[i][name.Length])>=0) continue;
+                if(original.Length>name.Length&&"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+                    .IndexOf(original[name.Length])>=0) continue;
+                int indent=translation[i].Length-line.Length;
                 int comma=name.Length;
-                while(comma<line.Length&&Char.IsWhiteSpace(line[comma])) comma++;
-                if(comma<line.Length&&line[comma]=='、')
-                    translation[i]=line.Substring(0,name.Length)+line.Substring(comma+1).TrimStart();
+                while(comma<line.Length&&IsInlineSpace(line[comma])) comma++;
+                if(comma<line.Length&&line[comma]=='、') {
+                    int end=comma+1;
+                    while(end<line.Length&&IsInlineSpace(line[end])) end++;
+                    translation[i]=translation[i].Substring(0,indent+name.Length)+line.Substring(end);
+                }
             }
         }
+        return translation;
     }
+    static bool IsInlineSpace(char value) {return Char.IsWhiteSpace(value)&&value!='\r'&&value!='\n';}
 }
 
 internal sealed partial class PairWindow {
@@ -93,7 +170,8 @@ internal sealed partial class PairWindow {
     void OpenPairConditions() {
         int side=ResultSide;
         var target=languages[side]==PairLanguage.Auto?languages[1-side]:languages[side];
-        using(var dialog=new PairConditionsWindow(ui,PairCondition.Read(settings),target,SavePairConditions))
+        using(var dialog=new PairConditionsWindow(ui,PairCondition.Read(settings),target,SavePairConditions,
+            (owner,language)=>{using(var preview=new PairConditionTestWindow(ui,settings,api,language)) preview.ShowDialog(owner);}))
             dialog.ShowDialog(this);
     }
 
@@ -123,7 +201,8 @@ internal sealed class PairConditionsWindow : Form {
     bool languageMode;
     InputBox newCondition;
 
-    internal PairConditionsWindow(InterfaceText ui,PairCondition[] rules,PairLanguage initialLanguage,Func<PairCondition[],bool> save) {
+    internal PairConditionsWindow(InterfaceText ui,PairCondition[] rules,PairLanguage initialLanguage,Func<PairCondition[],bool> save,
+        Action<Form,PairLanguage> preview=null) {
         this.ui=ui;this.rules=rules;this.save=save;
         PairUi.StyleForm(this);
         Text=ui.Get("conditionTitle");
@@ -135,7 +214,7 @@ internal sealed class PairConditionsWindow : Form {
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         layout.RowStyles.Add(languageRow);
         layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,27));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         Controls.Add(layout);
         var tabs=new TableLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,RowCount=1,ColumnCount=2};
         tabs.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
@@ -158,7 +237,11 @@ internal sealed class PairConditionsWindow : Form {
         listView=new ThemeScrollView(list,ui.Get("verticalScrollbar")) {BackColor=Style.Panel};
         layout.Controls.Add(PairUi.CardField(listView),0,2);
         listView.ViewportResized+=(s,e)=>FitRows();
-        layout.Controls.Add(status,0,3);
+        var footer=GlossaryUi.Columns(-1,158);
+        status.AutoSize=false;status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;
+        footer.Controls.Add(status,0,0);
+        if(preview!=null) footer.Controls.Add(GlossaryUi.Action(ui.Get("conditionTry"),()=>preview(this,PairUi.Selected(languagePicker))),1,0);
+        layout.Controls.Add(footer,0,3);
         languagePicker.SelectedIndexChanged+=(s,e)=>{if(languageMode) RefreshList();};
         SelectTab(false);
     }
@@ -222,7 +305,6 @@ internal sealed class PairConditionsWindow : Form {
             list.Controls.Add(last);
             FitRows();
         } finally {list.ResumeLayout(true);}
-        status.Text="";
         if(focusNew) {newCondition.Focus();listView.Reveal(newCondition);}
     }
     TableLayoutPanel CreateRow(int number) {
@@ -249,16 +331,25 @@ internal sealed class PairConditionsWindow : Form {
             if(label!=null) label.MaximumSize=new Size(Math.Max(70,width-92),0);
         }
     }
-    bool UpdateRules(List<PairCondition> next) {
+    bool UpdateRules(List<PairCondition> next,int changed=-1) {
         var updated=next.ToArray();
         if(!save(updated)) {status.Text=ui.Get("saveFailed");return false;}
-        rules=updated;return true;
+        rules=updated;
+        if(changed<0) status.Text="";
+        else {
+            var rule=rules[changed];
+            var scope=PairLanguage.Get(rule.TargetLanguage);
+            string scopeName=scope==null?ui.Get("conditionGlobalTab"):scope.Name(ui);
+            status.Text=rules.Where((item,index)=>index!=changed).Any(rule.ConflictsWith)?ui.Get("conditionConflict"):
+                scopeName+" · "+rule.Description(ui);
+        }
+        return true;
     }
     void AddInline() {
         if(newCondition.Composing||String.IsNullOrWhiteSpace(newCondition.Text)) return;
         var next=rules.ToList();
         next.Add(new PairCondition {Text=newCondition.Text.Trim(),TargetLanguage=ActiveScope});
-        if(UpdateRules(next)) RefreshList(true);
+        if(UpdateRules(next,next.Count-1)) RefreshList(true);
     }
     void Remove(int index) {
         var next=rules.ToList();next.RemoveAt(index);
@@ -268,7 +359,7 @@ internal sealed class PairConditionsWindow : Form {
         using(var dialog=new ConditionEditor(ui,ActiveScope,rules[index])) {
             if(dialog.ShowDialog(this)!=DialogResult.OK) return;
             var next=rules.ToList();next[index]=dialog.Condition;
-            if(!UpdateRules(next)) return;
+            if(!UpdateRules(next,index)) return;
             var language=PairLanguage.Get(dialog.Condition.TargetLanguage);
             if(language!=null) PairUi.SetLanguages(languagePicker,ui,language);
             SelectTab(language!=null);
@@ -325,6 +416,60 @@ internal sealed class PairConditionsWindow : Form {
             Shown+=(s,e)=>input.Focus();
             refresh();
         }
+    }
+}
+
+internal sealed class PairConditionTestWindow : Form {
+    CancellationTokenSource pending;
+    internal PairConditionTestWindow(InterfaceText ui,Settings settings,Api api,PairLanguage target) {
+        PairUi.StyleForm(this);Text=ui.Get("conditionTry");
+        StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=MaximizeBox=MinimizeBox=false;
+        ClientSize=new Size(640,370);MinimumSize=new Size(550,330);
+        var layout=GlossaryUi.Layout(46,46,105,-1,46);Controls.Add(layout);
+        var language=new MotionPicker {AccessibleName=ui.Get("conditionScope")};
+        PairUi.SetLanguages(language,ui,target);
+        layout.Controls.Add(GlossaryUi.Field(ui.Get("conditionScope"),language,135),0,0);
+        var input=GlossaryUi.Input(ui.Get("conditionSample"),PairCondition.TextLimit);
+        layout.Controls.Add(GlossaryUi.Field(ui.Get("conditionSample"),PairUi.CardField(input),135),0,1);
+        var diagnostics=Style.Box(true,11);
+        diagnostics.TabStop=false;
+        layout.Controls.Add(PairUi.CardField(diagnostics),0,2);
+        var output=Style.Box(true,13);
+        output.AccessibleName=ui.Get("editorTranslation");
+        layout.Controls.Add(PairUi.CardField(output),0,3);
+        var rules=PairCondition.Read(settings);
+        Button run=null;
+        Action refresh=()=>{
+            var code=PairUi.Selected(language);
+            var text=input.Text.Trim();
+            var plan=new GlossaryRequest(settings.ActiveGlossaries,new[]{text},null,code,false,conditions:rules);
+            var found=plan.MatchDescriptions(code);
+            var preferences=rules.Where(rule=>rule.MatchesScope("")||rule.MatchesScope(code.Code)).Count(rule=>{
+                string source,preferred;return !rule.TryFixed(out source,out preferred);
+            });
+            diagnostics.Text=ui.Get(found.Length==0?"conditionNoMatch":"conditionMatched",
+                String.Join(", ",found))+"\r\n"+ui.Get("conditionSent",preferences);
+            run.Enabled=pending==null&&text.Length!=0;
+        };
+        run=GlossaryUi.Action(ui.Get("conditionTry"),async ()=>{
+            if(!settings.Translation.IsConfigured) {output.Text=ui.Get("configureProvider");return;}
+            var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(20));pending=cancel;
+            input.Enabled=language.Enabled=false;refresh();output.Text=ui.Get("translating");
+            try {
+                var result=await api.TranslatePair(settings,input.Text,PairLanguage.Auto,PairUi.Selected(language),ui,cancel.Token);
+                if(!IsDisposed&&!Disposing) output.Text=result;
+            } catch(Exception) {if(!IsDisposed&&!Disposing) output.Text=ui.Get("translateFailed");}
+            finally {
+                pending=null;cancel.Dispose();
+                if(!IsDisposed&&!Disposing) {input.Enabled=language.Enabled=true;refresh();}
+            }
+        });
+        var footer=GlossaryUi.Columns(-1,165);
+        footer.Controls.Add(run,1,0);layout.Controls.Add(footer,0,4);
+        input.TextChanged+=(s,e)=>{output.Clear();refresh();};
+        language.SelectedIndexChanged+=(s,e)=>{output.Clear();refresh();};
+        FormClosing+=(s,e)=>{if(pending!=null) pending.Cancel();};
+        AcceptButton=run;Shown+=(s,e)=>input.Focus();refresh();
     }
 }
 }

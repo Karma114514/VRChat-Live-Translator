@@ -436,3 +436,36 @@ listenAudioLevel	Source audio level	来源音量	來源音量	入力レベル	�
 listenAudioDetected	Connected · audio detected	已连接 · 检测到声音	已連線 · 偵測到聲音	接続済み · 音声あり	연결됨 · 소리 감지됨	Conectado · se detecta audio	Conectado · áudio detectado	Подключено · звук есть	Verbunden · Ton erkannt	Connecté · son détecté
 listenAudioSilent	Connected · no audio detected	已连接 · 暂无声音	已連線 · 暫無聲音	接続済み · 音声なし	연결됨 · 소리 없음	Conectado · sin audio	Conectado · sem áudio	Подключено · звука пока нет	Verbunden · kein Ton	Connecté · aucun son
 listenApiFailed	API request failed · {0}	API 请求失败 · {0}	API 請求失敗 · {0}	API リクエストに失敗 · {0}	API 요청 실패 · {0}	Error en la solicitud a la API · {0}	Falha na solicitação à API · {0}	Ошибка запроса к API · {0}	API-Anfrage fehlgeschlagen · {0}	Échec de la requête API · {0}
+glossaryCatalog	Catalog	资料核对	資料核對	資料確認済み	자료 확인	Catálogo	Catálogo	Каталог	Katalog	Catalogue
+glossaryRoster	Current roster	当前英雄名单	目前英雄名單	現行ヒーロー一覧	현재 영웅 목록	Plantilla actual	Heróis atuais	Текущие герои	Aktuelle Helden	Héros actuels
+glossaryNames	Names	名称与别名	名稱與別名	名称と通称	이름과 별명	Nombres	Nomes	Названия	Namen	Noms
+glossaryActions	Actions	操作与技能	操作與技能	操作とスキル	동작과 스킬	Acciones	Ações	Действия	Aktionen	Actions
+glossaryBuilds	Items and builds	装备与出装	裝備與出裝	アイテムとビルド	아이템과 빌드	Objetos y builds	Itens e builds	Предметы и сборки	Items und Builds	Objets et builds
+glossaryObjectives	Key concepts and objectives	核心概念与目标	核心概念與目標	主要な概念と目標	핵심 개념과 목표	Conceptos y objetivos	Conceitos e objetivos	Понятия и цели	Begriffe und Ziele	Concepts et objectifs
+glossaryStrategy	Strategy	打法与战术	打法與戰術	戦い方と戦術	전략과 전술	Estrategia	Estratégia	Стратегия	Strategie	Stratégie
+glossarySlang	Community terms	玩家用语与简称	玩家用語與簡稱	俗語と略称	커뮤니티 용어	Jerga	Gírias	Жаргон	Community-Begriffe	Jargon
+glossarySelectAll	Select all	全选	全選	すべて選択	모두 선택	Seleccionar todo	Selecionar tudo	Выбрать всё	Alle auswählen	Tout sélectionner
+glossaryClearSelection	Clear selection	取消全选	取消全選	選択を解除	선택 해제	Quitar selección	Limpar seleção	Снять выбор	Auswahl aufheben	Tout désélectionner
+glossaryDestination	Add to {0}	添加到「{0}」	新增至「{0}」	「{0}」に追加	‘{0}’에 추가	Añadir a {0}	Adicionar a {0}	Добавить в «{0}»	Zu „{0}“ hinzufügen	Ajouter à « {0} »
+glossaryStop	Stop search	停止检索	停止搜尋	検索を停止	검색 중지	Detener búsqueda	Parar busca	Остановить поиск	Suche stoppen	Arrêter la recherche
+glossaryRetry	Retry batches	重试未完成批次	重試未完成批次	未完了分を再試行	미완료 검색 재시도	Reintentar lotes	Tentar lotes de novo	Повторить партии	Offene Gruppen erneut	Relancer les lots
+glossaryCandidateCount	{0} candidates	{0} 个候选	{0} 個候選	候補 {0} 件	후보 {0}개	{0} candidatos	{0} candidatos	Кандидатов: {0}	{0} Vorschläge	{0} propositions
+glossaryPartial	Some batches are unfinished. Review what’s here or retry them.	部分批次未完成。可以先添加已有结果，也可以重试。	部分批次未完成。可先新增已有結果，或重試。	未完了の検索があります。今ある候補を追加するか、再試行できます。	미완료 검색이 있습니다. 현재 후보를 추가하거나 다시 시도하세요.	Quedan lotes pendientes. Revisa los resultados o vuelve a intentarlo.	Há lotes pendentes. Revise os resultados ou tente novamente.	Часть поиска не завершена. Просмотрите результаты или повторите поиск.	Einige Gruppen sind offen. Vorschläge prüfen oder erneut suchen.	Certains lots restent en attente. Consultez les résultats ou relancez-les.
+glossaryRosterOnly	The roster is ready. Set up the translation API to search more topics.	已加载英雄名单。配置翻译 API 后可继续查其他词。	已載入英雄名單。設定翻譯 API 後可繼續查其他用語。	ヒーロー一覧を読み込みました。他の用語の検索には翻訳 API の設定が必要です。	영웅 목록을 불러왔습니다. 더 검색하려면 번역 API를 설정하세요.	Plantilla lista. Configura la API de traducción para buscar más.	Lista pronta. Configure a API de tradução para buscar mais.	Список героев готов. Настройте API перевода для других тем.	Die Heldenliste ist bereit. Für weitere Themen die Übersetzungs-API einrichten.	Liste des héros prête. Configurez l’API de traduction pour chercher d’autres termes.
+glossaryProgress	{0}/{1} groups · {2} · {3} candidates	{0}/{1} 批 · {2} · {3} 个候选	{0}/{1} 批 · {2} · {3} 個候選	{0}/{1} グループ · {2} · 候補 {3} 件	{0}/{1} 그룹 · {2} · 후보 {3}개	{0}/{1} grupos · {2} · {3} candidatos	{0}/{1} grupos · {2} · {3} candidatos	{0}/{1} групп · {2} · {3} кандидатов	{0}/{1} Gruppen · {2} · {3} Vorschläge	{0}/{1} groupes · {2} · {3} propositions
+conditionFixed	Fixed wording · {0} → {1}	固定写法 · {0} → {1}	固定寫法 · {0} → {1}	表記指定 · {0} → {1}	고정 표기 · {0} → {1}	Texto fijo · {0} → {1}	Forma fixa · {0} → {1}	Фиксация · {0} → {1}	Feste Schreibweise · {0} → {1}	Formulation fixe · {0} → {1}
+conditionPunctuation	Punctuation rule saved	已保存标点条件	已儲存標點條件	句読点の設定を保存しました	문장부호 규칙 저장됨	Regla de puntuación guardada	Regra de pontuação salva	Правило пунктуации сохранено	Satzzeichenregel gespeichert	Règle de ponctuation enregistrée
+conditionModel	Preference saved for the model	已保存为模型偏好	已儲存為模型偏好	モデルへの指定を保存しました	모델 선호 설정 저장됨	Preferencia guardada	Preferência salva	Предпочтение сохранено	Modellvorgabe gespeichert	Préférence enregistrée
+conditionConflict	Rules conflict. The later rule in this scope takes priority.	与同范围的条件冲突，以列表里靠后的条件为准。	與同範圍的條件衝突，以清單中較後的條件為準。	条件が競合しています。同じ範囲では下にある条件が優先です。	규칙이 충돌합니다. 같은 범위에서는 나중 규칙이 우선합니다.	Hay un conflicto. Prevalece la regla posterior de este ámbito.	Há um conflito. Vale a última regra neste escopo.	Правила конфликтуют. В этой области действует последнее.	Konflikt. Im selben Bereich gilt die spätere Regel.	Conflit. La dernière règle de cette portée prévaut.
+conditionTry	Try a sentence	试译一句	試譯一句	試しに翻訳	문장 테스트	Probar una frase	Testar uma frase	Пробный перевод	Satz testen	Tester une phrase
+conditionSample	Sample sentence	示例句	範例句	例文	예문	Frase de ejemplo	Frase de exemplo	Пример фразы	Beispielsatz	Phrase d’exemple
+conditionNoMatch	No fixed wording matched.	这句没有命中固定写法。	這句沒有符合固定寫法。	一致する表記指定はありません。	일치하는 고정 표기가 없습니다.	No coincide ningún texto fijo.	Nenhuma forma fixa encontrada.	Фиксированных совпадений нет.	Keine feste Schreibweise gefunden.	Aucune formulation fixe détectée.
+conditionMatched	Matched wording · {0}	命中的固定写法 · {0}	符合的固定寫法 · {0}	一致した表記 · {0}	일치하는 표기 · {0}	Coincidencias · {0}	Formas encontradas · {0}	Совпадения · {0}	Treffer · {0}	Correspondances · {0}
+conditionSent	Preferences for the model · {0}	将交给模型的偏好 · {0} 条	將交給模型的偏好 · {0} 條	モデルへの指定 · {0} 件	모델에 전달할 설정 · {0}개	Preferencias del modelo · {0}	Preferências do modelo · {0}	Настройки для модели · {0}	Modellvorgaben · {0}	Préférences du modèle · {0}
+
+desktopRecent	Recent translations	最近翻译	最近翻譯	最近の翻訳	최근 번역	Traducciones recientes	Traduções recentes	Последние переводы	Letzte Übersetzungen	Traductions récentes
+desktopTranslatePage	Two-way translation	双向翻译	雙向翻譯	双方向翻訳	양방향 번역	Traducción bidireccional	Tradução bidirecional	Двусторонний перевод	Übersetzung in beide Richtungen	Traduction bidirectionnelle
+desktopReduceMotion	Reduce motion	减少动画	減少動畫	アニメーションを減らす	애니메이션 줄이기	Reducir animaciones	Reduzir animações	Уменьшить анимацию	Animationen reduzieren	Réduire les animations
+
+pronunciationSelectionCopy	Copy selected text	复制选中文字	複製選取的文字	選択テキストをコピー	선택한 텍스트 복사	Copiar selección	Copiar seleção	Копировать выделенное	Auswahl kopieren	Copier la sélection
+pronunciationEdit	Edit text	编辑正文	編輯正文	本文を編集	본문 편집	Editar texto	Editar texto	Изменить текст	Text bearbeiten	Modifier le texte

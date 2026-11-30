@@ -238,6 +238,8 @@ internal sealed partial class VrPanel : IDisposable {
     uint boundDevice=VrRuntime.NoDevice;
     VrTransform boundOffset;
     long retryAt,checkAt,grabSampleAt,pressedAt,anchorLostAt=-1,leaveAt=-1,lastAim=-1000,nativeAim=-1000;
+    long quitCheckAt;
+    int quittingServer;
     bool updateNeeded=true,suspended;
     int pressed,intTop,intBottom,missingFrames;
     int topOverflow,bottomOverflow;
@@ -308,7 +310,7 @@ internal sealed partial class VrPanel : IDisposable {
     }
     public T WithRuntime<T>(Func<VrRuntime,T> work) {
         if(runtime!=null) return work(runtime);
-        using(var session=new VrRuntime(false)) return work(session);
+        using(var session=new VrRuntime(false,quittingServer)) return work(session);
     }
     void Disconnect(bool preserveRecall=false) {
         bool findAgain=preserveRecall&&recalled;
@@ -324,7 +326,7 @@ internal sealed partial class VrPanel : IDisposable {
                 }
             } catch {} finally {current.Dispose();}
         }
-        runtime=null;handle=0;VisibleConfirmed=displayed=interactive=false;checkAt=0;
+        runtime=null;handle=0;VisibleConfirmed=displayed=interactive=false;checkAt=quitCheckAt=0;
         if(gpuTexture!=null) {gpuTexture.Dispose();gpuTexture=null;}
         rawFallback=false;
         missingFrames=0;
@@ -347,17 +349,31 @@ internal sealed partial class VrPanel : IDisposable {
         updateNeeded=true;
     }
     void Tick() {
-        if(disposed||inTick||suspended||!settings().VrOverlayEnabled) return;
+        if(disposed||inTick||!settings().VrOverlayEnabled) return;
         inTick=true;
         long now=clock.ElapsedMilliseconds;
         VrFailureStep step=VrFailureStep.Connection;
         try {
+            if(runtime!=null&&now>=quitCheckAt) {
+                quitCheckAt=now+250;
+                if(!runtime.SameServer) {Disconnect(true);retryAt=now+750;return;}
+                if(runtime.QuitRequested()) {
+                    quittingServer=runtime.ServerPid;
+                    try {runtime.ConfirmQuit();}
+                    finally {Disconnect(true);}
+                    retryAt=now+750;
+                    return;
+                }
+            }
+            if(suspended) return;
             var config=settings();
             float desiredWidth=WidthMeters*PanelScale(config.VrPanelScale)/100;
             if(runtime==null) {
                 if(now<retryAt) return;
                 retryAt=now+3500;
-                runtime=new VrRuntime(true);
+                if(quittingServer!=0&&VrRuntime.FindServer()==quittingServer) return;
+                runtime=new VrRuntime(true,quittingServer);
+                quittingServer=0;
                 step=VrFailureStep.Panel;
                 handle=runtime.CreatePanel(Width,Height,meters:desiredWidth);
                 panelMeters=desiredWidth;
@@ -366,12 +382,8 @@ internal sealed partial class VrPanel : IDisposable {
                 FailureCode=null;
                 updateNeeded=true;
             }
-            step=VrFailureStep.Connection;
             bool check=now>=checkAt;
-            if(check) {
-                checkAt=now+750;
-                if(!runtime.SameServer||runtime.QuitRequested()) {Disconnect(true);retryAt=now+750;return;}
-            }
+            if(check) checkAt=now+750;
             step=VrFailureStep.Tracking;
             bool dashboard=runtime.DashboardVisible;
             if(captureFrameHidden) {

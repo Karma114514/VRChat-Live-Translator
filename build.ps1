@@ -33,11 +33,12 @@ if ($ListenCheck) {
 $exe = Join-Path $output 'VRChatTranslator.exe'
 $sources = @('AssemblyInfo.cs', 'Core.cs', 'Audio.cs', 'Screenshot.cs', 'Speech.cs', 'QuickSetup.cs',
     'InterfaceText.cs', 'DesktopTheme.cs', 'Motion.cs', 'MotionPicker.cs', 'ThemeControls.cs', 'ThemeScrolling.cs', 'ScreenSnipRegion.cs', 'PairTranslation.cs', 'PairSetup.cs', 'PairServiceChecks.cs', 'PairWindow.cs', 'PairToolDrawer.cs', 'PairTranslationDrawer.cs',
-    'PairRecording.cs', 'PairReadAloud.cs', 'PairVoiceSend.cs', 'VoiceRender.cs', 'VoiceCableSetup.cs', 'PairScreenshot.cs', 'PairChatbox.cs', 'PairConditions.cs', 'PairGlossary.cs', 'PairGlossaryWindow.cs', 'PairReply.cs', 'VrcChatbox.cs', 'ListenCapture.cs', 'ListenSegments.cs', 'ListenSession.cs', 'ListenVad.cs', 'ListenSpeakers.cs',
+    'PairRecording.cs', 'PairReadAloud.cs', 'PairVoiceSend.cs', 'VoiceRender.cs', 'VoiceCableSetup.cs', 'PairScreenshot.cs', 'PairChatbox.cs', 'PairConditions.cs', 'PairGlossary.cs', 'GlossaryResearch.cs', 'PairGlossaryWindow.cs', 'PairReply.cs', 'VrcChatbox.cs', 'ListenCapture.cs', 'ListenSegments.cs', 'ListenSession.cs', 'ListenVad.cs', 'ListenSpeakers.cs',
     'PairListening.cs', 'PairHistory.cs', 'VrRuntime.cs', 'VrOverlayTexture.cs', 'VrMirrorTexture.cs', 'VrCaptureGeometry.cs', 'VrGameWindow.cs',
     'VrOverlay.cs', 'VrCaptureCalibration.cs', 'VrCaptureGuide.cs', 'VrCapturePanel.cs', 'VrCaptureReader.cs', 'VrCaptureCue.cs', 'VrScreenshotLayout.cs', 'VrHistory.cs', 'VrHistoryPanel.cs', 'VrOptions.cs',
     'OvrRecordingBinding.cs', 'OvrShortcutWindow.cs', 'PairControllerShortcuts.cs', 'PairDesktopShortcuts.cs', 'PairSituation.cs', 'PairReadings.cs', 'App.cs') |
     ForEach-Object { Join-Path $source $_ }
+$sources += Join-Path $source 'PairWorkspace.cs'
 $references = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll',
     'System.Web.Extensions.dll', 'System.Security.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll')
 $references += @('System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll', 'System.Runtime.InteropServices.WindowsRuntime.dll') |

@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace VrLanguage {
@@ -41,7 +42,7 @@ internal sealed class PairGlossaryWindow : Form {
     readonly MotionPicker categoryPicker=new MotionPicker {CornerRadius=8};
     readonly MotionPicker viewLanguage=new MotionPicker {CornerRadius=8};
     readonly Label status=Style.Label("",10,Style.Muted),pageNumber=Style.Label("",10,Style.Muted);
-    readonly Button create,removeCategory,add,edit,remove,search,previous,next;
+    readonly Button create,removeCategory,add,edit,search,previous,next;
     readonly DataGridView grid;
     GlossaryCategory[] categories;
     bool enabled,refreshing;
@@ -81,6 +82,13 @@ internal sealed class PairGlossaryWindow : Form {
         toolbar.Controls.Add(create,2,0);toolbar.Controls.Add(removeCategory,3,0);
         layout.Controls.Add(toolbar,0,1);
         grid=GlossaryUi.Table(ui);
+        var removeColumn=new DataGridViewButtonColumn {
+            Name="removeTerm",HeaderText="",Text="×",UseColumnTextForButtonValue=true,FlatStyle=FlatStyle.Flat,
+            ToolTipText=ui.Get("glossaryRemove"),AutoSizeMode=DataGridViewAutoSizeColumnMode.None,Width=42,
+            SortMode=DataGridViewColumnSortMode.NotSortable,
+            DefaultCellStyle=new DataGridViewCellStyle {Alignment=DataGridViewContentAlignment.MiddleCenter,Padding=Padding.Empty}
+        };
+        grid.Columns.Add(removeColumn);
         layout.Controls.Add(PairUi.CardField(grid),0,2);
         var navigation=GlossaryUi.Columns(205,-1,40,62,40);
         viewLanguage.AccessibleName=ui.Get("glossaryDirection");
@@ -94,12 +102,11 @@ internal sealed class PairGlossaryWindow : Form {
         pageNumber.TextAlign=ContentAlignment.MiddleCenter;pageNumber.Dock=DockStyle.Fill;
         navigation.Controls.Add(previous,2,0);navigation.Controls.Add(pageNumber,3,0);navigation.Controls.Add(next,4,0);
         layout.Controls.Add(navigation,0,4);
-        var actions=GlossaryUi.Columns(152,118,118,118,-1);
+        var actions=GlossaryUi.Columns(152,118,118,-1);
         search=GlossaryUi.Action(ui.Get("glossarySearch"),Search);
         add=GlossaryUi.Action(ui.Get("glossaryAddTerm"),()=>EditTerm(null));
         edit=GlossaryUi.Action(ui.Get("glossaryEditTerm"),()=>EditTerm(Selected));
-        remove=GlossaryUi.Action(ui.Get("glossaryRemove"),RemoveTerm);
-        actions.Controls.Add(search,0,0);actions.Controls.Add(add,1,0);actions.Controls.Add(edit,2,0);actions.Controls.Add(remove,3,0);
+        actions.Controls.Add(search,0,0);actions.Controls.Add(add,1,0);actions.Controls.Add(edit,2,0);
         layout.Controls.Add(actions,0,3);
         allSwitch.CheckedChanged+=(s,e)=>{if(!refreshing&&!Commit(allSwitch.Checked,categories)) RefreshCategory();};
         categorySwitch.CheckedChanged+=(s,e)=>{
@@ -111,7 +118,22 @@ internal sealed class PairGlossaryWindow : Form {
         };
         viewLanguage.SelectionChangeCommitted+=(s,e)=>{page=0;RenderTerms();};
         grid.SelectionChanged+=(s,e)=>RefreshButtons();
-        grid.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0&&Selected!=null) EditTerm(Selected);};
+        grid.CellPainting+=(s,e)=>{
+            if(e.RowIndex<0||e.ColumnIndex!=removeColumn.Index) return;
+            e.PaintBackground(e.ClipBounds,true);
+            e.Paint(e.ClipBounds,DataGridViewPaintParts.Border|DataGridViewPaintParts.Focus);
+            TextRenderer.DrawText(e.Graphics,removeColumn.Text,e.CellStyle.Font,e.CellBounds,Style.Text,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+            e.Handled=true;
+        };
+        grid.CellContentClick+=(s,e)=>{
+            if(e.RowIndex>=0&&e.ColumnIndex==removeColumn.Index)
+                RemoveTerm(grid.Rows[e.RowIndex].Tag as GlossaryTerm);
+        };
+        grid.CellDoubleClick+=(s,e)=>{
+            if(e.RowIndex>=0&&e.ColumnIndex>=0&&e.ColumnIndex!=removeColumn.Index)
+                EditTerm(grid.Rows[e.RowIndex].Tag as GlossaryTerm);
+        };
         grid.SizeChanged+=(s,e)=>RenderTerms(Selected);
         grid.MouseWheel+=(s,e)=>MovePage(e.Delta>0?-1:1);
         Shown+=(s,e)=>RefreshCategory();
@@ -122,8 +144,9 @@ internal sealed class PairGlossaryWindow : Form {
         create.Enabled=categories.Length<GlossaryCategory.Limit;
         categoryPicker.Enabled=categories.Length>0;
         categorySwitch.Enabled=removeCategory.Enabled=Current!=null;
-        add.Enabled=search.Enabled=Current!=null&&Terms.Length<GlossaryCategory.TermLimit;
-        edit.Enabled=remove.Enabled=Selected!=null;
+        add.Enabled=Current!=null&&Terms.Length<GlossaryCategory.TermLimit;
+        search.Enabled=Current!=null||categories.Length<GlossaryCategory.Limit;
+        edit.Enabled=Selected!=null;
     }
     void RefreshCategory() {
         refreshing=true;
@@ -202,15 +225,24 @@ internal sealed class PairGlossaryWindow : Form {
             if(SaveTerms(update)) RenderTerms(editor.Result);
         }
     }
-    void RemoveTerm() {
-        if(Selected==null) return;
-        var term=Selected;
-        if(SaveTerms(Terms.Where(item=>item!=term).ToArray())) RenderTerms();
+    void RemoveTerm(GlossaryTerm term) {
+        if(term==null) return;
+        var terms=Terms;
+        int index=Array.IndexOf(terms,term);
+        if(index>=0&&SaveTerms(terms.Where((item,position)=>position!=index).ToArray())) RenderTerms();
     }
     void Search() {
-        using(var dialog=new GlossarySearchWindow(ui,settings,api,from,to,Current.Name,Terms)) {
+        using(var dialog=new GlossarySearchWindow(ui,settings,api,from,to,Current==null?"":Current.Name,categories)) {
             if(dialog.ShowDialog(this)!=DialogResult.OK) return;
-            if(SaveTerms(Terms.Concat(dialog.Added).ToArray())) RenderTerms(dialog.Added.FirstOrDefault());
+            int index=Array.FindIndex(categories,item=>String.Equals(item.Name,dialog.Destination,StringComparison.OrdinalIgnoreCase));
+            var existing=index<0?new GlossaryCategory {Name=dialog.Destination}:categories[index];
+            var updated=new GlossaryCategory {Name=existing.Name,Enabled=existing.Enabled,
+                Terms=(existing.Terms??new GlossaryTerm[0]).Concat(dialog.Added).ToArray()};
+            var replacement=index<0?categories.Concat(new[]{updated}).ToArray():
+                categories.Select((item,position)=>position==index?updated:item).ToArray();
+            if(!Commit(enabled,replacement)) return;
+            category=index<0?categories.Length-1:index;page=0;
+            RefreshCategory();RenderTerms(dialog.Added.FirstOrDefault());
         }
     }
 }
@@ -316,10 +348,13 @@ internal static class GlossaryUi {
         var reference=GlossaryTerm.WebReference(term.Reference);
         string direction=PairLanguage.ListenSource(term.From).Name(ui)+" ↔ "+PairLanguage.ListenSource(term.To).Name(ui);
         int index=grid.Rows.Add(term.Source,term.Translation,direction,
+            term.Evidence=="catalog"&&reference!=null?ui.Get("glossaryCatalog"):
             reference!=null?reference.Host:candidate?ui.Get("glossaryAiOnly"):"");
         var row=grid.Rows[index];
         row.Tag=term;
         if(candidate) row.Cells["include"].Value=false;
+        if(!String.IsNullOrWhiteSpace(term.FromAliases)) row.Cells[0].ToolTipText=term.FromAliases;
+        if(!String.IsNullOrWhiteSpace(term.ToAliases)) row.Cells[1].ToolTipText=term.ToAliases;
         var link=row.Cells[3];
         if(reference!=null) link.ToolTipText=reference.AbsoluteUri;
         return index;
@@ -386,6 +421,11 @@ internal sealed class GlossaryTermEditor : Form {
             var item=new GlossaryTerm {From=GlossaryUi.Language(sourceLang).Code,To=GlossaryUi.Language(targetLang).Code,
                 Source=source.Text.Trim(),Translation=preferred.Text.Trim(),VoiceAliases=aliases.Text.Trim(),
                 VoiceContext=cues.Text.Trim(),Reference=previous==null?"":previous.Reference};
+            if(previous!=null&&item.From==previous.From&&item.To==previous.To) {
+                item.FromAliases=previous.FromAliases;item.ToAliases=previous.ToAliases;
+                item.FromContext=previous.FromContext;item.ToContext=previous.ToContext;item.ConceptId=previous.ConceptId;
+                if(item.Source==previous.Source&&item.Translation==previous.Translation) item.Evidence=previous.Evidence;
+            }
             if(!item.Valid||other.Any(existing=>existing!=null&&GlossaryTerm.SameSource(existing,item))) {
                 description.Text=ui.Get("glossaryDuplicate");return;
             }
@@ -407,22 +447,29 @@ internal sealed class GlossarySearchWindow : Form {
     readonly InterfaceText ui;
     readonly Settings settings;
     readonly Api api;
-    readonly GlossaryTerm[] existing;
+    readonly GlossaryCategory[] categories;
+    readonly string category;
     readonly MotionPicker from,to;
     readonly TextBox description;
     readonly DataGridView candidates;
     readonly Label status=Style.Label("",10,Style.Muted);
-    readonly Button run,accept;
+    readonly Button run,accept,selectAll;
     CancellationTokenSource pending;
+    string lastTopic;
+    PairLanguage lastFrom,lastTo;
+    bool hasEvidence,refreshing;
+    int finished,total;
+    readonly List<GlossaryBatch> failed=new List<GlossaryBatch>();
     internal GlossaryTerm[] Added {get;private set;}
+    internal string Destination {get;private set;}
 
     internal GlossarySearchWindow(InterfaceText ui,Settings settings,Api api,PairLanguage source,PairLanguage target,
-        string category,GlossaryTerm[] existing) {
-        this.ui=ui;this.settings=settings;this.api=api;this.existing=existing;
+        string category,GlossaryCategory[] categories) {
+        this.ui=ui;this.settings=settings;this.api=api;this.category=category;this.categories=categories;
         PairUi.StyleForm(this);Text=ui.Get("glossarySearch");
         StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=MinimizeBox=false;
         ClientSize=new Size(770,633);MinimumSize=new Size(680,450);
-        var layout=GlossaryUi.Layout(44,43,-1,45,43);Controls.Add(layout);
+        var layout=GlossaryUi.Layout(44,43,-1,62,43);Controls.Add(layout);
         from=GlossaryUi.Languages(ui,source);to=GlossaryUi.Languages(ui,target);
         from.AccessibleName=ui.Get("glossaryFrom");to.AccessibleName=ui.Get("glossaryTo");
         var languages=GlossaryUi.Columns(-1,-1);
@@ -430,66 +477,152 @@ internal sealed class GlossarySearchWindow : Form {
         languages.Controls.Add(GlossaryUi.Field(to.AccessibleName,to,98),1,0);
         layout.Controls.Add(languages,0,0);
         var search=GlossaryUi.Columns(-1,140);
-        description=GlossaryUi.Input(ui.Get("glossaryQuery"),160,category);
+        description=GlossaryUi.Input(ui.Get("glossaryQuery"),PairCondition.TextLimit,category);
         run=GlossaryUi.Action(ui.Get("glossarySearch"),Run);
         search.Controls.Add(PairUi.CardField(description),0,0);search.Controls.Add(run,1,0);layout.Controls.Add(search,0,1);
         candidates=GlossaryUi.Table(ui,true);
         layout.Controls.Add(PairUi.CardField(GlossaryUi.ScrollCandidates(candidates,ui)),0,2);
         status.Dock=DockStyle.Fill;status.AutoSize=false;status.Text=ui.Get("glossaryQuery");
         layout.Controls.Add(status,0,3);
-        var footer=GlossaryUi.Columns(-1,135,155);
+        var footer=GlossaryUi.Columns(156,-1,122,155);
+        selectAll=GlossaryUi.Action(ui.Get("glossarySelectAll"),ToggleSelection);
         var close=GlossaryUi.Action(ui.Get("cancel"),()=>DialogResult=DialogResult.Cancel);
         accept=GlossaryUi.Action(ui.Get("glossaryAddSelected"),AddSelected);
-        footer.Controls.Add(close,1,0);footer.Controls.Add(accept,2,0);layout.Controls.Add(footer,0,4);
-        Action refresh=()=>RefreshActions();
-        description.TextChanged+=(s,e)=>refresh();from.SelectedIndexChanged+=(s,e)=>refresh();to.SelectedIndexChanged+=(s,e)=>refresh();
+        footer.Controls.Add(selectAll,0,0);footer.Controls.Add(close,2,0);footer.Controls.Add(accept,3,0);layout.Controls.Add(footer,0,4);
+        description.TextChanged+=(s,e)=>InputChanged();from.SelectedIndexChanged+=(s,e)=>InputChanged();to.SelectedIndexChanged+=(s,e)=>InputChanged();
         candidates.CurrentCellDirtyStateChanged+=(s,e)=>{
             if(candidates.IsCurrentCellDirty) candidates.CommitEdit(DataGridViewDataErrorContexts.Commit);
         };
-        candidates.CellValueChanged+=(s,e)=>refresh();
+        candidates.CellValueChanged+=(s,e)=>{if(!refreshing) RefreshActions();};
         candidates.CellDoubleClick+=(s,e)=>{if(e.ColumnIndex<4) EditCandidate(e.RowIndex);};
         CancelButton=close;
         AcceptButton=run;
         Shown+=(s,e)=>{description.Focus();description.SelectAll();};
         FormClosing+=(s,e)=>{if(pending!=null) pending.Cancel();};
+        InputChanged();
+    }
+    string DestinationFor(string topic) {
+        if(GlossaryResearch.IsDeadlock(topic)) return "Deadlock";
+        var matching=categories.FirstOrDefault(item=>String.Equals(item.Name,topic,StringComparison.OrdinalIgnoreCase));
+        if(matching!=null) return matching.Name;
+        if(topic.Length>0&&topic.Length<=36&&topic.IndexOfAny(new[]{'。','，',',','；',';',':','：','!','！','?','？'})<0&&
+            !topic.StartsWith("我想",StringComparison.Ordinal)&&!topic.StartsWith("查",StringComparison.Ordinal)&&
+            !topic.StartsWith("搜",StringComparison.Ordinal)&&!topic.StartsWith("find ",StringComparison.OrdinalIgnoreCase)) return topic;
+        if(category.Length!=0) return category;
+        return topic.Substring(0,Math.Min(topic.Length,48)).Trim();
+    }
+    GlossaryTerm[] Existing() {
+        var item=categories.FirstOrDefault(value=>String.Equals(value.Name,Destination,StringComparison.OrdinalIgnoreCase));
+        return item==null?new GlossaryTerm[0]:item.Terms??new GlossaryTerm[0];
+    }
+    void InputChanged() {
+        if(pending!=null) return;
+        string topic=description.Text.Trim();
+        Destination=DestinationFor(topic);
+        if(lastTopic!=topic||lastFrom!=GlossaryUi.Language(from)||lastTo!=GlossaryUi.Language(to)) {
+            candidates.Rows.Clear();failed.Clear();lastTopic=null;
+            status.Text=Destination.Length==0?ui.Get("glossaryQuery"):ui.Get("glossaryDestination",Destination);
+        }
         RefreshActions();
     }
     void RefreshActions() {
         bool ready=pending==null;
-        run.Enabled=ready&&GlossaryUi.Language(from)!=GlossaryUi.Language(to)&&description.Text.Trim().Length>0;
-        accept.Enabled=ready&&CheckedRows().Any();
+        run.Enabled=!ready||GlossaryUi.Language(from)!=GlossaryUi.Language(to)&&description.Text.Trim().Length>0;
+        run.Text=!ready?ui.Get("glossaryStop"):failed.Count>0?ui.Get("glossaryRetry"):ui.Get("glossarySearch");
+        int selected=CheckedRows().Count();
+        accept.Enabled=selected>0;
+        accept.Text=ui.Get("glossaryAddSelected")+(selected==0?"":" ("+selected+")");
+        selectAll.Enabled=candidates.Rows.Count>0;
+        selectAll.Text=ui.Get(selected!=0&&selected==candidates.Rows.Count?"glossaryClearSelection":"glossarySelectAll");
         from.Enabled=to.Enabled=description.Enabled=ready;
+    }
+    void ToggleSelection() {
+        bool select=CheckedRows().Count()!=candidates.Rows.Count;
+        refreshing=true;
+        try {foreach(DataGridViewRow row in candidates.Rows) row.Cells["include"].Value=select;}
+        finally {refreshing=false;}
+        RefreshActions();
     }
     IEnumerable<DataGridViewRow> CheckedRows() {
         return candidates.Rows.Cast<DataGridViewRow>().Where(row=>Equals(row.Cells["include"].Value,true));
     }
     async void Run() {
+        if(pending!=null) {pending.Cancel();return;}
         if(!run.Enabled) return;
-        if(!settings.Translation.IsConfigured) {status.Text=ui.Get("configureProvider");return;}
-        var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(32));pending=cancel;
-        candidates.Rows.Clear();status.Text=ui.Get("glossarySearching");
+        lastTopic=description.Text.Trim();lastFrom=GlossaryUi.Language(from);lastTo=GlossaryUi.Language(to);
+        var batches=failed.Count==0?GlossaryResearch.Plan(lastTopic,lastFrom,lastTo):failed.ToArray();
+        if(!settings.Translation.IsConfigured) {
+            batches=batches.Where(batch=>batch.Catalog).ToArray();
+            if(batches.Length==0) {status.Text=ui.Get("configureProvider");return;}
+        }
+        if(!categories.Any(item=>String.Equals(item.Name,Destination,StringComparison.OrdinalIgnoreCase))&&
+            categories.Length>=GlossaryCategory.Limit) {status.Text=ui.Get("glossaryLimit");return;}
+        var cancel=new CancellationTokenSource();pending=cancel;
+        if(failed.Count==0) {candidates.Rows.Clear();hasEvidence=false;}
+        failed.Clear();finished=0;total=batches.Length;
+        status.Text=ui.Get("glossarySearching")+" · "+Destination;
         RefreshActions();
         try {
-            var result=await api.FindGlossaryTerms(settings,description.Text.Trim(),GlossaryUi.Language(from),GlossaryUi.Language(to),ui,cancel.Token);
-            if(IsDisposed||Disposing) return;
-            foreach(var term in result.Terms.Where(term=>!existing.Any(item=>item!=null&&GlossaryTerm.SameSource(item,term))))
-                GlossaryUi.AddRow(candidates,term,ui,true);
-            candidates.ClearSelection();
-            status.Text=ui.Get(candidates.Rows.Count==0?"glossaryNoResults":result.UsedSearch?"glossaryReview":"glossaryReviewOffline");
-        } catch(OperationCanceledException) {if(!IsDisposed&&!Disposing) status.Text=ui.Get("translateTimeout");}
-        catch(ApiResponseException ex) {if(!IsDisposed&&!Disposing) status.Text=ex.Message;}
-        catch(HttpRequestException) {if(!IsDisposed&&!Disposing) status.Text=ui.Get("translateNetworkFailed");}
-        catch(Exception) {if(!IsDisposed&&!Disposing) status.Text=ui.Get("glossaryNoResults");}
-        finally {
+            for(int index=0;index<batches.Length;) {
+                if(cancel.IsCancellationRequested) {failed.AddRange(batches.Skip(index));break;}
+                int count=batches[index].Catalog?1:2;
+                await Task.WhenAll(batches.Skip(index).Take(count).Select(batch=>RunBatch(batch,cancel.Token)));
+                index+=count;
+                if(IsDisposed||Disposing) return;
+            }
+            status.Text=ui.Get("glossaryDestination",Destination)+" · "+ui.Get("glossaryCandidateCount",candidates.Rows.Count)+"\r\n"+
+                ui.Get(failed.Count!=0?"glossaryPartial":!settings.Translation.IsConfigured?"glossaryRosterOnly":
+                    candidates.Rows.Count==0?"glossaryNoResults":hasEvidence?"glossaryReview":"glossaryReviewOffline");
+        } finally {
             pending=null;cancel.Dispose();
             if(!IsDisposed&&!Disposing) RefreshActions();
         }
+    }
+    async Task RunBatch(GlossaryBatch batch,CancellationToken token) {
+        try {
+            var known=Existing().Concat(candidates.Rows.Cast<DataGridViewRow>().Select(row=>row.Tag as GlossaryTerm))
+                .Where(term=>term!=null).ToList();
+            var names=known.Where(term=>term.From==lastFrom.Code&&term.To==lastTo.Code||
+                    term.From==lastTo.Code&&term.To==lastFrom.Code)
+                .Select(term=>term.From==lastFrom.Code?term.Source:term.Translation).Distinct().Take(240).ToArray();
+            using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                deadline.CancelAfter(TimeSpan.FromSeconds(30));
+                var result=await api.ResearchGlossaryBatch(settings,lastTopic,batch,lastFrom,lastTo,names,ui,deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+                if(IsDisposed||Disposing) return;
+                known.AddRange(candidates.Rows.Cast<DataGridViewRow>().Select(row=>(GlossaryTerm)row.Tag));
+                foreach(var term in result.Terms) {
+                    var duplicate=known.FirstOrDefault(item=>GlossaryTerm.SameSource(item,term));
+                    if(duplicate!=null) {
+                        if(duplicate.Evidence=="catalog"&&duplicate.Source==term.Source&&duplicate.Translation==term.Translation&&
+                            !Existing().Contains(duplicate)&&term.Reference.Length!=0) {
+                            duplicate.FromAliases=MergeAliases(duplicate.FromAliases,term.FromAliases);
+                            duplicate.ToAliases=MergeAliases(duplicate.ToAliases,term.ToAliases);
+                            var row=candidates.Rows.Cast<DataGridViewRow>().First(item=>item.Tag==duplicate);
+                            row.Cells[0].ToolTipText=duplicate.FromAliases;row.Cells[1].ToolTipText=duplicate.ToAliases;
+                        }
+                        continue;
+                    }
+                    GlossaryUi.AddRow(candidates,term,ui,true);known.Add(term);
+                }
+                hasEvidence|=result.UsedSearch;
+            }
+        } catch(Exception) {if(!IsDisposed&&!Disposing) failed.Add(batch);}
+        if(!IsDisposed&&!Disposing) {
+            finished++;
+            status.Text=ui.Get("glossaryProgress",finished,total,ui.Get(batch.Label),candidates.Rows.Count)+"\r\n"+
+                ui.Get("glossaryDestination",Destination);
+            RefreshActions();
+        }
+    }
+    static string MergeAliases(string left,string right) {
+        return String.Join(", ",GlossaryPlan.ListParts(left+", "+right).Take(5));
     }
     void EditCandidate(int index) {
         if(index<0||pending!=null) return;
         var row=candidates.Rows[index];
         var candidate=(GlossaryTerm)row.Tag;
-        var other=existing.Concat(candidates.Rows.Cast<DataGridViewRow>().Where(item=>item!=row).Select(item=>(GlossaryTerm)item.Tag)).ToArray();
+        var other=Existing().Concat(candidates.Rows.Cast<DataGridViewRow>().Where(item=>item!=row).Select(item=>(GlossaryTerm)item.Tag)).ToArray();
         using(var dialog=new GlossaryTermEditor(ui,GlossaryUi.Language(from),GlossaryUi.Language(to),candidate,other)) {
             if(dialog.ShowDialog(this)!=DialogResult.OK) return;
             candidates.Rows.RemoveAt(index);
@@ -500,7 +633,8 @@ internal sealed class GlossarySearchWindow : Form {
     }
     void AddSelected() {
         var added=CheckedRows().Select(row=>(GlossaryTerm)row.Tag).ToArray();
-        if(added.Length+existing.Length>GlossaryCategory.TermLimit) {status.Text=ui.Get("glossaryLimit");return;}
+        if(added.Length==0) return;
+        if(added.Length+Existing().Length>GlossaryCategory.TermLimit) {status.Text=ui.Get("glossaryLimit");return;}
         Added=added;DialogResult=DialogResult.OK;
     }
 }

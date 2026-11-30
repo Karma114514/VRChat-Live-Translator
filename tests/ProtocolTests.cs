@@ -7,6 +7,8 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Serialization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -56,9 +58,11 @@ internal static class ProtocolTests {
         await CheckReplyConditions();
         await CheckGlossary();
         await CheckTemporaryConditionsAndRuby();
+        await CheckReadingCoverage();
         await CheckIncomingSpeech();
         CheckSpeakerAndVoiceSend();
         CheckListenSignal();
+        CheckListeningProcessSelection();
         CheckListeningBoundaries();
         await CheckListeningRecovery();
         CheckVrListeningCaptions();
@@ -67,6 +71,7 @@ internal static class ProtocolTests {
         await CheckStella();
         CheckScreenshot();
         CheckVrGrip();
+        CheckSteamVrQuit();
         Check(!Recorder.ShouldFinish(59.9,false)&&Recorder.ShouldFinish(60,false)&&Recorder.ShouldFinish(1,true),
             "Recording stops after one minute or when the capture device finishes");
         var devices=new[]{new InputDevice{Id=1,Name="Headset"},new InputDevice{Id=2,Name="Headset"}};
@@ -89,6 +94,58 @@ internal static class ProtocolTests {
             await Reject(()=>api.Translate(settings,"你好",CancellationToken.None),"An external cleartext endpoint is refused");
             Check(before==handler.Calls,"Invalid endpoints are refused before their credentials can be sent");
         }
+    }
+
+    static void CheckSteamVrQuit() {
+        var type=typeof(VrRuntime);
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        var runtime=(VrRuntime)FormatterServices.GetUninitializedObject(type);
+        type.GetField("system",members).SetValue(runtime,new IntPtr(1));
+        var events=new SteamVrQuitEvents();
+        var slots=new Dictionary<string,Delegate> {
+            {"1:29",Delegate.CreateDelegate(type.GetNestedType("SystemEvent",BindingFlags.NonPublic),events,
+                typeof(SteamVrQuitEvents).GetMethod("Poll"))},
+            {"1:44",Delegate.CreateDelegate(type.GetNestedType("AcknowledgeQuit",BindingFlags.NonPublic),events,
+                typeof(SteamVrQuitEvents).GetMethod("Acknowledge"))}
+        };
+        type.GetField("functions",members).SetValue(runtime,slots);
+        events.Pending.Enqueue(701);
+        Check(!runtime.QuitRequested()&&events.Acknowledgements==0,"Another application exiting does not disconnect the SteamVR overlay");
+        events.Pending.Enqueue(700);
+        Check(runtime.QuitRequested(),"The SteamVR shutdown event is detected");
+        runtime.ConfirmQuit();
+        Check(events.Acknowledgements==1,"The overlay acknowledges shutdown through the matching OpenVR interface");
+    }
+
+    static void CheckListeningProcessSelection() {
+        var start=new DateTime(2026,1,1);
+        var processes=new Dictionary<int,ListenCapture.ProcessCandidate> {
+            {80,new ListenCapture.ProcessCandidate(start,true)},
+            {950,new ListenCapture.ProcessCandidate(start.AddSeconds(2),false)},
+            {72,new ListenCapture.ProcessCandidate(start.AddSeconds(3),false)}
+        };
+        var parents=new Dictionary<int,int> {{950,80},{72,300},{300,80}};
+        Check(ListenCapture.ChooseProcessRoot(processes,parents)==80,
+            "Process-audio capture selects the main process over workers with larger and smaller PIDs");
+        processes[80]=new ListenCapture.ProcessCandidate(start,false);
+        processes[950]=new ListenCapture.ProcessCandidate(start.AddSeconds(2),true);
+        Check(ListenCapture.ChooseProcessRoot(processes,parents)==80,
+            "A browser worker with a window cannot displace its running main process");
+        parents[950]=420;
+        Check(ListenCapture.ChooseProcessRoot(processes,parents)==950,
+            "An independent app window takes priority over a separate headless instance");
+    }
+
+    sealed class SteamVrQuitEvents {
+        internal readonly Queue<uint> Pending=new Queue<uint>();
+        internal int Acknowledgements;
+        public bool Poll(out VrEvent item,uint size) {
+            item=new VrEvent();
+            if(Pending.Count==0) return false;
+            item.Type=Pending.Dequeue();
+            return true;
+        }
+        public void Acknowledge() {Acknowledgements++;}
     }
     static void CheckSettingsRecovery() {
         string originalFolder=Settings.Folder;
@@ -995,6 +1052,24 @@ internal static class ProtocolTests {
             var unscoped=await api.TranslatePair(settings,address,zh,en,ui,CancellationToken.None);
             Check(unscoped.StartsWith("kiki、 ",StringComparison.Ordinal),
                 "The Japanese punctuation rule never changes another target language's output");
+            settings.PairConditions[0].Text="kiki 后面不要用「、」";
+            const string sourceLine="kiki今天晚上要不要出去玩？";
+            const string expected="kiki今夜遊びに行かない？";
+            handler.Result=new[]{"kiki、 今夜遊びに行かない？"};
+            Check(await api.TranslateIncoming(settings,sourceLine,ja,ui,CancellationToken.None)==expected&&
+                await api.TranslateScreenTo(settings,sourceLine,ja,ui,CancellationToken.None)==expected&&
+                await api.RevisePair(settings,sourceLine,expected,"随意一点",ja,ui,CancellationToken.None)==expected,
+                "A supported punctuation rule is verified for listening, desktop screenshots and revised replies");
+            var originalBlock=sourceLine+"\n第二行";
+            handler.Result=new[]{"kiki、\n二行目"};
+            var capture=new VrCaptureInput(new byte[0],new PointF(.5f,.5f));
+            var blocks=new[]{new ScreenOcrBlock(originalBlock,new[]{100,100,700,300})};
+            handler.LayoutReply=true;
+            var rich=await api.TranslateScreenshotLayout(settings,capture,blocks,ja,ui,CancellationToken.None);
+            handler.LayoutReply=false;
+            var fallback=await api.TranslateScreenshotLayout(settings,capture,blocks,ja,ui,CancellationToken.None);
+            Check(rich.Blocks.Single().Translation=="kiki\n二行目"&&fallback.Blocks.Single().Translation=="kiki\n二行目",
+                "VR screenshot output honors the name punctuation rule in both formats without joining lines");
             int repairStart=handler.Calls;
             handler.Results.Enqueue(new[]{"「ももい今天吃什么了」","明日の9時だよ。"});
             handler.Results.Enqueue(new[]{"「ももい今日何食べた？」"});
@@ -1014,6 +1089,7 @@ internal static class ProtocolTests {
             "A revision updates the corresponding reply history row and does not change screenshots");
     }
     static async Task CheckGlossary() {
+        await CheckGlossaryResearchAndFixedConditions();
         var zh=PairLanguage.Get("zh-Hans");
         var traditional=PairLanguage.Get("zh-Hant");
         var ja=PairLanguage.Get("ja");
@@ -1130,6 +1206,47 @@ internal static class ProtocolTests {
         }
     }
 
+    static async Task CheckGlossaryResearchAndFixedConditions() {
+        var en=PairLanguage.Get("en");var ja=PairLanguage.Get("ja");var zh=PairLanguage.Get("zh-Hans");
+        var from=Json.Read<object[]>("[{\"id\":1,\"name\":\"Haze\",\"player_selectable\":true},"+
+            "{\"id\":2,\"name\":\"Abrams\",\"player_selectable\":true},{\"id\":3,\"name\":\"Internal\",\"player_selectable\":false},"+
+            "{\"id\":4,\"name\":\"Preview\",\"player_selectable\":true,\"prerelease_only\":true}]");
+        var to=Json.Read<object[]>("[{\"id\":2,\"name\":\"艾布拉姆斯\",\"player_selectable\":true},"+
+            "{\"id\":1,\"name\":\"雾影\",\"player_selectable\":true},{\"id\":3,\"name\":\"内部\",\"player_selectable\":true},"+
+            "{\"id\":4,\"name\":\"预览\",\"player_selectable\":true}]");
+        var roster=GlossaryResearch.JoinHeroes(from,to,en,zh);
+        Check(roster.Length==2&&roster[0].Translation=="雾影"&&roster[0].ConceptId=="deadlock:hero:1"&&
+            GlossaryResearch.Plan("Deadlock术语",en,zh).First().Catalog&&
+            GlossaryResearch.Plan("数据库死锁排查",en,zh).All(batch=>!batch.Catalog)&&
+            GlossaryResearch.Plan("Deadlock",en,PairLanguage.ListenSource("ar")).All(batch=>!batch.Catalog),
+            "Deadlock selects a verified roster by ID and excludes inactive heroes; unrelated topics and unmapped languages use the general search path");
+        var glossary=new[]{new GlossaryCategory {Name="Deadlock",Terms=roster}};
+        Check(!new GlossaryRequest(glossary,new[]{"the morning haze lifted","There are seven apples"},en,zh,false).HasMatches&&
+            new GlossaryRequest(glossary,new[]{"Haze ult ready"},en,zh,true).MatchDescriptions(zh).Single()=="Haze → 雾影"&&
+            new GlossaryRequest(glossary,new[]{"团战先看 Haze"},en,zh,false).HasMatches&&
+            new GlossaryRequest(glossary,new[]{"我想练 Abrams"},en,zh,false).HasMatches,
+            "Ambiguous roster terms need local gameplay context, while distinctive names match unprompted");
+        var settings=new Settings {Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","local",""),
+            Glossaries=new GlossaryCategory[0],PairConditions=new[]{
+                new PairCondition {Text="momoi -> 桃"},new PairCondition {Text="我想让momoi这个词永久翻译成桃井。",TargetLanguage="ja"}}};
+        string fixedSource,fixedPreferred;
+        Check(!new PairCondition {Text="把这个疑问句翻译成日文问句"}.TryFixed(out fixedSource,out fixedPreferred),
+            "A request about the whole sentence stays a model preference");
+        var ui=new InterfaceText("zh-Hans");
+        using(var handler=new GlossaryHandler {Target="ja",DropMarkers=1})
+        using(var api=new Api(handler)) {
+            Check(await api.TranslatePair(settings,"你好 momoi",zh,ja,ui,CancellationToken.None)=="桃井"&&handler.Calls==2,
+                "A scoped natural-language fixed spelling overrides the global spelling and omitted wording is repaired");
+            Check(!new GlossaryRequest(settings.ActiveGlossaries,new[]{"momoida"},zh,ja,false,conditions:settings.PairConditions).HasMatches&&
+                !new GlossaryRequest(settings.ActiveGlossaries,new[]{"桃井"},ja,zh,false,conditions:settings.PairConditions).HasMatches,
+                "A fixed wording condition does not match inside another name or run in reverse");
+            settings.Glossaries=new[]{new GlossaryCategory {Terms=new[]{new GlossaryTerm {From=zh.Code,To=ja.Code,
+                Source="momoi",Translation="モモイ"}}}};
+            Check(await api.TranslateIncoming(settings,"momoi",ja,ui,CancellationToken.None)=="モモイ",
+                "A matching glossary term wins over a conflicting saved fixed spelling in listening");
+        }
+    }
+
     sealed class GlossaryHandler : HttpMessageHandler {
         public string Target,SourceLanguage,Rules,PlanningRules,SearchKey,Plain="普通の訳",MarkerPrefix="";
         public bool Matches,EmptyPlan;
@@ -1188,6 +1305,13 @@ internal static class ProtocolTests {
         Check(PairCondition.ApplyEndings(ending,ja,new[]{"了解。"})[0]=="了解。"&&
             PairCondition.ApplyEndings(ending,english,new[]{"Ready."})[0]=="Ready",
             "Only the matching language rule restores sentence-ending periods");
+        var conflict=ending.Concat(new[]{new PairCondition {TargetLanguage="ja",Text="说得随意些，不要再加句号"}}).ToArray();
+        Check(PairCondition.ApplyEndings(conflict,ja,new[]{"了解。"})[0]=="了解"&&
+            PairCondition.ApplyEndings(conflict.Reverse().ToArray(),ja,new[]{"了解。"})[0]=="了解。",
+            "The latest explicit sentence-ending preference wins within a target language");
+        var mixed=new[]{new PairCondition {TargetLanguage="ja",Text="不要加顿号，保留句号"}};
+        Check(PairCondition.ApplyEndings(mixed,ja,new[]{"了解。"})[0]=="了解。",
+            "A prohibition about a different punctuation mark does not cancel a full-stop preference");
         using(var handler=new PairHandler {Result=new[]{"よろしくお願いします。"}})
         using(var api=new Api(handler)) {
             var settings=new Settings {Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","local",""),PairSituation="更礼貌一些"};
@@ -1215,6 +1339,53 @@ internal static class ProtocolTests {
             VrGazeFade.Target(head,VrTransform.At(.3f,0,-.5f))>0&&VrGazeFade.Target(head,VrTransform.At(.3f,0,-.5f))<1&&
             VrGazeFade.Step(1,0,33)>.5f&&VrGazeFade.Step(1,0,33)<1,"VR gaze fade transitions continuously to zero and back");
     }
+    static async Task CheckReadingCoverage() {
+        var requests=new[]{
+            new ReadingRequest {side=0,language="zh-Hans",text="我想买水果，女儿也想买"},
+            new ReadingRequest {side=1,language="zh-Hant",text="女兒想喝綠茶"},
+            new ReadingRequest {side=2,language="ja",text="今日は花火を見よう"},
+            new ReadingRequest {side=3,language="ko",text="韓國의 漢字"}
+        };
+        var handler=new ReadingCoverageHandler();
+        using(var api=new Api(handler)) {
+            var settings=new Settings {Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","local","")};
+            var result=await api.ReadPronunciations(settings,requests,new InterfaceText("zh-Hans"),CancellationToken.None);
+            Check(result[0].Spans.Select(r=>r.Reading).SequenceEqual(new[]{"wǒ","xiǎng","mǎi","shuǐ","guǒ","nǚ","ér","yě","xiǎng","mǎi"}),
+                "Mandarin caron vowels, umlaut vowels and repeated characters survive validation and gap repair");
+            Check(result[1].Spans.Length==6&&result[1].Spans[4].Reading=="lǜ",
+                "Traditional Chinese uses the same tonal pinyin rules");
+            Check(result[2].Spans.Length==3&&result[2].Spans[1].Reading=="はなび"&&result[2].Romanization=="kyou wa hanabi o miyou",
+                "Japanese repair retains whole-word kana and romanization");
+            Check(result[3].Spans.Select(r=>r.Reading).SequenceEqual(new[]{"한","국","한","자"})&&handler.Calls==2,
+                "Korean Hanja and other missing annotations are repaired in one validated request");
+        }
+        var rare=new[]{new ReadingRequest {side=0,language="zh-Hans",text="𠮷野"}};
+        var json=Json.Read<Dictionary<string,object>>("{\"results\":[{\"side\":0,\"ruby\":[{\"text\":\"𠮷\",\"reading\":\"jí\"},{\"text\":\"野\",\"reading\":\"ye\\u030c\"}]}]}");
+        var spans=Api.ParseReadings(json,rare)[0].Spans;
+        Check(spans[0].Length==2&&spans[1].Start==2&&spans[1].Reading=="ye\u030c",
+            "Supplementary Han and decomposed pinyin retain their UTF-16 boundaries");
+    }
+    sealed class ReadingCoverageHandler : HttpMessageHandler {
+        internal int Calls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            await request.Content.ReadAsStringAsync();
+            string content;
+            if(++Calls==1) content=Json.Write(new {results=new[]{
+                new {side=0,romanization="",ruby=new[]{new {text="我",reading="wǒ"},new {text="想",reading="xiǎng"},
+                    new {text="买",reading="mǎi"},new {text="水",reading="shuǐ"},new {text="果",reading="guǒ"},new {text="女",reading="nǚ"},
+                    new {text="儿",reading="ér"},new {text="想",reading="xiǎng"},new {text="买",reading="mǎi"}}},
+                new {side=1,romanization="",ruby=new[]{new {text="女",reading="nǚ"},new {text="兒",reading="ér"},
+                    new {text="想",reading="xiǎng"},new {text="喝",reading="hē"},new {text="綠",reading="lǜ"},new {text="茶",reading="chá"}}},
+                new {side=2,romanization="kyou wa hanabi o miyou",ruby=new[]{new {text="今日",reading="きょう"},new {text="花火",reading="はなび"}}},
+                new {side=3,romanization="",ruby=new[]{new {text="韓",reading="한"},new {text="漢",reading="한"},new {text="字",reading="자"}}}
+            }});
+            else content=Json.Write(new {readings=new[]{new {id=0,text="也",reading="yě"},new {id=1,text="見",reading="み"},
+                new {id=2,text="國",reading="국"},new {id=2,text="韓",reading="한"}}});
+            return new HttpResponseMessage(HttpStatusCode.OK) {Content=new StringContent(Json.Write(new {
+                choices=new[]{new {finish_reason="stop",message=new {content}}}
+            }))};
+        }
+    }
     static async Task Reject(Func<Task> operation,string message) {
         try {await operation();}
         catch(InvalidOperationException) {Check(true,message);return;}
@@ -1227,7 +1398,7 @@ internal static class ProtocolTests {
         public Dictionary<string,object> ObjectInput;
         public string[] Source;
         public string Rules;
-        public bool ExtraFields;
+        public bool ExtraFields,LayoutReply;
         public int Calls,ScreenshotLanguageChecks;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
             Calls++;
@@ -1241,6 +1412,9 @@ internal static class ProtocolTests {
             ExtraFields=payload.ContainsKey("thinking")||payload.ContainsKey("response_format");
             var output=Results.Count==0?Result:Results.Dequeue();
             var content=SourceLanguage==null?Json.Write(new{lines=output}):Json.Write(new{source_language=SourceLanguage,lines=output});
+            if(LayoutReply)
+                content=Json.Write(new {translations=output.Cast<string>().Select((text,i)=>new {id=i+1,text}),
+                    primary=new[]{1},groups=new int[0][]});
             if(Rules.StartsWith("Identify the language of text transcribed from a screenshot",StringComparison.Ordinal)) {
                 ScreenshotLanguageChecks++;
                 content=Json.Write(new{source=ScreenshotLanguage});

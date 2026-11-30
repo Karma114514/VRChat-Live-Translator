@@ -122,15 +122,17 @@ internal sealed class MotionPicker : MotionButton {
         };
         popup=menu;
         bool animate=MotionTween.Enabled;
-        int offset=PickerPixels(above?7:-7);
-        menu.Opacity=animate?0.50:1;
+        int offset=PickerPixels(above?9:-9);
+        menu.Opacity=0;
         using(var shape=MotionCard.Rounded(new Rectangle(0,0,menu.Width,menu.Height),PickerPixels(9))) menu.Region=new Region(shape);
         menu.Show(this,PointToClient(new Point(x,y+(animate?offset:0))),ToolStripDropDownDirection.BelowRight);
+        if(popup!=menu||!menu.Visible) return;
         if(selected>=start&&selected<start+count) menu.Items[selected-start+(paged?1:0)].Select();
+        menu.Update();
         Invalidate();
-        reveal.Run(0,1,155,amount=>{
+        reveal.Run(0,1,200,amount=>{
             if(popup!=menu||!menu.Visible) return;
-            menu.Opacity=.50+.50*amount;
+            menu.Opacity=amount;
             menu.Location=new Point(x,y+(int)Math.Round(offset*(1-amount)));
         },animate);
     }
