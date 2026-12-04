@@ -23,13 +23,14 @@ internal sealed partial class PairWindow {
         for(int i=0;i<2;i++) {
             var button=chatboxButtons[i];
             bool output=i==ResultSide;
-            int width=output?(stacked?48:108):0;
-            if(chatboxColumns[i].Width!=width) chatboxColumns[i].Width=width;
             button.Visible=output;
             button.Enabled=ChatboxTicket(i)>=0;
             bool tooLong=button.Enabled&&VrcChatbox.Validate(VrcChatbox.Normalize(editors[i].Text))==ChatboxResult.TooLong;
+            string caption=stacked?"":ui.Get(tooLong?"chatboxEditShort":"chatboxSendShort");
+            int width=output?(stacked?48:Math.Max(86,button.CaptionWidth(caption,"",true))):0;
+            if(chatboxColumns[i].Width!=width) chatboxColumns[i].Width=width;
             button.SetIcon(tooLong?"editDraft":"send");
-            button.SetCaption(stacked?"":ui.Get(tooLong?"chatboxEditShort":"chatboxSendShort"),"");
+            button.SetCaption(caption,"");
             string label=ui.Get(tooLong?"chatboxEditDraft":"chatboxSendTo",languages[i].Name(ui));
             string hint=tooLong?ui.Get("chatboxLimit"):ui.Get("chatboxOscHelp");
             if(button.AccessibleName!=label) button.AccessibleName=label;

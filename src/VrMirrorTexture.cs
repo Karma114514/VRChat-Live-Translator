@@ -50,20 +50,39 @@ internal sealed class VrMirrorTexture : IDisposable {
     internal Size Size {get {return new Size((int)description.Width,(int)description.Height);}}
     // Issue the GPU copy at the shutter event. Only CPU mapping and conversion run later.
     internal Task<Bitmap> Read(Rectangle region,CancellationToken token) {
+        if(region.Width<8||region.Height<8) throw new InvalidOperationException("The mirror selection is too small.");
+        var copy=VrOverlayTexture.Method<CopyRegion>(context,46);
+        return ReadStage(region.Size,(cmd,target)=>Copy(copy,cmd,target,0,region),
+            mapped=>Decode(mapped.Pixels,(int)mapped.Stride,region.Size,description.Format,token),token);
+    }
+    internal Task<byte[]> ReadSceneProbe(CancellationToken token) {
+        int width=Size.Width,height=Size.Height;
+        var size=new Size(width,VrGameSceneWatch.Height);
+        var copy=VrOverlayTexture.Method<CopyRegion>(context,46);
+        return ReadStage(size,(cmd,target)=>{
+            for(int row=0;row<size.Height;row++) {
+                int top=(int)((row+.5)*height/size.Height);
+                Copy(copy,cmd,target,(uint)row,new Rectangle(0,top,width,1));
+            }
+        },mapped=>DecodeSceneProbe(mapped,width,description.Format,token),token);
+    }
+    void Copy(CopyRegion copy,IntPtr commands,IntPtr staging,uint destinationY,Rectangle region) {
+        var box=new CopyBox {Left=(uint)region.Left,Top=(uint)region.Top,Right=(uint)region.Right,Bottom=(uint)region.Bottom,Back=1};
+        copy(commands,staging,0,0,destinationY,0,eye,0,ref box);
+    }
+    Task<T> ReadStage<T>(Size size,Action<IntPtr,IntPtr> copy,Func<Mapped,T> decode,CancellationToken token) {
         token.ThrowIfCancellationRequested();
         var commands=context;
         var card=device;
-        if(region.Width<8||region.Height<8) throw new InvalidOperationException("The mirror selection is too small.");
         var desc=new VrOverlayTexture.Description {
-            Width=(uint)region.Width,Height=(uint)region.Height,Mips=1,ArraySize=1,Format=description.Format,
+            Width=(uint)size.Width,Height=(uint)size.Height,Mips=1,ArraySize=1,Format=description.Format,
             Samples=1,Usage=3,CpuAccess=0x20000
         };
         IntPtr staging;
         Marshal.ThrowExceptionForHR(VrOverlayTexture.Method<VrOverlayTexture.CreateTexture>(card,5)(card,ref desc,IntPtr.Zero,out staging));
         try {
-            var box=new CopyBox {Left=(uint)region.Left,Top=(uint)region.Top,Right=(uint)region.Right,Bottom=(uint)region.Bottom,Back=1};
             lock(worker) {
-                VrOverlayTexture.Method<CopyRegion>(commands,46)(commands,staging,0,0,0,0,eye,0,ref box);
+                copy(commands,staging);
                 VrOverlayTexture.Method<Flush>(commands,111)(commands);
             }
             Marshal.AddRef(commands);
@@ -80,10 +99,29 @@ internal sealed class VrMirrorTexture : IDisposable {
                 if(watch.ElapsedMilliseconds>=800) throw new TimeoutException("SteamVR mirror readback timed out.");
                 Thread.Sleep(5);
             }
-            try {return Decode(mapped.Pixels,(int)mapped.Stride,region.Size,description.Format,token);}
+            try {return decode(mapped);}
             finally {lock(worker) VrOverlayTexture.Method<Unmap>(commands,15)(commands,staging,0);}
           } finally {Marshal.Release(staging);Marshal.Release(commands);}
         });
+    }
+    static byte[] DecodeSceneProbe(Mapped mapped,int sourceWidth,uint format,CancellationToken token) {
+        var sample=new byte[VrGameSceneWatch.Width*VrGameSceneWatch.Height];
+        var row=new int[sourceWidth];
+        for(int y=0;y<VrGameSceneWatch.Height;y++) {
+            token.ThrowIfCancellationRequested();
+            Marshal.Copy(IntPtr.Add(mapped.Pixels,y*(int)mapped.Stride),row,0,row.Length);
+            for(int x=0;x<VrGameSceneWatch.Width;x++) {
+                int at=(int)((x+.5)*sourceWidth/VrGameSceneWatch.Width);
+                int a=row[Math.Max(0,at-2)],b=row[at],c=row[Math.Min(sourceWidth-1,at+2)];
+                sample[y*VrGameSceneWatch.Width+x]=(byte)((Luma(a,format)+2*Luma(b,format)+Luma(c,format))/4);
+            }
+        }
+        return sample;
+    }
+    static int Luma(int pixel,uint format) {
+        if(format==24) return (54*(pixel&1023)+183*((pixel>>10)&1023)+19*((pixel>>20)&1023))>>10;
+        bool bgra=format>=87;
+        return ((bgra?19:54)*(pixel&255)+183*((pixel>>8)&255)+(bgra?54:19)*((pixel>>16)&255))>>8;
     }
 
     internal static Bitmap Decode(IntPtr source,int stride,Size size,uint format,CancellationToken token) {

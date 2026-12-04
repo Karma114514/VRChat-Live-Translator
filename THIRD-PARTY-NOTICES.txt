@@ -33,6 +33,12 @@ notices are in src/listen-assets and embedded in the executable.
 Silero VAD: https://github.com/snakers4/silero-vad/tree/be95df9152c0d7618fa1edfeb296fc3dae32376f
 ONNX Runtime: https://github.com/microsoft/onnxruntime/tree/v1.20.1
 
+Listen speech enhancement uses the MIT-licensed GTCRN streaming ONNX model
+(gtcrn_simple.onnx), Copyright (c) 2024 Rong Xiaobin. The model license is in
+src/listen-assets/GTCRN-LICENSE.txt and embedded in the executable.
+GTCRN: https://github.com/Xiaobin-Rong/gtcrn/tree/502ebfab64da7c4a9af78dcb9c6ceef1ebb01c73
+Model SHA-256: B4718DF6228E7BDF1A8A435CF98F838636EB2FD331ACABF86BA87C5192EBCB87
+
 Local speaker labels use the sherpa-onnx 1.12.20 Windows C API and the
 Apache-2.0 CAM++ Mandarin/English speaker embedding from Alibaba DAMO Academy's
 3D-Speaker project, exported to ONNX by sherpa-onnx. See speaker/APACHE-2.0.txt
@@ -42,6 +48,15 @@ sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.20
 3D-Speaker: https://github.com/modelscope/3D-Speaker
 Upstream ONNX: https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models
 Model SHA-256: 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b
+
+Screenshot text-line detection uses the Apache-2.0 PP-OCRv5_mobile_det ONNX
+model by the PaddlePaddle Authors. The Apache 2.0 license is provided in
+speaker/APACHE-2.0.txt in the distribution. A matching model and its original
+character dictionary provide local line recognition when cloud geometry is ambiguous.
+Model: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx
+Model SHA-256: a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d
+Reader: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx
+Reader SHA-256: da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092
 
 The optional VRChat voice setup includes the original VB-CABLE Driver Pack 46
 by VB-Audio (https://www.vb-cable.com/). VB-CABLE is donationware, and all

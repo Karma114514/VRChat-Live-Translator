@@ -73,11 +73,11 @@ internal sealed class VrRuntime : IDisposable {
     IntPtr library,system,overlay,settings,models,input;
     VrMirrorTexture mirror;
     bool initialized;
-    ulong gripSet,gripAction,gripClickAction,handPoseAction,captureSet,captureStick;
+    ulong gripSet,gripAction,gripClickAction,handPoseAction,captureSet,captureStick,captureStickPosition;
     public string GripDetail {get;private set;}
     readonly ulong[] handSources=new ulong[2];
     readonly VrActionSet[] activeGripSet=new VrActionSet[1];
-    bool gripSetActive,captureSetActive;
+    bool gripSetActive,captureSetActive,monitorLocomotion;
     public string GripSource {get;private set;}
     readonly Dictionary<string,Delegate> functions=new Dictionary<string,Delegate>();
     readonly VrPose[] poses=new VrPose[64];
@@ -147,6 +147,7 @@ internal sealed class VrRuntime : IDisposable {
     struct AnalogState {
         [FieldOffset(0)] public byte Active;
         [FieldOffset(16)] public float Value;
+        [FieldOffset(20)] public float Y;
     }
     [StructLayout(LayoutKind.Explicit,Size=96)]
     struct ActionPose {
@@ -166,6 +167,7 @@ internal sealed class VrRuntime : IDisposable {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] [return:MarshalAs(UnmanagedType.I1)]
     delegate bool ControllerWithPose(int space,uint device,out ControllerState state,uint size,out VrPose pose);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint GetDeviceString(uint device,int property,StringBuilder text,uint size,ref int error);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int GetDeviceInt(uint device,int property,out int error);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void GetString(string section,string key,StringBuilder text,uint size,ref int error);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] [return:MarshalAs(UnmanagedType.I1)] delegate bool GetBool(string section,string key,ref int error);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void SetString(string section,string key,[MarshalAs(UnmanagedType.LPUTF8Str)] string value,ref int error);
@@ -219,20 +221,23 @@ internal sealed class VrRuntime : IDisposable {
         Slot<InputSource>(input,2)("/actions/placement/in/hand_pose",out handPoseAction);
         Slot<InputSource>(input,1)("/actions/capture",out captureSet);
         Slot<InputSource>(input,2)("/actions/capture/in/stick",out captureStick);
+        Slot<InputSource>(input,2)("/actions/capture/in/stick_position",out captureStickPosition);
     }
     static string BundledActionManifest() {
         var assembly=typeof(VrRuntime).Assembly;
-        var names=new[]{"actions.json","touch-grip.json"};
+        var names=new[]{"actions.json","touch-grip.json","vd-touch.json"};
         var data=new byte[names.Length][];
-        for(int i=0;i<names.Length;i++) using(var source=assembly.GetManifestResourceStream("VRCTranslate.VrInput."+names[i]))
+        for(int i=0;i<2;i++) using(var source=assembly.GetManifestResourceStream("VRCTranslate.VrInput."+names[i]))
         using(var bytes=new MemoryStream()) {
             if(source==null) throw new IOException("Missing SteamVR input resource.");
             source.CopyTo(bytes);data[i]=bytes.ToArray();
         }
+        data[2]=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data[1]).Replace("oculus_touch","vd_hand_controller"));
         string key;
         using(var sha=SHA256.Create()) {
             sha.TransformBlock(data[0],0,data[0].Length,data[0],0);
-            sha.TransformFinalBlock(data[1],0,data[1].Length);
+            sha.TransformBlock(data[1],0,data[1].Length,data[1],0);
+            sha.TransformFinalBlock(data[2],0,data[2].Length);
             key=BitConverter.ToString(sha.Hash,0,12).Replace("-","");
         }
         var folder=Path.Combine(Settings.Folder,"vr-input",key);
@@ -290,7 +295,22 @@ internal sealed class VrRuntime : IDisposable {
         [FieldOffset(8)] public ulong Pressed;
         [FieldOffset(32)] public float Axis1X;
         [FieldOffset(40)] public float Axis2X;
+        [FieldOffset(24)] VrAxis stick0;
+        [FieldOffset(32)] VrAxis stick1;
+        [FieldOffset(40)] VrAxis stick2;
+        [FieldOffset(48)] VrAxis stick3;
+        [FieldOffset(56)] VrAxis stick4;
+        internal VrAxis Axis(int index) {
+            switch(index) {
+                case 0:return stick0;
+                case 1:return stick1;
+                case 2:return stick2;
+                case 3:return stick3;
+                default:return stick4;
+            }
+        }
     }
+    [StructLayout(LayoutKind.Sequential)] struct VrAxis { internal float X,Y; }
     public ulong CreatePanel(uint width,uint height,string key="karma114514.vrctranslate.panel",float meters=VrPanel.WidthMeters) {
         ulong handle;
         Check(Slot<Create>(overlay,1)(key,"VRC Translate",out handle));
@@ -405,6 +425,7 @@ internal sealed class VrRuntime : IDisposable {
     public Task<Bitmap> CaptureEye(Rectangle pixels,CancellationToken token) {
         return mirror.Read(pixels,token);
     }
+    internal Task<byte[]> ReadSceneProbe(CancellationToken token) {return mirror.ReadSceneProbe(token);}
     // The local client uses standing coordinates for its absolute overlays.
     [StructLayout(LayoutKind.Explicit,Size=192)]
     struct FrameTiming {
@@ -552,19 +573,14 @@ internal sealed class VrRuntime : IDisposable {
     public bool CaptureSticksPressed(out bool both) {
         both=false;
         bool actionReady=false,actionLeft=false,actionRight=false;
-        if(captureSet!=0&&captureStick!=0) {
-            // Lower priority than the game; normal controller controls keep precedence.
-            activeGripSet[0]=new VrActionSet {Set=captureSet,Priority=-10};
-            if(Slot<ActivateHand>(input,4)(activeGripSet,32,1)==0) {
-                captureSetActive=true;gripSetActive=false;
-                var read=Slot<DigitalAction>(input,5);
-                DigitalState left,right;
-                bool leftReady=read(captureStick,out left,24,handSources[0])==0&&left.Active!=0;
-                bool rightReady=read(captureStick,out right,24,handSources[1])==0&&right.Active!=0;
-                actionReady=leftReady&&rightReady;
-                actionLeft=leftReady&&left.State!=0;actionRight=rightReady&&right.State!=0;
-                if(actionLeft&&actionRight) {both=true;return true;}
-            }
+        if(captureStick!=0&&UpdateCaptureActions()) {
+            var read=Slot<DigitalAction>(input,5);
+            DigitalState left,right;
+            bool leftReady=read(captureStick,out left,24,handSources[0])==0&&left.Active!=0;
+            bool rightReady=read(captureStick,out right,24,handSources[1])==0&&right.Active!=0;
+            actionReady=leftReady&&rightReady;
+            actionLeft=leftReady&&left.State!=0;actionRight=rightReady&&right.State!=0;
+            if(actionLeft&&actionRight) {both=true;return true;}
         }
         uint a=Device(1),b=Device(2);
         if(a==NoDevice||b==NoDevice||a==b) return false;
@@ -578,9 +594,47 @@ internal sealed class VrRuntime : IDisposable {
         return actionReady;
     }
     public void ReleaseCaptureInput() {
-        if(!captureSetActive) return;
+        if(!captureSetActive||monitorLocomotion) return;
         Slot<ActivateHand>(input,4)(null,32,0);
         captureSetActive=false;
+    }
+    bool UpdateCaptureActions() {
+        if(captureSet==0) return false;
+        // Use the ordinary app priority for monitoring, never the experimental overlay override range.
+        activeGripSet[0]=new VrActionSet {Set=captureSet,Priority=monitorLocomotion?0:-10};
+        if(Slot<ActivateHand>(input,4)(activeGripSet,32,1)!=0) return false;
+        captureSetActive=true;gripSetActive=false;
+        return true;
+    }
+    internal void ReleaseLocomotionInput() {
+        if(!monitorLocomotion) return;
+        monitorLocomotion=false;
+        ReleaseCaptureInput();
+    }
+    internal bool LocomotionStickActive() {
+        monitorLocomotion=true;
+        if(captureStickPosition!=0&&UpdateCaptureActions()) {
+            var analog=Slot<AnalogAction>(input,6);
+            foreach(var hand in handSources) {
+                AnalogState state;
+                if(hand!=0&&analog(captureStickPosition,out state,48,hand)==0&&state.Active!=0&&
+                    VrSceneDismissal.IntentionalStick(state.Value,state.Y)) return true;
+            }
+        }
+        var read=Slot<GetControllerState>(system,34);
+        var property=Slot<GetDeviceInt>(system,22);
+        for(int hand=1;hand<=2;hand++) {
+            uint device=Device(hand);
+            ControllerState controller;
+            if(device==NoDevice||!read(device,out controller,64)) continue;
+            for(int axis=0;axis<5;axis++) {
+                int error;
+                if(property(device,3002+axis,out error)!=2||error!=0) continue;
+                var stick=controller.Axis(axis);
+                if(VrSceneDismissal.IntentionalStick(stick.X,stick.Y)) return true;
+            }
+        }
+        return false;
     }
     public bool TryReadCaptureTrigger(uint device,out bool pressed) {
         pressed=false;

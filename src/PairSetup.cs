@@ -21,9 +21,14 @@ internal static class PairUi {
             using(var brush=new SolidBrush(background)) e.Graphics.FillRectangle(brush,e.Bounds);
             var area=Rectangle.Inflate(e.Bounds,-6,0);
             string label=list.GetItemText(list.Items[e.Index]);
-            TextRenderer.DrawText(e.Graphics,label,list.Font,area,Style.Text,
-                TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+            InterfaceCaption.Draw(e.Graphics,label,list.Font,area,Style.Text);
             if((e.State&DrawItemState.Focus)!=0) e.DrawFocusRectangle();
+        };
+        list.DropDown+=(s,e)=>{
+            int max=Screen.FromControl(list).WorkingArea.Width;
+            int width=list.Items.Cast<object>().Select(item=>InterfaceCaption.Width(list.GetItemText(item),list.Font)).
+                DefaultIfEmpty(0).Max()+SystemInformation.VerticalScrollBarWidth+20;
+            list.DropDownWidth=Math.Min(max,Math.Max(list.Width,width));
         };
         return list;
     }

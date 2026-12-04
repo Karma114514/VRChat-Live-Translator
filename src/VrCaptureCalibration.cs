@@ -40,7 +40,7 @@ internal sealed class VrCalibrationDraft {
 
 internal sealed partial class VrPanel {
     const int CalibrationOpen=38,CalibrationNext=39,CalibrationBack=40,CalibrationReset=41,CalibrationAdjust=42;
-    static readonly Rectangle calibrationButton=new Rectangle(515,486,171,56);
+    static readonly Rectangle calibrationButton=new Rectangle(515,479,220,44);
     static readonly Rectangle calibrationNext=new Rectangle(638,478,218,59);
     static readonly Rectangle calibrationBack=new Rectangle(22,478,150,59);
     static readonly Rectangle calibrationReset=new Rectangle(185,478,242,59);
@@ -125,6 +125,7 @@ internal sealed partial class VrPanel {
     static Rectangle CalibrationMinus(int row) {return new Rectangle(27,177+row*70,62,55);}
     static Rectangle CalibrationPlus(int row) {return new Rectangle(361,177+row*70,62,55);}
     int CalibrationHit(Point point) {
+        if(SaveCaptureInView!=null&&captureSceneSwitch.Contains(point)) return CaptureScene;
         if(calibrationRequired) return calibrationPrompt.Contains(point)?CalibrationOpen:0;
         var step=calibrationDraft.Step;
         if(calibrationNext.Contains(point)&&(step>=VrCalibrationDraft.Page.Review||calibrationGuide!=null)) return CalibrationNext;
@@ -188,7 +189,8 @@ internal sealed partial class VrPanel {
     static int Shift(int previous,int delta) {return Math.Max(-20,Math.Min(20,previous+delta));}
     void DrawCalibration(Graphics g,DesktopTheme theme) {
         var ui=locale();
-        Label(g,ui.Get("vrCalibrationTitle"),titleFont,theme.Text,new Rectangle(21,12,700,54),false);
+        Label(g,ui.Get("vrCalibrationTitle"),titleFont,theme.Text,new Rectangle(21,12,530,54),false);
+        if(SaveCaptureInView!=null) SwitchButton(g,captureSceneSwitch,ui.Get("captureShowScene"),settings().VrCaptureInView,theme,compact:true);
         Icon(g,hideButton,"clear",theme,borderless:true);
         if(calibrationRequired||calibrationDraft==null) {
             CalibrationMessage(g,capturePanelText??ui.Get("vrCalibrationRequired"),new Rectangle(63,153,754,133),theme);
@@ -208,7 +210,7 @@ internal sealed partial class VrPanel {
         bool full=step==VrCalibrationDraft.Page.Full;
         Label(g,ui.Get(full?"vrCalibrationFullStep":"vrCalibrationRegionStep"),titleFont,theme.Text,
             new Rectangle(24,73,830,45),false);
-        Label(g,ui.Get("vrCalibrationGuide"),labelFont,theme.Muted,new Rectangle(26,116,827,44),false);
+        Label(g,ui.Get("vrCalibrationGuide"),labelFont,theme.Muted,new Rectangle(26,120,827,44),false);
         var preview=new Rectangle(448,173,408,281);
         Surface(g,preview,theme.Panel,theme.Border,12);
         if(captureThumbnail!=null)
@@ -223,7 +225,7 @@ internal sealed partial class VrPanel {
             var row=CalibrationMinus(i);
             Button(g,row,"−",false,theme);
             Button(g,CalibrationPlus(i),"+",false,theme);
-            Label(g,ui.Get(fields[i]),labelFont,theme.Text,new Rectangle(95,row.Y,260,27),true);
+            Label(g,ui.Get(fields[i]),labelFont,theme.Text,new Rectangle(95,row.Y,260,25),true);
             Label(g,(values[i]>0&&(!full||i>=2)?"+":"")+values[i]+"%",buttonFont,theme.Muted,
                 new Rectangle(96,row.Y+25,257,31),true);
         }
@@ -232,8 +234,7 @@ internal sealed partial class VrPanel {
         if(calibrationGuide!=null) Button(g,calibrationNext,ui.Get("setupNext"),true,theme);
     }
     void CalibrationMessage(Graphics g,string value,Rectangle area,DesktopTheme theme) {
-        VrText.Draw(g,value,buttonFont,Rectangle.Inflate(area,-12,-8),theme.Text,
-            TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+        Label(g,value,buttonFont,theme.Text,Rectangle.Inflate(area,-12,-8),true);
     }
 }
 }

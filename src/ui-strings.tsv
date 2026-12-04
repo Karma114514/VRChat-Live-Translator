@@ -3,6 +3,7 @@ language.auto	Auto detect	自动检测语言	自動偵測語言	言語を自動�
 autoDetectNeedsInput	Paste into Auto detect, or choose a fixed target language.	请在「自动检测语言」一侧粘贴，或手动选择目标语言。	請在「自動偵測語言」一側貼上，或手動選擇目標語言。	自動検出側に貼り付けるか、翻訳先の言語を選んでください。	자동 감지 쪽에 붙여넣거나 대상 언어를 선택하세요.	Pega en la detección automática o elige un idioma de destino.	Cole no lado de detecção automática ou escolha o idioma de destino.	Вставьте текст на стороне автоопределения или выберите язык перевода.	Auf der Erkennungsseite einfügen oder eine Zielsprache wählen.	Collez du côté de la détection ou choisissez une langue cible.
 vrHistoryTitle	History	历史消息	歷史訊息	履歴	기록	Historial	Histórico	История	Verlauf	Historique
 vrListenDisplay	Listening display	听译显示	聽譯顯示	聞き取り表示	듣기 표시	Vista de escucha	Exibição da escuta	Показ перевода	Höranzeige	Affichage d’écoute
+vrListenDisplayShort	Listening	听译显示	聽譯顯示	聞き取り表示	듣기 표시	Escucha	Escuta	Перевод речи	Höranzeige	Écoute
 historyCopy	Copy this entry	复制整条记录	複製整筆記錄	この項目をコピー	이 기록 복사	Copiar esta entrada	Copiar este registro	Копировать запись	Eintrag kopieren	Copier cette entrée
 historyClose	Close history	关闭历史消息	關閉歷史訊息	履歴を閉じる	기록 닫기	Cerrar historial	Fechar histórico	Закрыть историю	Verlauf schließen	Fermer l’historique
 vrHistoryEmpty	No history yet	暂无历史信息	暫無歷史資訊	まだ履歴がありません	아직 기록이 없습니다	Todavía no hay historial	Ainda não há histórico	История пока пуста	Noch kein Verlauf	Aucun historique pour le moment
@@ -24,7 +25,7 @@ listenAutoSource	Auto-detect	自动识别	自動辨識	自動検出	자동 감�
 listenFollowUi	Follow app language	跟随软件界面语言	跟隨軟體介面語言	アプリの言語に合わせる	앱 언어 따르기	Idioma de la aplicación	Idioma do aplicativo	Язык интерфейса	Sprache der App übernehmen	Suivre la langue de l’application
 listenSpokenLanguage	Spoken language	来源语言	來源語言	入力言語	원본 언어	Idioma de origen	Idioma de origem	Язык речи	Ausgangssprache	Langue source
 listenOutputLanguage	Translation language	译文语言	譯文語言	翻訳言語	번역 언어	Idioma de traducción	Idioma da tradução	Язык перевода	Zielsprache	Langue de traduction
-listenHintLimit	DeepSeek detects the audio language automatically. A selected language guides translation.	DeepSeek 仍会自动识别音频语言；手动选择的语言用作翻译参考。	DeepSeek 仍會自動辨識音訊語言；手動選擇的語言用作翻譯參考。	DeepSeek は音声の言語を自動検出します。選択した言語は翻訳の参考になります。	DeepSeek는 음성 언어를 자동 감지합니다. 선택 언어는 번역에 참고합니다.	DeepSeek detecta el idioma del audio. La selección guía la traducción.	O DeepSeek detecta o idioma do áudio. A seleção orienta a tradução.	DeepSeek сам определяет язык аудио. Выбор используется при переводе.	DeepSeek erkennt die Sprache im Audio automatisch. Die Auswahl hilft bei der Übersetzung.	DeepSeek détecte la langue de l’audio. Le choix guide la traduction.
+listenHintLimit	DeepSeek detects the audio language automatically. Listen shows only speech that matches your selection.	DeepSeek 自动识别音频语言。听译只显示与所选语言匹配的内容。	DeepSeek 自動辨識音訊語言。聽譯只顯示與所選語言相符的內容。	DeepSeek は音声の言語を自動検出します。聞き取り翻訳には選択した言語の発話だけが表示されます。	DeepSeek는 음성 언어를 자동 감지합니다. 선택한 언어의 발화만 표시됩니다.	DeepSeek detecta el idioma automáticamente. Solo se muestra el habla que coincide con tu selección.	O DeepSeek detecta o idioma automaticamente. Só aparecem falas no idioma selecionado.	DeepSeek определяет язык автоматически. Отображается только речь на выбранном языке.	DeepSeek erkennt die Sprache automatisch. Es werden nur Beiträge in der gewählten Sprache angezeigt.	DeepSeek détecte la langue automatiquement. Seules les paroles dans la langue sélectionnée sont affichées.
 listenEmpty	Recognized speech will appear here.	听到的内容会显示在这里。	聽到的內容會顯示在這裡。	認識した音声がここに表示されます。	인식한 음성이 여기에 표시됩니다.	Aquí aparecerá el texto reconocido.	A fala reconhecida aparecerá aqui.	Распознанная речь появится здесь.	Erkannte Sprache erscheint hier.	Les paroles reconnues s’affichent ici.
 listenTranslating	Translating…	正在翻译…	正在翻譯…	翻訳中…	번역 중…	Traduciendo…	Traduzindo…	Переводим…	Wird übersetzt…	Traduction en cours…
 listenLineFailed	Could not translate this message.	这条未能翻译。	這則未能翻譯。	この発話を翻訳できませんでした。	이 메시지를 번역하지 못했습니다.	No se pudo traducir este mensaje.	Não foi possível traduzir esta mensagem.	Не удалось перевести сообщение.	Diese Nachricht konnte nicht übersetzt werden.	Impossible de traduire ce message.
@@ -226,6 +227,8 @@ automaticCopyShort	Auto copy	自动复制	自動複製	自動コピー	자동 �
 automaticCopyEnabled	Auto copy enabled	自动复制已开启	自動複製已開啟	自動コピーはオン	자동 복사 켜짐	Copia automática activada	Cópia automática ativada	Автокопирование включено	Auto-Kopie ein	Copie auto activée
 automaticCopyDisabled	Auto copy disabled	自动复制已关闭	自動複製已關閉	自動コピーはオフ	자동 복사 꺼짐	Copia automática desactivada	Cópia automática desativada	Автокопирование выключено	Auto-Kopie aus	Copie auto désactivée
 recordTool	Record	录音	錄音	録音	녹음	Grabar	Gravar	Запись	Aufnehmen	Enregistrer
+recordStopShort	Stop	结束录音	結束錄音	録音停止	녹음 종료	Detener	Parar	Остановить	Stopp	Arrêter
+screenshotButtonShort	Screenshot	截图翻译	截圖翻譯	画像翻訳	캡처 번역	Captura	Captura	Снимок	Screenshot	Capture
 editorSource	Original	原文	原文	原文	원문	Original	Original	Оригинал	Original	Original
 editorTranslation	Translation	译文	譯文	訳文	번역문	Traducción	Tradução	Перевод	Übersetzung	Traduction
 vrCaptureFull	Full shot	全屏截图	全螢幕截圖	全画面	전체 캡처	Pantalla	Tela inteira	Весь экран	Vollbild	Plein écran
@@ -469,3 +472,26 @@ desktopReduceMotion	Reduce motion	减少动画	減少動畫	アニメーショ�
 
 pronunciationSelectionCopy	Copy selected text	复制选中文字	複製選取的文字	選択テキストをコピー	선택한 텍스트 복사	Copiar selección	Copiar seleção	Копировать выделенное	Auswahl kopieren	Copier la sélection
 pronunciationEdit	Edit text	编辑正文	編輯正文	本文を編集	본문 편집	Editar texto	Editar texto	Изменить текст	Text bearbeiten	Modifier le texte
+captureUnplaced	Some text did not fit on the image. Open the text view for the complete result.	图片只显示部分译文，点「转文本」查看全文。	圖片只顯示部分譯文，點「轉文字」查看全文。	画像に表示しきれない訳文があります。全文はテキスト表示で確認できます。	이미지에 일부 번역만 표시됩니다. 전체 내용은 텍스트로 확인하세요.	La imagen solo muestra parte de la traducción. Consulta el texto completo.	A imagem mostra só parte da tradução. Abra o texto completo.	На снимке видна часть перевода. Откройте полный текст.	Auf dem Bild steht nur ein Teil der Übersetzung. Öffne die Textansicht.	Une partie de la traduction est visible sur l’image. Affichez le texte complet.
+captureMissingRegions	{0} regions could not be read or placed. See text.	有 {0} 处未识别或无法对位，点「转文本」查看。	有 {0} 處未辨識或無法對位，點「轉文字」查看。	未認識・未配置の箇所が {0} 件。テキスト表示で確認できます。	{0}곳을 인식하거나 배치하지 못했습니다. 텍스트를 확인하세요.	{0} zonas sin leer o colocar. Consulta el texto.	{0} áreas sem leitura ou posição. Consulte o texto.	Не удалось прочитать или разместить: {0}. См. текст.	{0} Bereiche nicht erkannt oder platziert. Siehe Textansicht.	{0} zones non lues ou non placées. Consultez le texte.
+captureTextOnly	Text recognized. No reliable positions were returned.	已识别文字，暂无法确定文字在图中的位置。	已辨識文字，暫時無法確定文字在圖中的位置。	文字を認識しましたが、画像内の位置を特定できません。	문자를 인식했지만 이미지에서의 위치를 확인할 수 없습니다.	Se reconoció el texto, pero no se pudo ubicar en la imagen.	O texto foi reconhecido, mas não foi localizado na imagem.	Текст распознан. Точные позиции на снимке неизвестны.	Text erkannt. Die Positionen im Bild sind nicht eindeutig.	Texte reconnu. Impossible de le situer précisément dans l’image.
+captureTwoHands	Two-hand framing	双手框选	雙手框選	両手で選択	양손으로 선택	Encuadre a dos manos	Enquadrar com duas mãos	Рамка двумя руками	Mit zwei Händen	Cadrage à deux mains
+captureSingleHand	Trigger framing	扳机框选	扳機框選	トリガーで選択	트리거로 선택	Encuadre con gatillo	Enquadrar com gatilho	Рамка курком	Mit Trigger	Cadrage à la gâchette
+captureHandsHint	Hold both grips and frame with your hands. Release the right grip to capture, or the left grip to cancel.	按住双手握持键框选。松开右手握持键截图，松开左手取消。	按住雙手握持鍵框選。放開右手握持鍵截圖，放開左手取消。	両手のグリップで囲み、右を離して撮影、左を離してキャンセル。	양손 그립으로 범위를 잡으세요. 오른쪽을 놓으면 캡처하고 왼쪽을 놓으면 취소합니다.	Mantén ambos agarres para encuadrar. Suelta el derecho para capturar o el izquierdo para cancelar.	Segure as duas empunhaduras. Solte a direita para capturar ou a esquerda para cancelar.	Удерживайте обе рукоятки. Отпустите правую для снимка, левую для отмены.	Beide Griffe halten. Rechts zum Aufnehmen loslassen, links zum Abbrechen.	Maintenez les deux poignées. Relâchez la droite pour capturer, la gauche pour annuler.
+
+captureImage	Image	图上看	圖上看	画像	이미지	Imagen	Imagem	Изображение	Bild	Image
+captureText	Convert to text	转文本	轉文字	テキスト	텍스트	Ver texto	Ver texto	В текст	Als Text	Texte
+captureCopyText	Copy text	复制文字	複製文字	コピー	텍스트 복사	Copiar	Copiar	Копировать	Kopieren	Copier
+captureOriginalImage	Original image	查看原图	檢視原圖	元画像	원본 이미지	Imagen original	Imagem original	Оригинал	Originalbild	Image originale
+captureOriginalShort	Original	原图	原圖	元画像	원본	Original	Original	Оригинал	Original	Original
+captureTranslatedShort	Translated	译图	譯圖	翻訳画像	번역	Traducida	Traduzida	Перевод	Übersetzt	Traduite
+captureNext	Next area	下一处	下一處	次の範囲	다음 영역	Otra zona	Próxima área	Далее	Nächster Bereich	Zone suivante
+captureNextShot	Next shot	下一张	下一張	次の撮影	다음 캡처	Otra captura	Próxima captura	Следующий снимок	Nächste Aufnahme	Capture suivante
+captureFavorite	Favorite	收藏	收藏	お気に入り	즐겨찾기	Favorito	Favorito	В избранное	Merken	Favori
+captureUnfavorite	Unfavorite	取消收藏	取消收藏	お気に入り解除	즐겨찾기 해제	Quitar favorito	Remover favorito	Убрать	Entfernen	Retirer
+captureFavoriteLimit	Up to eight screenshots can be favorited.	最多收藏八张截图。	最多收藏八張截圖。	お気に入りは最大8件です。	최대 8개까지 즐겨찾기에 추가할 수 있습니다.	Puedes guardar hasta ocho favoritas.	Até oito capturas favoritas.	До восьми избранных снимков.	Bis zu acht Favoriten möglich.	Huit captures favorites au maximum.
+captureSaveImages	Save images	保存图片	儲存圖片	画像を保存	이미지 저장	Guardar fotos	Salvar imagens	Сохранить	Bilder speichern	Enregistrer
+captureSaved	Saved original, translation and text to Pictures › VRC Translate.	已将原图、译文图和文字保存到「图片 › VRC Translate」。	原圖、譯文圖和文字已儲存到「圖片 › VRC Translate」。	原画像・翻訳画像・テキストをピクチャの VRC Translate に保存しました。	원본, 번역 이미지와 텍스트를 사진의 VRC Translate에 저장했습니다.	Original, traducción y texto guardados en Imágenes › VRC Translate.	Original, tradução e texto salvos em Imagens › VRC Translate.	Снимки и текст в папке Изображения › VRC Translate.	Original, Übersetzung und Text in Bilder › VRC Translate gespeichert.	Original, traduction et texte enregistrés dans Images › VRC Translate.
+captureShowScene	In view	视野显示	視野顯示	視界に表示	시야에 표시	En la vista	Na visão	В поле зрения	Im Sichtfeld	Dans la vue
+captureHideScene	Hide in view	收起视野译文	收起視野譯文	視界から消す	시야에서 숨기기	Ocultar	Ocultar	Скрыть	Ausblenden	Masquer
+captureLocalOcr	Try local screenshot OCR first (experimental)	优先使用本地截图识字（试验）	優先使用本機截圖辨識（實驗）	ローカル画像文字認識を優先（試験）	로컬 화면 OCR 우선 (실험)	Preferir OCR local (experimental)	Priorizar OCR local (experimental)	Сначала локальное OCR (эксперимент)	Zuerst lokale OCR (experimentell)	OCR local en priorité (expérimental)

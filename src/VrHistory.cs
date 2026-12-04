@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 
 namespace VrLanguage {
 internal enum VrHistorySource { Reply, Listening, Screenshot }
@@ -12,12 +14,19 @@ internal sealed class VrHistoryEntry {
     internal readonly ListenSession.LineState ListenState;
     internal readonly int Speaker;
     internal readonly string SpeakerAlias;
+    internal readonly VrCaptureResult Screenshot;
+    internal readonly bool Favorite;
+    internal readonly string FavoriteFile;
 
     internal VrHistoryEntry(int id,VrHistorySource source,string original,string translation,
         int generation=0,int number=0,ListenSession.LineState state=ListenSession.LineState.Translated,int speaker=ListenSpeakers.Disabled,
-        string alias="") {
+        string alias="",VrCaptureResult screenshot=null,bool favorite=false,string favoriteFile=null) {
         Id=id;Source=source;Original=original;Translation=translation;
         ListenGeneration=generation;ListenNumber=number;ListenState=state;Speaker=speaker;SpeakerAlias=alias;
+        Screenshot=screenshot;Favorite=favorite;FavoriteFile=favoriteFile;
+    }
+    internal VrHistoryEntry WithScreenshot(VrCaptureResult screenshot,bool favorite,string favoriteFile=null) {
+        return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,Speaker,SpeakerAlias,screenshot,favorite,favoriteFile);
     }
     internal VrHistoryEntry WithListeningResult(string translation,ListenSession.LineState state) {
         return new VrHistoryEntry(Id,Source,Original,translation,ListenGeneration,ListenNumber,state,Speaker,SpeakerAlias);
@@ -44,15 +53,92 @@ internal sealed class VrHistoryEntry {
 internal sealed class VrHistory {
     internal const int Limit=30;
     readonly List<VrHistoryEntry> entries=new List<VrHistoryEntry>(Limit);
+    readonly string favorites;
     int nextId;
     internal int Revision {get;private set;}
     internal event Action Changed;
     internal IReadOnlyList<VrHistoryEntry> Entries {get {return entries;}}
+    internal VrHistory(string favorites=null) {
+        this.favorites=favorites;
+        LoadFavorites();
+    }
 
     internal int AddResult(string original,string translation,bool fromScreenshot) {
         if(string.IsNullOrWhiteSpace(original)||string.IsNullOrWhiteSpace(translation)) return 0;
         Add(new VrHistoryEntry(++nextId,fromScreenshot?VrHistorySource.Screenshot:VrHistorySource.Reply,original,translation));
         return nextId;
+    }
+    internal int AddScreenshot(VrCaptureResult result) {
+        Add(new VrHistoryEntry(++nextId,VrHistorySource.Screenshot,result.Original,result.Translation,screenshot:result));
+        return nextId;
+    }
+    internal bool IsFavorite(int id) {return entries.Exists(entry=>entry.Id==id&&entry.Favorite);}
+    internal bool ToggleFavorite(int id) {
+        int index=entries.FindIndex(entry=>entry.Id==id&&entry.Screenshot!=null);
+        if(index<0) return false;
+        var item=entries[index];
+        if(!item.Favorite&&entries.FindAll(entry=>entry.Favorite).Count>=8) return false;
+        string file=null;
+        if(favorites!=null) {
+            if(item.Favorite) File.Delete(item.FavoriteFile);
+            else file=WriteFavorite(item.Screenshot);
+        }
+        entries.RemoveAt(index);
+        int firstRecent=entries.FindIndex(entry=>!entry.Favorite);
+        entries.Insert(item.Favorite&&firstRecent<0?entries.Count:item.Favorite?firstRecent:0,
+            item.WithScreenshot(item.Screenshot,!item.Favorite,file));
+        NotifyChanged();
+        return true;
+    }
+    sealed class FavoriteImage {
+        public string Image,Language,Other;
+        public FavoriteRow[] Rows;
+    }
+    sealed class FavoriteRow {
+        public string Original,Translation,Caption;
+        public bool Other,Group;
+        public int[] Box,InkBox;
+    }
+    string WriteFavorite(VrCaptureResult result) {
+        Directory.CreateDirectory(favorites);
+        string file=Path.Combine(favorites,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff",System.Globalization.CultureInfo.InvariantCulture)+
+            "-"+Guid.NewGuid().ToString("N")+".json");
+        var snapshot=new FavoriteImage {Image=Convert.ToBase64String(result.Png),Language=result.Language,Other=result.OtherHeader,
+            Rows=result.Blocks.Select(block=>new FavoriteRow {Original=block.Original,Translation=block.Translation,Caption=block.Caption,
+                Box=block.Box,InkBox=block.InkBox,Other=block.StartsOther,Group=block.StartsGroup}).ToArray()};
+        try {
+            File.WriteAllText(file+".pending",FavoriteSerializer().Serialize(snapshot));
+            File.Move(file+".pending",file);
+            return file;
+        } finally {File.Delete(file+".pending");}
+    }
+    void LoadFavorites() {
+        if(favorites==null) return;
+        try {
+            if(!Directory.Exists(favorites)) return;
+            foreach(var file in Directory.EnumerateFiles(favorites,"*.json").OrderByDescending(name=>name,StringComparer.Ordinal)) {
+                if(entries.Count==8) break;
+                try {
+                    long size=new FileInfo(file).Length;
+                    if(size==0||size>56*1024*1024) continue;
+                    var saved=FavoriteSerializer().Deserialize<FavoriteImage>(File.ReadAllText(file));
+                    if(saved==null||saved.Image==null||saved.Language==null||saved.Rows==null||
+                        saved.Rows.Length<1||saved.Rows.Length>180||saved.Rows.Any(row=>row==null||row.Original==null||row.Translation==null)) continue;
+                    byte[] png=Convert.FromBase64String(saved.Image);
+                    if(png.Length<24||png.Length>40*1024*1024) continue;
+                    var rows=saved.Rows.Select(row=>new VrCaptureBlock(row.Original,row.Translation,row.Other,row.Group,row.Box,row.Caption,row.InkBox)).ToArray();
+                    var result=new VrCaptureResult(rows,saved.Language,saved.Other??"",new VrCaptureInput(png,null));
+                    entries.Add(new VrHistoryEntry(++nextId,VrHistorySource.Screenshot,result.Original,result.Translation,
+                        screenshot:result,favorite:true,favoriteFile:file));
+                } catch(Exception ex) {
+                    if(!(ex is IOException||ex is UnauthorizedAccessException||ex is InvalidOperationException||
+                        ex is ArgumentException||ex is FormatException)) throw;
+                }
+            }
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+    }
+    static System.Web.Script.Serialization.JavaScriptSerializer FavoriteSerializer() {
+        return new System.Web.Script.Serialization.JavaScriptSerializer {MaxJsonLength=56*1024*1024};
     }
     internal void UpdateReply(int id,string translation) {
         int index=entries.FindIndex(item=>item.Id==id&&item.Source==VrHistorySource.Reply);
@@ -102,7 +188,18 @@ internal sealed class VrHistory {
     }
     void Add(VrHistoryEntry entry) {
         if(entries.Count==Limit) entries.RemoveAt(Limit-1);
-        entries.Insert(0,entry);
+        int index=entries.FindIndex(item=>!item.Favorite);
+        entries.Insert(index<0?entries.Count:index,entry);
+        long imageBytes=0;
+        for(int i=0;i<entries.Count;i++) {
+            var screenshot=entries[i].Screenshot;
+            if(screenshot==null||screenshot.Png==null) continue;
+            imageBytes+=screenshot.Png.Length;
+            if(imageBytes>64L*1024*1024&&!entries[i].Favorite&&entries[i]!=entry) {
+                imageBytes-=screenshot.Png.Length;
+                entries[i]=entries[i].WithScreenshot(null,false);
+            }
+        }
         NotifyChanged();
     }
     void NotifyChanged() {

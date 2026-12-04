@@ -38,12 +38,13 @@ $sources = @('AssemblyInfo.cs', 'Core.cs', 'Audio.cs', 'Screenshot.cs', 'Speech.
     'VrOverlay.cs', 'VrCaptureCalibration.cs', 'VrCaptureGuide.cs', 'VrCapturePanel.cs', 'VrCaptureReader.cs', 'VrCaptureCue.cs', 'VrScreenshotLayout.cs', 'VrHistory.cs', 'VrHistoryPanel.cs', 'VrOptions.cs',
     'OvrRecordingBinding.cs', 'OvrShortcutWindow.cs', 'PairControllerShortcuts.cs', 'PairDesktopShortcuts.cs', 'PairSituation.cs', 'PairReadings.cs', 'App.cs') |
     ForEach-Object { Join-Path $source $_ }
-$sources += Join-Path $source 'PairWorkspace.cs'
+$sources += @('PairWorkspace.cs','ListenSpeechEnhancer.cs','VrCaptureArtwork.cs','LocalScreenshotOcr.cs','ScreenshotTextRegions.cs','VrGameSceneWatch.cs') | ForEach-Object { Join-Path $source $_ }
 $references = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll',
     'System.Web.Extensions.dll', 'System.Security.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll')
 $references += @('System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll', 'System.Runtime.InteropServices.WindowsRuntime.dll') |
     ForEach-Object { Join-Path $framework $_ }
-$references += @('Windows.Foundation.winmd', 'Windows.Media.winmd', 'Windows.Storage.winmd') |
+$references += @('Windows.Foundation.winmd', 'Windows.Media.winmd', 'Windows.Storage.winmd', 'Windows.Graphics.winmd',
+    'Windows.Globalization.winmd') |
     ForEach-Object {
         $file = Join-Path $metadata $_
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
@@ -57,12 +58,17 @@ $resources = @('png','wav') | ForEach-Object {
     "/resource:$asset,QuickSetup.Sample.$_"
 }
 $resources = @($resources) + "/resource:$(Join-Path $source 'ui-strings.tsv'),VRCTranslate.InterfaceText.tsv"
+$resources += "/resource:$(Join-Path $source 'screenshot-assets/PP-OCRv5_mobile_det.onnx'),VRCTranslate.Screenshot.Detector"
+$resources += "/resource:$(Join-Path $source 'screenshot-assets/PP-OCRv5_mobile_rec.onnx'),VRCTranslate.Screenshot.Reader"
+$resources += "/resource:$(Join-Path $source 'screenshot-assets/PP-OCRv5_mobile_rec.txt'),VRCTranslate.Screenshot.Dictionary"
 $resources += "/resource:$(Join-Path $source 'voice-assets/VBCABLE_Driver_Pack46.zip'),VRCTranslate.VBCable.Pack46"
 $resources += @('actions.json','touch-grip.json') | ForEach-Object {
     "/resource:$(Join-Path $source ('vr-input/' + $_)),VRCTranslate.VrInput.$_"
 }
 foreach ($asset in @{
     'VRCTranslate.Listen.Model'='silero-v6.2.onnx'
+    'VRCTranslate.Listen.Enhancement'='gtcrn-simple.onnx'
+    'VRCTranslate.Listen.EnhancementLicense'='GTCRN-LICENSE.txt'
     'VRCTranslate.Listen.Runtime'='onnxruntime-x64.dll.gz'
     'VRCTranslate.Listen.SileroLicense'='Silero-LICENSE.txt'
     'VRCTranslate.Listen.RuntimeLicense'='ONNX-LICENSE.txt'
@@ -103,7 +109,7 @@ Copy-SpeakerAssets
 if ($Test) {
     $testExe = Join-Path $output 'ProtocolTests.exe'
     $testSource = Join-Path $PSScriptRoot 'tests\ProtocolTests.cs'
-    & $compiler /nologo /target:exe /platform:x64 /codepage:65001 /main:ProtocolTests "/out:$testExe" $referenceArguments $resources $defines $sources $testSource
+    & $compiler /nologo /target:exe /platform:x64 /codepage:65001 /define:VR_LAYOUT_TEST /main:ProtocolTests "/out:$testExe" $referenceArguments $resources $defines $sources $testSource
     if ($LASTEXITCODE -ne 0) { throw "Test compilation failed (exit code $LASTEXITCODE)." }
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw "Protocol tests failed (exit code $LASTEXITCODE)." }

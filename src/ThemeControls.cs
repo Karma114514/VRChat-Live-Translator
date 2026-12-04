@@ -5,7 +5,76 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace VrLanguage {
+internal static class InterfaceCaption {
+    const TextFormatFlags Line=TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine;
+    const TextFormatFlags Wrap=TextFormatFlags.NoPrefix|TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl;
+
+    internal static int Width(string text,Font font) {
+        return TextRenderer.MeasureText(text,font,new Size(32767,32767),Line).Width;
+    }
+    internal static int WrappedHeight(string text,Font font,int width) {
+        return TextRenderer.MeasureText(text,font,new Size(Math.Max(1,width),32767),Wrap).Height;
+    }
+    internal static bool Draw(Graphics g,string text,Font font,Rectangle bounds,Color color,TextFormatFlags align=TextFormatFlags.Left) {
+        if(String.IsNullOrEmpty(text)) return true;
+        if(bounds.Width<=0||bounds.Height<=0) return false;
+        if(TryDraw(g,text,font,bounds,color,align)) return true;
+        float compact=Math.Max(9, font.SizeInPoints*.88f);
+        if(compact<font.SizeInPoints) {
+            using(var smaller=new Font(font.FontFamily,compact,font.Style,GraphicsUnit.Point))
+                if(TryDraw(g,text,smaller,bounds,color,align)) return true;
+        }
+        TextRenderer.DrawText(g,text,font,bounds,color,align|Line|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+        return false;
+    }
+    static bool TryDraw(Graphics g,string text,Font font,Rectangle bounds,Color color,TextFormatFlags align) {
+        int singleHeight=TextRenderer.MeasureText(g,text,font,new Size(32767,32767),Line).Height;
+        if(singleHeight>bounds.Height) return false;
+        if(Width(text,font)<=bounds.Width) {
+            TextRenderer.DrawText(g,text,font,bounds,color,align|Line|TextFormatFlags.VerticalCenter);
+            return true;
+        }
+        int height=WrappedHeight(text,font,bounds.Width);
+        if(height>bounds.Height) return false;
+        bounds.Y+=(bounds.Height-height)/2;
+        bounds.Height=height;
+        TextRenderer.DrawText(g,text,font,bounds,color,align|Wrap);
+        return true;
+    }
+}
+
+internal sealed class CaptionTip : IDisposable {
+    ToolTip tip;
+    string current="";
+    internal void Set(Control owner,string text) {
+        if(current==text||owner.IsDisposed) return;
+        current=text;
+        if(tip==null) tip=new ToolTip {ShowAlways=true,AutoPopDelay=15000};
+        tip.SetToolTip(owner,text);
+    }
+    public void Dispose() {if(tip!=null) tip.Dispose();}
+}
+
+internal sealed class ThemeLabel : Label {
+    readonly CaptionTip fullCaption=new CaptionTip();
+    protected override void OnPaint(PaintEventArgs e) {
+        var area=Rectangle.FromLTRB(Padding.Left,Padding.Top,Width-Padding.Right,Height-Padding.Bottom);
+        if(InterfaceCaption.Width(Text,Font)<=area.Width) {
+            base.OnPaint(e);
+            fullCaption.Set(this,"");
+            return;
+        }
+        var align=TextAlign==ContentAlignment.MiddleCenter||TextAlign==ContentAlignment.TopCenter||TextAlign==ContentAlignment.BottomCenter?
+            TextFormatFlags.HorizontalCenter:TextAlign==ContentAlignment.MiddleRight||TextAlign==ContentAlignment.TopRight||TextAlign==ContentAlignment.BottomRight?
+            TextFormatFlags.Right:TextFormatFlags.Left;
+        bool complete=InterfaceCaption.Draw(e.Graphics,Text,Font,area,ForeColor,align);
+        fullCaption.Set(this,complete?"":Text);
+    }
+    protected override void Dispose(bool disposing) {if(disposing) fullCaption.Dispose();base.Dispose(disposing);}
+}
+
 internal class ThemeSwitch : CheckBox {
+    readonly CaptionTip fullCaption=new CaptionTip();
     internal ThemeSwitch() {
         Appearance=Appearance.Button;
         FlatStyle=FlatStyle.Flat;
@@ -18,7 +87,9 @@ internal class ThemeSwitch : CheckBox {
         SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
     }
     public override Size GetPreferredSize(Size proposed) {
-        return new Size(TextRenderer.MeasureText(Text,Font).Width+48,Math.Max(29,Font.Height+8));
+        int labelWidth=InterfaceCaption.Width(Text,Font),chrome=48*DeviceDpi/96;
+        int width=proposed.Width>chrome?Math.Min(labelWidth,proposed.Width-chrome):labelWidth;
+        return new Size(width+chrome,Math.Max(29,InterfaceCaption.WrappedHeight(Text,Font,width)+8));
     }
     protected override void OnPaint(PaintEventArgs e) {
         var theme=DesktopTheme.Current;
@@ -32,8 +103,8 @@ internal class ThemeSwitch : CheckBox {
         g.SmoothingMode=SmoothingMode.AntiAlias;
         DrawTrack(g,track,theme,Checked,Enabled,Focused&&ShowFocusCues,thumbSize);
         g.Restore(state);
-        TextRenderer.DrawText(g,Text,Font,Rectangle.FromLTRB(track.Right+9,0,Width-2,Height),Enabled?ForeColor:theme.Disabled,
-            TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+        bool complete=InterfaceCaption.Draw(g,Text,Font,Rectangle.FromLTRB(track.Right+9,0,Width-2,Height),Enabled?ForeColor:theme.Disabled);
+        fullCaption.Set(this,complete?"":Text);
     }
     internal static void DrawTrack(Graphics g,Rectangle track,DesktopTheme theme,bool selected,bool enabled,bool focused,int thumbSize) {
         using(var shape=MotionCard.Rounded(track,track.Height/2))
@@ -47,6 +118,7 @@ internal class ThemeSwitch : CheckBox {
         }
     }
     protected override void OnCheckedChanged(EventArgs e) {base.OnCheckedChanged(e);Invalidate();}
+    protected override void Dispose(bool disposing) {if(disposing) fullCaption.Dispose();base.Dispose(disposing);}
 }
 
 internal sealed class ThemeTabs : TableLayoutPanel {
@@ -94,9 +166,14 @@ internal sealed class ThemeTabs : TableLayoutPanel {
     }
     void FitTabs() {
         if(buttons.Count==0) return;
-        int limit=Math.Max(30,tabs.ClientSize.Width/buttons.Count-6);
-        foreach(var button in buttons)
-            button.Width=Math.Min(limit,Math.Max(65,TextRenderer.MeasureText(button.Text,button.Font).Width+25));
+        var widths=new List<int>(buttons.Count);
+        int desired=0,available=Math.Max(1,tabs.ClientSize.Width-buttons.Count*6);
+        foreach(var button in buttons) {
+            int width=Math.Max(48,InterfaceCaption.Width(button.Text,button.Font)+22);
+            widths.Add(width);
+            desired+=width;
+        }
+        for(int i=0;i<buttons.Count;i++) buttons[i].Width=Math.Max(1,Math.Min(widths[i],available*widths[i]/desired));
     }
     internal int SelectedIndex {
         get {return selected;}

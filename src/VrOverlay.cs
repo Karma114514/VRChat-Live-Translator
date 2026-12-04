@@ -193,7 +193,7 @@ internal sealed partial class VrPanel : IDisposable {
         HistoryOpen=16,HistoryClose=17,HistoryTrack=18,HistoryContent=19,Revise=20,FinishRevision=21,UndoRevision=22;
     static readonly Rectangle editButton=new Rectangle(660,12,56,54), hideButton=new Rectangle(784,12,58,54),
         anchorButton=new Rectangle(377,12,130,54), cancelButton=new Rectangle(516,12,100,54),
-        recordButton=new Rectangle(18,486,181,56), triggerDragButton=new Rectangle(665,486,195,56);
+        recordButton=new Rectangle(18,479,181,44), triggerDragButton=new Rectangle(665,479,195,44);
     static readonly Rectangle topCard=new Rectangle(16,79,848,190), bottomCard=new Rectangle(16,280,848,190);
     readonly Bitmap bitmap=new Bitmap(RenderWidth,RenderHeight,PixelFormat.Format32bppArgb);
     readonly byte[] pixels=new byte[RenderWidth*RenderHeight*4];
@@ -386,6 +386,7 @@ internal sealed partial class VrPanel : IDisposable {
             if(check) checkAt=now+750;
             step=VrFailureStep.Tracking;
             bool dashboard=runtime.DashboardVisible;
+            if(sceneDismissal!=null||sceneTranslation!=0) UpdateCaptureScene(now,dashboard);
             if(captureFrameHidden) {
                 if(captureGuide!=null) {runtime.ReadPoses();UpdateCaptureGuide(now,dashboard,false);}
                 return;
@@ -461,6 +462,7 @@ internal sealed partial class VrPanel : IDisposable {
             if(hint.Length>0&&now>=hintUntil) {hint="";updateNeeded=true;}
             if(leaveAt>=0&&now-leaveAt>130) {
                 mousePosition.Clear();leaveAt=-1;
+                SetCaptureSaveNear(false);
                 if(hoveredAction!=0) {hoveredAction=0;updateNeeded=true;}
             }
             if(captureReader!=null&&captureReader.UpdateHover(now)) updateNeeded=true;
@@ -691,7 +693,8 @@ internal sealed partial class VrPanel : IDisposable {
             var bottom=HasListenStrip(frame)?listenBottomCard:bottomCard;
             if(HasListenStrip(frame)&&listenStrip.Contains(lastPointer)) {
                 int row=frame.KeepListenPair?52:104;
-                int range=Math.Max(ListenOverflow(frame.HeardOriginal,row),ListenOverflow(frame.Heard,row));
+                int labelWidth=ListenLabelWidth(frame.HeardSpeaker);
+                int range=Math.Max(ListenOverflow(frame.HeardOriginal,row,labelWidth),ListenOverflow(frame.Heard,row,labelWidth));
                 int next=Math.Max(0,Math.Min(range,listenScroll+(item.Y>0?-28:28)));
                 if(next!=listenScroll) {listenScroll=next;updateNeeded=true;}
             } else if(bottom.Contains(lastPointer)) ScrollCard(1,item.Y>0?-1:1);
@@ -731,7 +734,7 @@ internal sealed partial class VrPanel : IDisposable {
             bool replyButton=target==Revise||target==FinishRevision||target==UndoRevision;
             if(replyButton&&(paintedReviseTicket!=frame.ReviseTicket||now-item.Age*1000.0<reviseChangedAt)) return;
             pressed=target;
-            pressedHistoryEntry=target==HistoryCopy?HistoryEntryAtCopy(pointer):null;
+            pressedHistoryEntry=target==HistoryCopy?HistoryEntryAtCopy(pointer):target==HistoryImage?HistoryEntryAtImage(pointer):null;
             pressedReading=target==RomajiTop?frame.TopReading:target==RomajiBottom?frame.BottomReading:null;
             pressedChatboxTicket=target==SendVoice?frame.VoiceTicket:target==SendChatbox?frame.ChatboxTicket:replyButton?frame.ReviseTicket:-1;
             pressedDevice=item.Device;
@@ -749,6 +752,7 @@ internal sealed partial class VrPanel : IDisposable {
         pressed=0;
         if(target==0||target!=saved) return;
         if(target>=CalibrationOpen&&target<CalibrationAdjust+8) {ActOnCalibration(target);return;}
+        if(target>=CaptureViewMode&&target<=CaptureScene||target==CaptureHands) {CaptureActionClick(target);return;}
         switch(target) {
             case HistoryOpen: SetHistoryOpen(true);break;
             case HistoryClose: SetHistoryOpen(false);break;
@@ -756,6 +760,11 @@ internal sealed partial class VrPanel : IDisposable {
                 var entry=HistoryEntryAtCopy(pointer);
                 if(entry!=null&&ReferenceEquals(entry,pressedHistoryEntry))
                     Hint(locale().Get(CopyHistoryClick(entry)?"copied":"clipboardBusy"));
+                pressedHistoryEntry=null;
+                break;
+            case HistoryImage:
+                var screenshot=HistoryEntryAtImage(pointer);
+                if(screenshot!=null&&ReferenceEquals(screenshot,pressedHistoryEntry)) OpenCaptureHistory(screenshot);
                 pressedHistoryEntry=null;
                 break;
             case CaptureFull: BeginOverlayCapture(false);break;
@@ -888,15 +897,16 @@ internal sealed partial class VrPanel : IDisposable {
         int slot=revise?(frame.CanUndo&&UndoClick!=null?5:4):frame.ChatboxTicket>=0?3:frame.CanReadBottom?2:frame.CanCopyBottom?1:0;
         return CardAction(card,slot);
     }
-    static readonly Rectangle listenArea=new Rectangle(210,486,148,56);
-    static Rectangle DirectionArea(int side) {return new Rectangle(369+side*247,486,238,56);}
+    static readonly Rectangle listenArea=new Rectangle(210,479,148,44);
+    static readonly Rectangle footerCaption=new Rectangle(21,527,838,29);
+    static Rectangle DirectionArea(int side) {return new Rectangle(369+side*247,474,238,52);}
     static readonly Rectangle listenStrip=new Rectangle(16,356,848,114);
     static readonly Rectangle listenModeButton=new Rectangle(228,12,166,54);
     static readonly Rectangle autoCopyArea=new Rectangle(406,17,129,45),autoRomajiArea=new Rectangle(540,17,113,45);
     static readonly Rectangle listenTopCard=new Rectangle(16,79,848,134),listenBottomCard=new Rectangle(16,217,848,134);
     const int SituationStart=29,SituationStop=30,RomajiTop=31,RomajiBottom=32,AutoCopyToggle=33,AutoRomajiToggle=34,SendVoice=36,AutoVoiceToggle=37;
-    static Rectangle SituationArea(Rectangle card) {return new Rectangle(card.Left+221,card.Top+9,215,42);}
-    static Rectangle SituationCloseArea(Rectangle card) {return new Rectangle(card.Left+439,card.Top+9,40,42);}
+    static Rectangle SituationArea(Rectangle card) {return new Rectangle(card.Left+275,card.Top+9,180,42);}
+    static Rectangle SituationCloseArea(Rectangle card) {return new Rectangle(card.Left+458,card.Top+9,40,42);}
     static bool HasListenStrip(VrOverlayFrame f) {return f.Listening||f.ListenStatus.Length!=0;}
     internal int Hit(Point point,VrOverlayFrame frame) {
         if(capturePanelText!=null) return CaptureHit(point);
@@ -981,20 +991,21 @@ internal sealed partial class VrPanel : IDisposable {
                     Rectangle.FromLTRB(control.X+45,control.Top,control.Right-5,control.Bottom),false);
                 if(frame.Situation.Length!=0||frame.SituationRecording||frame.SituationRecognizing) {
                     Icon(g,SituationCloseArea(topArea),"clear",theme,borderless:true);
-                    Label(g,frame.Situation,labelFont,theme.Muted,new Rectangle(topArea.Left+482,topArea.Top+9,161,42),false);
+                    Label(g,frame.Situation,labelFont,theme.Muted,new Rectangle(topArea.Left+502,topArea.Top+9,141,42),false);
                 } else Label(g,locale().Get("vrSituationExample"),labelFont,theme.Muted,
-                    new Rectangle(topArea.Left+445,topArea.Top+9,199,42),false);
+                    new Rectangle(topArea.Left+462,topArea.Top+9,181,42),false);
             }
             if(showHeard) {
                 Surface(g,listenStrip,theme.Panel,theme.Border,9);
+                int labelWidth=ListenLabelWidth(frame.HeardSpeaker);
                 if(frame.KeepListenPair) {
-                    ListenRow(g,"editorSource",frame.HeardOriginal,360,52,theme,false,frame.HeardSpeaker);
-                    ListenRow(g,"editorTranslation",frame.Heard.Length>0?frame.Heard:frame.ListenStatus,413,52,theme,frame.Heard.Length>0);
+                    ListenRow(g,"editorSource",frame.HeardOriginal,360,52,labelWidth,theme,false,frame.HeardSpeaker);
+                    ListenRow(g,"editorTranslation",frame.Heard.Length>0?frame.Heard:frame.ListenStatus,413,52,labelWidth,theme,frame.Heard.Length>0);
                 } else if(frame.HeardOriginal.Length>0)
-                    ListenRow(g,"editorSource",frame.HeardOriginal,360,104,theme,false,frame.HeardSpeaker);
+                    ListenRow(g,"editorSource",frame.HeardOriginal,360,104,labelWidth,theme,false,frame.HeardSpeaker);
                 else if(frame.Heard.Length>0)
-                    ListenRow(g,"editorTranslation",frame.Heard,360,104,theme,true,frame.HeardSpeaker);
-                else ListenRow(g,"listenTitle",frame.ListenStatus,360,104,theme,false);
+                    ListenRow(g,"editorTranslation",frame.Heard,360,104,labelWidth,theme,true,frame.HeardSpeaker);
+                else ListenRow(g,"listenTitle",frame.ListenStatus,360,104,labelWidth,theme,false);
             }
             string action=ActionCaption(frame);
             string status=placement.Holding?Word("Grabbed · Release to place","已抓住 · 松手放下"):
@@ -1003,7 +1014,6 @@ internal sealed partial class VrPanel : IDisposable {
                     Word("Left grip to move · Lock to save","左手侧握拖动 · 点「锁定」保存")):
                 hint.Length>0?hint:!frame.Recording&&action.Length>0?action:frame.Status;
             if(placement.Editing) {
-                Label(g,status,buttonFont,theme.Muted,new Rectangle(22,486,placement.Holding?830:625,56),false);
                 if(!placement.Holding) Button(g,triggerDragButton,Word("Hold trigger here","按住扳机拖动"),false,theme);
             } else {
                 if(frame.Recording&&!frame.ReviseRecording&&!frame.SituationRecording) {
@@ -1022,22 +1032,24 @@ internal sealed partial class VrPanel : IDisposable {
                         bool pending=runtime!=null&&!settings().GetCaptureProfile(runtime.CaptureDevice).Completed;
                         Button(g,calibrationButton,locale().Get("vrCalibrationTitle"),pending,theme);
                     }
-                    var statusArea=SaveCaptureCalibration==null?new Rectangle(515,486,346,56):new Rectangle(698,486,164,56);
-                    VrText.Draw(g,status,labelFont,statusArea,theme.Muted,
-                        TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
-                } else Label(g,status,labelFont,theme.Muted,new Rectangle(369,486,480,56),false);
+                }
             }
+            Label(g,status,labelFont,theme.Muted,footerCaption,false);
         }
         return bitmap;
     }
-    void ListenRow(Graphics g,string label,string value,int y,int height,DesktopTheme theme,bool translated,string speaker="") {
-        var labelArea=new Rectangle(30,y,111,height);
+    int ListenLabelWidth(string speaker) {
+        return Math.Max(111,Math.Min(425,VrText.Measure(speaker,rubyFont,850).Width+8));
+    }
+    static int ListenTextWidth(int labelWidth) {return 810-labelWidth;}
+    void ListenRow(Graphics g,string label,string value,int y,int height,int labelWidth,DesktopTheme theme,bool translated,string speaker="") {
+        var labelArea=new Rectangle(30,y,labelWidth,height);
         if(speaker.Length>0) {
-            Label(g,speaker,rubyFont,theme.Accent,new Rectangle(labelArea.Left,y+2,labelArea.Width,24),false);
+            Label(g,speaker,rubyFont,theme.Accent,new Rectangle(labelArea.Left,y+1,labelArea.Width,22),false);
             labelArea.Y+=23;labelArea.Height-=23;
         }
         Label(g,locale().Get(label),labelFont,theme.Muted,labelArea,false);
-        var area=new Rectangle(145,y,699,height);
+        var area=new Rectangle(labelArea.Right+4,y,ListenTextWidth(labelWidth),height);
         int textHeight=VrText.Measure(g,value,buttonFont,area.Width).Height;
         int overflow=Math.Max(0,textHeight-height);
         var color=translated?theme.Text:theme.Muted;
@@ -1053,19 +1065,13 @@ internal sealed partial class VrPanel : IDisposable {
         VrText.Draw(g,value,buttonFont,area,color,VrText.Wrapped);
         g.Restore(previous);
     }
-    int ListenOverflow(string value,int height) {
+    int ListenOverflow(string value,int height,int labelWidth) {
         if(value.Length==0) return 0;
-        return Math.Max(0,VrText.Measure(value,buttonFont,699).Height-height);
+        return Math.Max(0,VrText.Measure(value,buttonFont,ListenTextWidth(labelWidth)).Height-height);
     }
     void Paint(VrOverlayFrame frame) {
         DrawFrame(frame);
-        var data=bitmap.LockBits(new Rectangle(0,0,RenderWidth,RenderHeight),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-        try {Marshal.Copy(data.Scan0,pixels,0,pixels.Length);}
-        finally {bitmap.UnlockBits(data);}
-        for(int i=0;i<pixels.Length;i+=4) {
-            byte blue=pixels[i];pixels[i]=pixels[i+2];pixels[i+2]=blue;
-            pixels[i+3]=255;
-        }
+        VrOverlayTexture.ReadRgba(bitmap,pixels,true);
         var pinned=GCHandle.Alloc(pixels,GCHandleType.Pinned);
         try {
             IntPtr address=pinned.AddrOfPinnedObject();
@@ -1147,7 +1153,7 @@ internal sealed partial class VrPanel : IDisposable {
         var area=listenModeButton;
         Surface(g,area,theme.Button,theme.Border,9);
         Icon(g,new Rectangle(area.Left+5,area.Top,41,area.Height),"listen",theme,borderless:true);
-        Label(g,locale().Get("vrListenDisplay"),rubyFont,theme.Muted,new Rectangle(area.Left+49,area.Top+2,110,24),false);
+        Label(g,locale().Get("vrListenDisplayShort"),rubyFont,theme.Muted,new Rectangle(area.Left+49,area.Top+2,110,24),false);
         Label(g,mode,labelFont,theme.Text,new Rectangle(area.Left+49,area.Top+26,110,26),false);
     }
     string ActionCaption(VrOverlayFrame frame) {
@@ -1169,6 +1175,7 @@ internal sealed partial class VrPanel : IDisposable {
             case UndoRevision: return locale().Get("reviseUndoShort");
             case CaptureFull: return locale().Get("vrCaptureFull");
             case CapturePartial: return locale().Get("vrCapturePartial");
+            case CalibrationOpen: return locale().Get("vrCalibrationTitle");
             case SituationStart: return locale().Get(frame.SituationRecording?"vrSituationStop":"vrSituationExplain");
             case SituationStop: return locale().Get("situationClose");
             case RomajiTop: case RomajiBottom: return locale().Get("pronunciationCopy");
@@ -1202,9 +1209,7 @@ internal sealed partial class VrPanel : IDisposable {
         using(var pen=new Pen(outline)) {g.FillPath(brush,shape);g.DrawPath(pen,shape);}
     }
     internal static void Label(Graphics g,string text,Font font,Color color,Rectangle rect,bool center) {
-        VrText.Draw(g,text,font,rect,color,TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|
-            TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|
-            (center?TextFormatFlags.HorizontalCenter:TextFormatFlags.Left));
+        VrText.DrawCaption(g,text,font,rect,color,center);
     }
     public void Dispose() {
         if(disposed) return;
@@ -1235,6 +1240,41 @@ internal static class VrText {
         if(String.IsNullOrEmpty(text)) return Size.Empty;
         using(var fallback=EmojiFont(text,font))
         using(var format=Format(flags)) return Size.Ceiling(g.MeasureString(text,fallback??font,new SizeF(width,MaxTextHeight),format));
+    }
+    internal static bool DrawCaption(Graphics g,string text,Font font,Rectangle bounds,Color color,bool center) {
+        bool complete=PaintCaption(g,text,font,bounds,color,center);
+#if VR_LAYOUT_TEST
+        if(CaptionTest!=null&&!String.IsNullOrWhiteSpace(text)) CaptionTest(text,bounds,complete);
+#endif
+        return complete;
+    }
+#if VR_LAYOUT_TEST
+    internal static Action<string,Rectangle,bool> CaptionTest;
+#endif
+    static bool PaintCaption(Graphics g,string text,Font font,Rectangle bounds,Color color,bool center) {
+        if(String.IsNullOrEmpty(text)) return true;
+        if(bounds.Width<=0||bounds.Height<=0) return false;
+        var flags=TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|
+            (center?TextFormatFlags.HorizontalCenter:TextFormatFlags.Left);
+        if(TryCaption(g,text,font,bounds,color,flags)) return true;
+        float compact=Math.Max(15,font.Size*.83f);
+        if(compact<font.Size) {
+            using(var smaller=new Font(font.FontFamily,compact,font.Style,GraphicsUnit.Pixel))
+                if(TryCaption(g,text,smaller,bounds,color,flags)) return true;
+        }
+        Draw(g,text,font,bounds,color,flags|TextFormatFlags.EndEllipsis|TextFormatFlags.WordBreak);
+        return false;
+    }
+    static bool TryCaption(Graphics g,string text,Font font,Rectangle bounds,Color color,TextFormatFlags flags) {
+        var single=Measure(g,text,font,16384,TextFormatFlags.SingleLine);
+        if(single.Height>bounds.Height) return false;
+        if(single.Width>bounds.Width) {
+            var wrapped=Measure(g,text,font,bounds.Width);
+            if(wrapped.Height>bounds.Height) return false;
+            flags|=TextFormatFlags.WordBreak;
+        }
+        Draw(g,text,font,bounds,color,flags);
+        return true;
     }
     static StringFormat Format(TextFormatFlags flags) {
         var format=new StringFormat(StringFormat.GenericTypographic);

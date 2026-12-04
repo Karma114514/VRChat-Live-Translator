@@ -5,9 +5,9 @@ using System.Drawing;
 namespace VrLanguage {
 internal sealed class VrCaptureReader {
     internal static readonly Rectangle Toggle=new Rectangle(532,12,214,54);
-    internal static readonly Rectangle TextArea=new Rectangle(37,119,786,404);
-    internal static readonly Rectangle TrackHit=new Rectangle(826,110,37,422);
-    static readonly Rectangle track=new Rectangle(839,119,12,404);
+    internal static readonly Rectangle TextArea=new Rectangle(37,119,786,383);
+    internal static readonly Rectangle TrackHit=new Rectangle(826,110,37,401);
+    static readonly Rectangle track=new Rectangle(839,119,12,383);
     static readonly Rectangle card=new Rectangle(16,79,848,465);
     readonly List<Row> rows=new List<Row>();
     readonly Font bodyFont,labelFont;
@@ -77,11 +77,11 @@ internal sealed class VrCaptureReader {
         return travel>0&&SetScroll((y-track.Top-thumbGrip)*(float)ScrollRange/travel);
     }
 
-    internal void Draw(Graphics g,DesktopTheme theme,bool pinned,InterfaceText ui) {
+    internal void Draw(Graphics g,DesktopTheme theme,bool pinned,InterfaceText ui,int headerRight) {
         bool translated=ShowsTranslation(pinned);
         VrPanel.Surface(g,card,theme.Panel,theme.Border,12);
         VrPanel.Label(g,translated?ui.Get("editorTranslation")+" · "+language:ui.Get("editorSource"),labelFont,theme.Muted,
-            new Rectangle(TextArea.Left,83,TextArea.Width,31),false);
+            new Rectangle(TextArea.Left,83,headerRight-TextArea.Left,31),false);
         var clip=g.Save();
         g.SetClip(TextArea);
         foreach(var row in rows) {

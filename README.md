@@ -14,7 +14,7 @@ Read translated conversations on a **SteamVR wrist panel**, reply through **VRCh
 1. **Translate text both ways.** Pick two languages and type or paste on either side. You can let the app detect the language on one side, swap directions, or turn on automatic translation and copying.
 2. **Translate what you say.** Record from the desktop or with a controller shortcut. Check the transcript and translation before sharing it.
 3. **Follow conversations.** Listen to VRChat, another program, or an audio device. Read the original and translation together. A local audio check helps you tell whether the app is picking up sound. Speaker labels help when people take turns.
-4. **Translate screenshots.** On desktop, select a region of the screen. In VR, capture the full view after a three-second countdown or hold the trigger to select an area and release it to capture. Check the captured image and switch between the original and translation.
+4. **Translate screenshots.** On desktop, select a region of the screen. In VR, capture the full view after a three-second countdown or hold the trigger to select an area and release it to capture. See translated text over the original image, switch between images, or read the full result as text. You can save the images or display the translation directly in your VR view.
 5. **Choose how things are translated.** Edit the VRChat glossary, review AI-suggested terms, save rules for different languages, set a temporary tone, or ask for a single line to sound more polite.
 6. **Read, listen, or send.** Show Japanese readings and copy romaji separately. Play supported languages with Stella, copy a result, send it to the VRChat Chatbox, or send synthesized speech through a virtual microphone, with optional automatic sending.
 7. **Use the wrist panel and history.** The app has its own SteamVR wrist panel. You can record, capture, copy, and review earlier results in VR, and also browse history on desktop and customize supported shortcuts.
@@ -70,7 +70,7 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 1. **テキスト翻訳。** 2つの言語を選び、どちら側にも入力や貼り付けができます。片側の言語を自動検出したり、翻訳方向を入れ替えたり、自動翻訳や訳文の自動コピーを設定したりできます。
 2. **自分の声を翻訳。** デスクトップやコントローラーから録音し、認識された文と訳文を確認してから共有できます。
 3. **相手の会話を翻訳。** VRChat、ほかのアプリ、または再生デバイスの音声を聞き取り、原文と訳文を並べて表示します。音量チェックと話者ラベルも使えます。
-4. **スクリーンショット翻訳。** デスクトップでは画面の一部を選びます。VR では3秒後に全画面を撮るか、トリガーで範囲を囲んで離すと撮影できます。撮った画像を確認し、原文と訳文を切り替えられます。
+4. **スクリーンショット翻訳。** デスクトップでは画面の一部を選びます。VR では3秒後に全画面を撮るか、トリガーで範囲を囲んで離すと撮影できます。元の画像に訳文を重ねて表示し、原画像と翻訳画像を切り替えたり、結果をテキストで読んだりできます。画像の保存や、VR の視界内への表示もできます。
 5. **訳し方を調整。** VRChat 用語集を編集したり、AI が提案した用語を確認したりできます。言語別のルールを保存したり、その場で口調を指定したり、訳した一文を丁寧に言い換えたりできます。
 6. **ふりがな、読み上げ、送信。** 日本語のふりがなを表示し、ローマ字だけをコピーできます。Stella で読み上げたり、VRChat のチャットボックスや仮想マイクに訳文を送ったりできます。音声の自動送信も選べます。
 7. **手首パネルと履歴。** 内蔵の SteamVR パネルから録音、撮影、コピーができ、VR とデスクトップの両方で履歴を確認でき、対応するショートカットも変更できます。
@@ -126,7 +126,7 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 1. **双向文字翻译。** 选好两种语言，两边都能输入或粘贴。也可以让一侧自动识别语言、交换翻译方向，或开启自动翻译和自动复制。
 2. **翻译自己说的话。** 用桌面按钮、键盘或手柄开始录音。先看识别出的原话和译文，再决定怎么发。
 3. **听译其他玩家。** 可以只听 VRChat、指定程序或某个播放设备。原文和译文一起显示，可检查有没有声音，也能看说话人标签。
-4. **截图翻译。** 桌面上可以框选屏幕。VR 里可以倒计时 3 秒后截全屏，也可以按住扳机框选、松手截图，识字后翻译。结果能查看截图预览，也能切换原文和译文。
+4. **截图翻译。** 桌面上可以框选屏幕。VR 里可以倒计时 3 秒后截全屏，也可以按住扳机框选、松手截图，识字后翻译。译文会显示在原图对应区域。可以切换原图和译图、查看文字版、保存图片，或在 VR 视野内显示译图。
 5. **指定怎么翻。** 可以编辑 VRChat 术语库、查看 AI 建议、保存不同语言的翻译习惯、临时调整口气，或者把刚翻好的一句改得更礼貌。
 6. **朗读和发送。** 日语可看假名、单独复制罗马字。支持的语言可以点喇叭朗读。译文可复制粘贴、发送到游戏聊天框，也能通过虚拟麦克风发送合成语音，可选自动发送。
 7. **手腕面板和历史。** 通过内置 SteamVR 面板录音、截图和复制。桌面和 VR 都可以查看之前的结果，也支持更改快捷键。

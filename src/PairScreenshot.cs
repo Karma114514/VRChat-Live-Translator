@@ -10,6 +10,8 @@ internal sealed partial class PairWindow {
     readonly IconButton captureButton=new IconButton("capture");
     CancellationTokenSource screenshotOperation;
     ScreenSnipRegion screenshotOverlay;
+    PairLanguage screenshotSourceLanguage;
+    DesktopScreenshotResultWindow desktopScreenshotResult;
 
     bool CanRecognizeScreenshot() {
         return settings.Translation.IsConfigured&&
@@ -29,8 +31,8 @@ internal sealed partial class PairWindow {
         UpdateCaptureCaption();
     }
     void UpdateCaptureCaption() {
-        captureButton.SetCaption(stacked?"":ui.Get("screenshotTranslate"),
-            stacked?"":DesktopShortcutText(DesktopShortcutAction.Screenshot));
+        string label=ui.Get(footerTextOnly?"screenshotButtonShort":"screenshotTranslate");
+        captureButton.SetCaption(label,FooterShortcut(captureButton,DesktopShortcutAction.Screenshot,label));
     }
     void CancelScreenshot() {
         var pending=screenshotOperation;
@@ -50,6 +52,7 @@ internal sealed partial class PairWindow {
         if(settingsOpen||voice!=null||resourcesDisposed||IsComposing()) return;
         if(screenshotOverlay!=null) {CancelScreenshotFromWindow();return;}
         if(!CanRecognizeScreenshot()) {status.Text=ui.Get("screenshotConfigure");return;}
+        if(desktopScreenshotResult!=null) desktopScreenshotResult.Close();
         InvalidatePending();
         var operation=new CancellationTokenSource();
         screenshotOperation=operation;
@@ -88,6 +91,8 @@ internal sealed partial class PairWindow {
             if(ScreenshotCurrent(operation)) status.Text=ex.Message;
         } catch(HttpRequestException) {
             if(ScreenshotCurrent(operation)) status.Text=ui.Get("screenshotNetwork");
+        } catch(InvalidOperationException ex) {
+            if(ScreenshotCurrent(operation)) status.Text=ex.Message;
         } catch {
             if(ScreenshotCurrent(operation)) status.Text=ui.Get("screenshotFailed");
         } finally {
@@ -98,11 +103,12 @@ internal sealed partial class PairWindow {
     }
     async Task TranslateCapturedImage(CancellationTokenSource operation,Settings snapshot,byte[] png,PairLanguage first,PairLanguage second) {
         if(!snapshot.Ocr.IsConfigured) snapshot.Ocr=QuickPresets.ScreenshotRecognition(snapshot.Translation.Key());
-        string recognized;
+        ScreenOcrBlock[] blocks;
+        var capture=new VrCaptureInput(png,null);
         using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(operation.Token)) {
             deadline.CancelAfter(TimeSpan.FromSeconds(30));
             try {
-                recognized=await api.RecognizeScreenshot(snapshot,png,ui,deadline.Token);
+                blocks=await ReadScreenshotBlocks(snapshot,capture,first,second,ui,deadline.Token);
                 deadline.Token.ThrowIfCancellationRequested();
             } catch(InvalidOperationException ex) {
                 if(ScreenshotCurrent(operation)) status.Text=ex.Message;
@@ -110,22 +116,67 @@ internal sealed partial class PairWindow {
             }
         }
         if(!ScreenshotCurrent(operation)) return;
-        VoiceTranslation result=null;
+        string recognized=String.Join("\n",Array.ConvertAll(blocks,block=>block.Text));
+        var detected=Api.DesktopScreenshotByScript(recognized,first,second);
         status.Text=ui.Get("translating");
         using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(operation.Token)) {
             deadline.CancelAfter(TimeSpan.FromSeconds(18));
+            VrCaptureResult result;
+            int resultSide;
             try {
-                result=await api.TranslateScreenshotPair(snapshot,recognized,first,second,ui,deadline.Token);
+                var own=snapshot.PairSwapped?second:first;
+                var other=snapshot.PairSwapped?first:second;
+                var target=own==PairLanguage.Auto?other:own;
+                var alternate=first==PairLanguage.Auto||second==PairLanguage.Auto?null:other;
+                result=await api.TranslateScreenshotLayout(snapshot,capture,blocks,target,ui,deadline.Token,alternate,detected);
+                detected=result.Detected??PairLanguage.Auto;
+                resultSide=result.Target==second?0:1;
                 deadline.Token.ThrowIfCancellationRequested();
-            } catch { result=null; }
+            } catch(Exception ex) {
+                if(!ScreenshotCurrent(operation)) return;
+                detected=detected??Api.DesktopScreenshotByScript(recognized,first,second);
+                int side=Api.ScreenshotSourceSide(snapshot.PairSwapped,first,second,detected);
+                SetTexts(side==0?recognized:"",side==1?recognized:"");
+                source=side;
+                translatedSide=-1;
+                currentResult=false;
+                sourceFromVoice=false;
+                sourceFromScreenshot=true;
+                screenshotSourceLanguage=detected;
+                UpdateActions();
+                if(ex is OperationCanceledException) status.Text=ui.Get("translateTimeout");
+                else if(ex is HttpRequestException) status.Text=ui.Get("translateNetworkFailed");
+                else if(ex is ApiResponseException||ex is InvalidOperationException) status.Text=ex.Message;
+                else status.Text=ui.Get("translateFailed");
+                return;
+            }
+            if(!ScreenshotCurrent(operation)) return;
+            ApplyDetectedText(resultSide,result.Original,result.Translation,fromScreenshot:true,detectedScreenshotSource:detected,
+                screenshot:result);
+            ShowDesktopScreenshot(result,replyHistoryId);
         }
-        if(!ScreenshotCurrent(operation)) return;
-        if(result==null||result.Source==null) {
-            ShowVoiceChoices(recognized,true);
-            status.Text=ui.Get("voiceChooseDirection");
-            return;
+    }
+    void ShowDesktopScreenshot(VrCaptureResult result,int id) {
+        if(desktopScreenshotResult!=null) desktopScreenshotResult.Close();
+        var window=new DesktopScreenshotResultWindow(result,ui,()=>vrHistory.ToggleFavorite(id),()=>vrHistory.IsFavorite(id));
+        desktopScreenshotResult=window;
+        window.FormClosed+=(s,e)=>{if(desktopScreenshotResult==window)desktopScreenshotResult=null;};
+        window.Show(this);
+    }
+    async Task<ScreenOcrBlock[]> ReadScreenshotBlocks(Settings snapshot,VrCaptureInput capture,PairLanguage first,PairLanguage second,
+        InterfaceText locale,CancellationToken token) {
+        ScreenOcrBlock[] candidate=null;
+        if(snapshot.LocalScreenshotOcr&&first!=PairLanguage.Auto&&second!=PairLanguage.Auto) {
+            using(var budget=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                budget.CancelAfter(TimeSpan.FromSeconds(3));
+                try {
+                    var local=await LocalScreenshotOcr.Recognize(capture.Png,new[]{second.Code,first.Code},budget.Token).ConfigureAwait(false);
+                    if(LocalScreenshotOcr.Usable(local,capture.Focus.HasValue)) candidate=local;
+                } catch(OperationCanceledException) {token.ThrowIfCancellationRequested();}
+            }
         }
-        ApplyDetectedText(result.Source==first?0:1,recognized,result.Text,true);
+        return await api.ReadAnchoredScreenshot(snapshot,capture.Png,locale,token,capture.Focus.HasValue,candidate,
+            count=>capture.UnreadRegions=count).ConfigureAwait(false);
     }
     async Task<VrCaptureResult> TranslateVrScreenshot(VrCaptureInput capture,CancellationToken cancellation) {
         var snapshot=settings.Clone();
@@ -135,24 +186,21 @@ internal sealed partial class PairWindow {
         var language=own==PairLanguage.Auto?other:own;
         var locale=ui;
         if(!snapshot.Ocr.IsConfigured) snapshot.Ocr=QuickPresets.ScreenshotRecognition(snapshot.Translation.Key());
-        ScreenOcrBlock[] blocks=null;
-        string original=null;
+        ScreenOcrBlock[] blocks;
         using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            if(capture.Focus.HasValue) blocks=await api.RecognizeScreenshotLayout(snapshot,capture.Png,locale,timeout.Token);
-            else original=await api.RecognizeScreenshot(snapshot,capture.Png,locale,timeout.Token);
+            blocks=await ReadScreenshotBlocks(snapshot,capture,own,other,locale,timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
         }
         using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
             timeout.CancelAfter(TimeSpan.FromSeconds(18));
-            var candidates=blocks==null?new[]{original}:Api.ScreenshotLanguageContext(blocks,capture.Focus.Value);
-            var detected=await api.IdentifyScreenshotCjk(snapshot,candidates,own,other,locale,timeout.Token);
-            if(detected!=null&&detected==language&&other!=PairLanguage.Auto) language=other;
-            if(blocks!=null)
-                return await api.TranslateScreenshotLayout(snapshot,capture,blocks,language,locale,timeout.Token);
-            string translated=await api.TranslateScreenTo(snapshot,original,language,locale,timeout.Token);
+            var candidates=capture.Focus.HasValue?Api.ScreenshotLanguageContext(blocks,capture.Focus.Value):Array.ConvertAll(blocks,block=>block.Text);
+            bool cjk=own.Code=="ja"&&(other.Code=="zh-Hans"||other.Code=="zh-Hant")||
+                other.Code=="ja"&&(own.Code=="zh-Hans"||own.Code=="zh-Hant");
+            var detected=Api.DesktopScreenshotByScript(String.Join("\n",candidates),own,other);
+            var translated=await api.TranslateScreenshotLayout(snapshot,capture,blocks,language,locale,timeout.Token,cjk?other:null,detected);
             timeout.Token.ThrowIfCancellationRequested();
-            return new VrCaptureResult(original,translated,language.Name(locale));
+            return translated;
         }
     }
 }

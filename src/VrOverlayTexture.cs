@@ -1,4 +1,6 @@
 using System;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 namespace VrLanguage {
@@ -58,6 +60,19 @@ internal sealed class VrOverlayTexture : IDisposable {
     public void Update(IntPtr pixels) {
         upload(context,texture,0,IntPtr.Zero,pixels,stride,0);
         Submit();
+    }
+    internal static void ReadRgba(Bitmap bitmap,byte[] pixels,bool opaque=false) {
+        var data=bitmap.LockBits(new Rectangle(Point.Empty,bitmap.Size),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+        try {
+            int stride=bitmap.Width*4;
+            if(data.Stride==stride) Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+            else for(int row=0;row<bitmap.Height;row++)
+                Marshal.Copy(IntPtr.Add(data.Scan0,row*data.Stride),pixels,row*stride,stride);
+        } finally {bitmap.UnlockBits(data);}
+        for(int i=0;i<pixels.Length;i+=4) {
+            byte blue=pixels[i];pixels[i]=pixels[i+2];pixels[i+2]=blue;
+            if(opaque) pixels[i+3]=255;
+        }
     }
     // Overlay-only processes never call Present. Flush our upload and SteamVR's subsequent copy.
     public void Submit() {submit(context);}

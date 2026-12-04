@@ -5,13 +5,35 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace VrLanguage {
-// The stable ONNX Runtime C API v20; slots are defined by onnxruntime_c_api.h.
 internal sealed class ListenVad : IDisposable {
-    const string NativeHash="4CB41E89B8BF30578E1DD95E9C40292D61974A4BFCD666409302C4F0C5AA8CE0";
     internal const int Frame=512;
-    readonly float[] input=new float[Frame+64],state=new float[256];
-    readonly IntPtr[] inputs=new IntPtr[3],outputs=new IntPtr[2],names=new IntPtr[3],resultNames=new IntPtr[2];
-    readonly GCHandle[] pins=new GCHandle[3];
+    readonly float[] input=new float[Frame+64],state=new float[256],probability=new float[1];
+    readonly float[][] output;
+    readonly ListenOrt runtime;
+    internal ListenVad() {
+        output=new[]{probability,state};
+        runtime=new ListenOrt("VRCTranslate.Listen.Model",3,"output","stateN");
+        try {
+            runtime.SetInput(0,"input",input,input.Length*4,new long[]{1,input.Length},1);
+            runtime.SetInput(1,"state",state,state.Length*4,new long[]{2,1,128},1);
+            runtime.SetInput(2,"sr",new long[]{16000},8,new long[0],7);
+        } catch {runtime.Dispose();throw;}
+    }
+    internal static IntPtr LoadRuntime() {return ListenOrt.LoadRuntime();}
+    internal float Evaluate(short[] pcm) {
+        for(int i=0;i<Frame;i++) input[64+i]=pcm[i]/32768f;
+        runtime.Evaluate(output);
+        Array.Copy(input,Frame,input,0,64);
+        return probability[0];
+    }
+    public void Dispose() {runtime.Dispose();}
+}
+
+// The stable ONNX Runtime C API v20; slots are defined by onnxruntime_c_api.h.
+internal sealed class ListenOrt : IDisposable {
+    const string NativeHash="4CB41E89B8BF30578E1DD95E9C40292D61974A4BFCD666409302C4F0C5AA8CE0";
+    readonly IntPtr[] inputs,outputs,names,resultNames;
+    readonly GCHandle[] pins;
     IntPtr module,table,environment,session,memory;
     RunOrt run;
     GetData getData;
@@ -21,7 +43,9 @@ internal sealed class ListenVad : IDisposable {
         if(handle==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         return handle;
     }
-    internal ListenVad() {
+    internal ListenOrt(string model,int inputCount,params string[] outputNames) {
+        inputs=new IntPtr[inputCount];names=new IntPtr[inputCount];pins=new GCHandle[inputCount];
+        outputs=new IntPtr[outputNames.Length];resultNames=new IntPtr[outputNames.Length];
         try {
             module=LoadRuntime();
             var entry=GetProcAddress(module,"OrtGetApiBase");
@@ -35,7 +59,7 @@ internal sealed class ListenVad : IDisposable {
             try {
                 Check(Slot<MakeOptions>(10)(out options));
                 Check(Slot<SetInt>(24)(options,1));Check(Slot<SetInt>(25)(options,1));
-                using(var stream=typeof(ListenVad).Assembly.GetManifestResourceStream("VRCTranslate.Listen.Model"))
+                using(var stream=typeof(ListenOrt).Assembly.GetManifestResourceStream(model))
                 using(var data=new MemoryStream()) {
                     if(stream==null) throw new InvalidOperationException("Voice detector model is not bundled.");
                     stream.CopyTo(data);
@@ -44,31 +68,57 @@ internal sealed class ListenVad : IDisposable {
                 }
             } finally {if(options!=IntPtr.Zero) Slot<ReleaseOrt>(100)(options);}
             Check(Slot<MakeMemory>(69)(0,0,out memory));
-            MakeInput(0,"input",input,input.Length*4,new long[]{1,input.Length},1);
-            MakeInput(1,"state",state,state.Length*4,new long[]{2,1,128},1);
-            MakeInput(2,"sr",new long[]{16000},8,new long[0],7);
-            resultNames[0]=Marshal.StringToHGlobalAnsi("output");
-            resultNames[1]=Marshal.StringToHGlobalAnsi("stateN");
+            for(int i=0;i<outputNames.Length;i++) resultNames[i]=Marshal.StringToHGlobalAnsi(outputNames[i]);
         } catch {Dispose();throw;}
     }
-    void MakeInput(int i,string name,object data,int bytes,long[] shape,int type) {
+    internal void SetInput(int i,string name,object data,int bytes,long[] shape,int type) {
+        ClearInput(i);
         names[i]=Marshal.StringToHGlobalAnsi(name);
         pins[i]=GCHandle.Alloc(data,GCHandleType.Pinned);
         Check(Slot<MakeTensor>(49)(memory,pins[i].AddrOfPinnedObject(),(UIntPtr)bytes,shape,(UIntPtr)shape.Length,type,out inputs[i]));
     }
-    internal float Evaluate(short[] pcm) {
-        for(int i=0;i<Frame;i++) input[64+i]=pcm[i]/32768f;
+    internal void ClearInput(int i) {
+        if(inputs[i]!=IntPtr.Zero) {releaseValue(inputs[i]);inputs[i]=IntPtr.Zero;}
+        if(pins[i].IsAllocated) pins[i].Free();
+        if(names[i]!=IntPtr.Zero) {Marshal.FreeHGlobal(names[i]);names[i]=IntPtr.Zero;}
+    }
+    internal void Evaluate(float[][] result,bool verifyShape=false) {
         try {
-            Check(run(session,IntPtr.Zero,names,inputs,(UIntPtr)3,resultNames,(UIntPtr)2,outputs));
-            IntPtr probability,recurrent;
-            Check(getData(outputs[0],out probability));Check(getData(outputs[1],out recurrent));
-            float score=(float)Marshal.PtrToStructure(probability,typeof(float));
-            Marshal.Copy(recurrent,state,0,state.Length);
-            Array.Copy(input,Frame,input,0,64);
-            return score;
+            Check(run(session,IntPtr.Zero,names,inputs,(UIntPtr)inputs.Length,resultNames,(UIntPtr)outputs.Length,outputs));
+            for(int i=0;i<result.Length;i++) {
+                if(verifyShape) {
+                    if(TensorElements(outputs[i])!=(ulong)result[i].Length) throw new InvalidOperationException("Unexpected model output dimensions.");
+                }
+                IntPtr data;
+                Check(getData(outputs[i],out data));
+                Marshal.Copy(data,result[i],0,result[i].Length);
+            }
         } finally {
             for(int i=0;i<outputs.Length;i++) if(outputs[i]!=IntPtr.Zero) {releaseValue(outputs[i]);outputs[i]=IntPtr.Zero;}
         }
+    }
+    internal float[] EvaluateSingle(int limit) {
+        try {
+            Check(run(session,IntPtr.Zero,names,inputs,(UIntPtr)inputs.Length,resultNames,(UIntPtr)1,outputs));
+            ulong size=TensorElements(outputs[0]);
+            if(size==0||size>(ulong)limit) throw new InvalidOperationException("Unexpected model output dimensions.");
+            var result=new float[(int)size];
+            IntPtr data;
+            Check(getData(outputs[0],out data));
+            Marshal.Copy(data,result,0,result.Length);
+            return result;
+        } finally {
+            if(outputs[0]!=IntPtr.Zero) {releaseValue(outputs[0]);outputs[0]=IntPtr.Zero;}
+        }
+    }
+    ulong TensorElements(IntPtr value) {
+        IntPtr shape;
+        Check(Slot<TensorShape>(65)(value,out shape));
+        try {
+            UIntPtr count;
+            Check(Slot<TensorCount>(64)(shape,out count));
+            return count.ToUInt64();
+        } finally {Slot<ReleaseOrt>(99)(shape);}
     }
     static string Extract() {
         string dir=Path.Combine(Settings.Folder,"listen-runtime",NativeHash.Substring(0,16));
@@ -131,6 +181,8 @@ internal sealed class ListenVad : IDisposable {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr MakeMemory(int allocator,int type,out IntPtr info);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr MakeTensor(IntPtr info,IntPtr data,UIntPtr bytes,long[] shape,UIntPtr rank,int type,out IntPtr value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr GetData(IntPtr value,out IntPtr data);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr TensorShape(IntPtr value,out IntPtr shape);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr TensorCount(IntPtr shape,out UIntPtr count);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr RunOrt(IntPtr session,IntPtr options,IntPtr[] names,
         IntPtr[] input,UIntPtr inputCount,IntPtr[] outNames,UIntPtr outputCount,[In,Out] IntPtr[] output);
 }

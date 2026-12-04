@@ -70,6 +70,7 @@ internal sealed partial class PairWindow {
         RefreshVoiceActions();
         RefreshCaptureButton();
         RefreshListenButton();
+        ArrangeFooter();
     }
     string SaveDesktopShortcuts(Keys[] selected) {
         var next=settings.Clone();

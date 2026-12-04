@@ -4,6 +4,18 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.64 · 截图翻译与多语言界面 / Screenshot translation and localization
+
+- VR 全屏和局部截图保留原图，在文字区域内显示译文，支持原图与译图切换、转文本、保存和继续截图。
+- 视野内显示适用于全屏和局部截图。移动或转向时关闭视野内结果，手腕面板和历史仍可查看。
+- 修复桌面全屏应用中的框选操作，改进截图语言识别，以及桌面和 VR 的多语言布局。
+- 改进固定听译语言过滤与本地语音增强，修复有读音标注时正文无法编辑的问题。
+
+- Full-view and region screenshots preserve the original and render translated text inside detected regions. Switch images, read the text, save results, or take the next capture.
+- In-view results support both capture modes and dismiss on movement or turning while preserving the wrist result and history.
+- Improved desktop region capture over full-screen apps, screenshot language detection, and localized layouts on desktop and in VR.
+- Improved fixed-source listening filters and added local speech enhancement. Fixed text editing with pronunciation guides visible.
+
 ## v0.4.52 · 桌面与听译更新 / Desktop and Listen update
 
 - 听译移到双框下方，识别语言、音量指示、开关和设置集中在一行。修复部分指定程序有声音却无法听译的问题。

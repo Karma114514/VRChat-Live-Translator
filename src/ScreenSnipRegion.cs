@@ -3,6 +3,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace VrLanguage {
@@ -11,6 +12,7 @@ internal sealed class ScreenSnipRegion : Form {
     readonly Bitmap screenshot;
     readonly string instructions;
     readonly Timer expiry=new Timer { Interval=30000 };
+    readonly Timer keepCursorFree=new Timer { Interval=60 };
     readonly MotionTween reveal=new MotionTween();
     Point? start;
     Rectangle selection;
@@ -29,12 +31,35 @@ internal sealed class ScreenSnipRegion : Form {
         Cursor=Cursors.Cross;
         Bounds=desktop;
         expiry.Tick+=(s,e)=>Close();
+        keepCursorFree.Tick+=(s,e)=>ReleaseCursorIfForeground();
         Shown+=(s,e)=>{
             expiry.Start();
             reveal.Run(0,1,120,amount=>{shade=92+(int)(40*amount);Invalidate();});
         };
         Deactivate+=(s,e)=>{if(Visible&&DialogResult!=DialogResult.OK) Close();};
     }
+    protected override void OnShown(EventArgs e) {
+        base.OnShown(e);
+        SetForegroundWindow(Handle);
+        ReleaseCursorIfForeground();
+        keepCursorFree.Start();
+    }
+    protected override void OnActivated(EventArgs e) {
+        base.OnActivated(e);
+        ReleaseCursorIfForeground();
+    }
+    void ReleaseCursorIfForeground() {
+        // Some fullscreen apps leave a ClipCursor rectangle active after losing focus.
+        // Release it only while this temporary window owns the foreground.
+        if(Visible&&IsHandleCreated&&GetForegroundWindow()==Handle&&
+            IsCursorRestricted(Cursor.Clip,SystemInformation.VirtualScreen)) ClipCursor(IntPtr.Zero);
+    }
+    internal static bool IsCursorRestricted(Rectangle clip,Rectangle desktop) {
+        return !clip.IsEmpty&&!clip.Contains(desktop);
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ClipCursor(IntPtr rectangle);
     internal static Rectangle GetCaptureBounds() {
         var desktop=SystemInformation.VirtualScreen;
         return (long)desktop.Width*desktop.Height<=MaxDesktopPixels?desktop:Screen.FromPoint(Cursor.Position).Bounds;
@@ -55,7 +80,7 @@ internal sealed class ScreenSnipRegion : Form {
     internal static byte[] EncodeRegion(Bitmap image,Rectangle region) {
         if(region.Width<8||region.Height<8||(long)region.Width*region.Height>8388608)
             throw new ArgumentOutOfRangeException("region");
-        using(var crop=image.Clone(region,PixelFormat.Format24bppRgb)) return Screenshot.Encode(crop);
+        using(var crop=image.Clone(region,PixelFormat.Format24bppRgb)) return VrCaptureInput.Freeze(crop);
     }
     protected override bool ProcessCmdKey(ref Message message,Keys keyData) {
         if(keyData==Keys.Escape||keyData==Keys.F8) {Close();return true;}
@@ -117,7 +142,7 @@ internal sealed class ScreenSnipRegion : Form {
         }
     }
     protected override void Dispose(bool disposing) {
-        if(disposing) {expiry.Dispose();reveal.Dispose();}
+        if(disposing) {keepCursorFree.Dispose();expiry.Dispose();reveal.Dispose();}
         base.Dispose(disposing);
     }
 }

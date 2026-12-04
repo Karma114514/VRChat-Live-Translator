@@ -137,8 +137,7 @@ internal sealed class ThemePickerWindow : Form {
                 g.Restore(state);
                 using(var border=new Pen(selected||hovered||Focused?theme.Accent:theme.Border,selected?2.4f:1.3f)) g.DrawPath(border,path);
             }
-            TextRenderer.DrawText(g,Text,Font,Rectangle.Inflate(area,-9,0),theme.Text,TextFormatFlags.HorizontalCenter|
-                TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+            InterfaceCaption.Draw(g,Text,Font,Rectangle.Inflate(area,-9,0),theme.Text,TextFormatFlags.HorizontalCenter);
             if(selected) {
                 int x=area.Right-16,y=area.Top+14;
                 using(var pen=new Pen(theme.Accent,2)) g.DrawLines(pen,new[]{new Point(x-5,y),new Point(x-1,y+4),new Point(x+5,y-3)});

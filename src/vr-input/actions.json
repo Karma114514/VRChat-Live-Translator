@@ -7,10 +7,12 @@
     {"name":"/actions/placement/in/grip","type":"vector1","requirement":"optional"},
     {"name":"/actions/placement/in/grip_click","type":"boolean","requirement":"optional"},
     {"name":"/actions/placement/in/hand_pose","type":"pose","requirement":"optional"},
-    {"name":"/actions/capture/in/stick","type":"boolean","requirement":"optional"}
+    {"name":"/actions/capture/in/stick","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/stick_position","type":"vector2","requirement":"optional"}
   ],
   "default_bindings": [
-    {"controller_type":"oculus_touch","binding_url":"touch-grip.json"}
+    {"controller_type":"oculus_touch","binding_url":"touch-grip.json"},
+    {"controller_type":"vd_hand_controller","binding_url":"vd-touch.json"}
   ],
   "localization": [
     {
@@ -20,7 +22,8 @@
       "/actions/placement/in/grip_click":"Grip translation panel (click)",
       "/actions/placement/in/hand_pose":"Placement hand position",
       "/actions/capture":"Screenshot shortcut",
-      "/actions/capture/in/stick":"Screenshot thumbstick click"
+      "/actions/capture/in/stick":"Screenshot thumbstick click",
+      "/actions/capture/in/stick_position":"Read thumbstick position for in-view results"
     }
   ]
 }

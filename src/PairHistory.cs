@@ -14,7 +14,8 @@ internal sealed partial class PairWindow {
     void ToggleDesktopHistory() {
         if(historyWindow!=null) {historyWindow.Close();return;}
         CloseTranslationDrawer();
-        var panel=new DesktopHistoryWindow(ui,vrHistory,CopyHistoryEntry);
+        var panel=new DesktopHistoryWindow(ui,vrHistory,CopyHistoryEntry,
+            entry=>ShowDesktopScreenshot(entry.Screenshot,entry.Id));
         historyWindow=panel;
         panel.FormClosed+=(s,e)=>{
             if(historyWindow!=panel) return;
@@ -37,6 +38,7 @@ internal sealed partial class PairWindow {
         readonly InterfaceText ui;
         readonly VrHistory history;
         readonly Func<VrHistoryEntry,bool> copy;
+        readonly Action<VrHistoryEntry> open;
         readonly Panel viewport=new Panel {Dock=DockStyle.Fill,TabStop=true,Padding=new Padding(3,2,3,2)};
         readonly FlowLayoutPanel feed=new FlowLayoutPanel {AutoSize=true,
             AutoSizeMode=AutoSizeMode.GrowAndShrink,FlowDirection=FlowDirection.TopDown,WrapContents=false};
@@ -48,8 +50,8 @@ internal sealed partial class PairWindow {
         int scrollOffset;
         int ScrollRange {get {return Math.Max(0,feed.Height+viewport.Padding.Vertical-viewport.ClientSize.Height);}}
 
-        internal DesktopHistoryWindow(InterfaceText ui,VrHistory history,Func<VrHistoryEntry,bool> copy) {
-            this.ui=ui;this.history=history;this.copy=copy;
+        internal DesktopHistoryWindow(InterfaceText ui,VrHistory history,Func<VrHistoryEntry,bool> copy,Action<VrHistoryEntry> open) {
+            this.ui=ui;this.history=history;this.copy=copy;this.open=open;
             FormBorderStyle=FormBorderStyle.None;
             PairUi.StyleForm(this);
             Text=ui.Get("vrHistoryTitle");ShowInTaskbar=false;
@@ -139,7 +141,7 @@ internal sealed partial class PairWindow {
                     var entry=entries[i];
                     HistoryCard card;
                     if(!cards.TryGetValue(entry.Id,out card)) {
-                        card=new HistoryCard(ui,CopyCard,ShowFocusedCard,tips);cards.Add(entry.Id,card);feed.Controls.Add(card);
+                        card=new HistoryCard(ui,CopyCard,open,ShowFocusedCard,tips);cards.Add(entry.Id,card);feed.Controls.Add(card);
                     }
                     card.UpdateEntry(entry);
                     if(feed.Controls.GetChildIndex(card)!=i+1) feed.Controls.SetChildIndex(card,i+1);
@@ -174,8 +176,9 @@ internal sealed partial class PairWindow {
         sealed class HistoryCard : Panel {
             readonly InterfaceText ui;
             readonly Label title=Style.Label("",10,Style.Muted),source=Style.Label("",12,Style.Muted),translation=Style.Label("",13,Style.Text);
+            readonly Button screenshot;
             VrHistoryEntry entry;
-            internal HistoryCard(InterfaceText ui,Action<VrHistoryEntry> copy,Action<HistoryCard> focus,ToolTip tips) {
+            internal HistoryCard(InterfaceText ui,Action<VrHistoryEntry> copy,Action<VrHistoryEntry> open,Action<HistoryCard> focus,ToolTip tips) {
                 this.ui=ui;
                 AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;Margin=new Padding(0,0,0,8);
                 var surface=new MotionCard {Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
@@ -198,12 +201,17 @@ internal sealed partial class PairWindow {
                 button.Click+=(s,e)=>{if(entry!=null) copy(entry);};
                 button.Enter+=(s,e)=>focus(this);
                 grid.Controls.Add(button,1,5);
+                screenshot=PairUi.Action(ui.Get("captureImage"),()=>{if(entry!=null&&entry.Screenshot!=null) open(entry);});
+                screenshot.Anchor=AnchorStyles.Right;
+                screenshot.Enter+=(s,e)=>focus(this);
+                grid.Controls.Add(screenshot,0,5);
                 surface.Controls.Add(grid);
             }
             internal void UpdateEntry(VrHistoryEntry current) {
                 if(ReferenceEquals(entry,current)) return;
                 entry=current;
-                title.Text=entry.Caption(ui);
+                title.Text=(entry.Favorite?"★  ":"")+entry.Caption(ui);
+                screenshot.Visible=entry.Screenshot!=null;
                 source.Text=entry.Original;
                 translation.Text=entry.TranslationText(ui);
             }

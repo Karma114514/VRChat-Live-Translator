@@ -53,13 +53,14 @@ internal sealed partial class PairWindow {
         bool configured=QuickPresets.CanReuseDeepSeekKey(settings.Translation);
         for(int side=0;side<speakers.Length;side++) {
             var speaker=speakers[side];
-            bool available=configured&&StellaSupports(languages[side].Code);
+            var language=EditorLanguage(side);
+            bool available=configured&&StellaSupports(language.Code);
             bool active=reading!=null&&reading.Side==side;
             speaker.Visible=available;
             speechColumns[side].Width=available?48:0;
             speaker.Enabled=active||available&&!IsComposing()&&!String.IsNullOrWhiteSpace(editors[side].Text);
             speaker.Playing=active;
-            Tooltip(speaker,active?ui.Get("stopReadAloud"):ui.Get("readLanguage",languages[side].Name(ui)));
+            Tooltip(speaker,active?ui.Get("stopReadAloud"):ui.Get("readLanguage",language.Name(ui)));
         }
     }
     void StopReadAloud() {
@@ -71,10 +72,11 @@ internal sealed partial class PairWindow {
     }
     void ToggleReadAloud(int side) {
         if(reading!=null&&reading.Side==side) { StopReadAloud(); return; }
-        if(!speakers[side].Enabled||!StellaSupports(languages[side].Code)||
+        var language=EditorLanguage(side);
+        if(!speakers[side].Enabled||!StellaSupports(language.Code)||
             !QuickPresets.CanReuseDeepSeekKey(settings.Translation)) return;
         StopReadAloud();
-        var next=new ReadAloudSession(side,editors[side].Text,languages[side].Code);
+        var next=new ReadAloudSession(side,editors[side].Text,language.Code);
         reading=next;
         RefreshReadAloudActions();
         readingTail=ReadAfter(readingTail,next,settings.Translation,ui);

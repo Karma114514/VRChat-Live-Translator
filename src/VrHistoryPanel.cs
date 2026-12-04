@@ -105,12 +105,25 @@ internal sealed partial class VrPanel {
     int HitHistory(Point point) {
         if(hideButton.Contains(point)) return HistoryClose;
         if(HistoryEntryAtCopy(point)!=null) return HistoryCopy;
+        if(HistoryEntryAtImage(point)!=null) return HistoryImage;
         if(HistoryRange<=0) return 0;
         if(historyTrackHit.Contains(point)) return HistoryTrack;
         return historyView.Contains(point)?HistoryContent:0;
     }
     static Rectangle HistoryCopyArea(HistoryRow row,int y) {
         return new Rectangle(historyView.Right-HistoryPadding-54,y+row.Height-HistoryCopyHeight-6,54,HistoryCopyHeight);
+    }
+    static Rectangle HistoryImageArea(HistoryRow row,int y) {
+        var copy=HistoryCopyArea(row,y);
+        return new Rectangle(copy.Left-150,copy.Top,140,copy.Height);
+    }
+    VrHistoryEntry HistoryEntryAtImage(Point point) {
+        if(!historyView.Contains(point)) return null;
+        foreach(var row in historyRows) {
+            int y=historyView.Top+row.Top-(int)historyScroll;
+            if(row.Entry.Screenshot!=null&&HistoryImageArea(row,y).Contains(point)) return row.Entry;
+        }
+        return null;
     }
     VrHistoryEntry HistoryEntryAtCopy(Point point) {
         if(CopyHistoryClick==null||!historyView.Contains(point)) return null;
@@ -123,7 +136,7 @@ internal sealed partial class VrPanel {
     void DrawHistory(Graphics g,DesktopTheme theme) {
         var ui=locale();
         PrepareHistory(ui);
-        Label(g,ui.Get("vrHistoryTitle"),titleFont,theme.Text,new Rectangle(20,12,700,54),false);
+        Label(g,ui.Get("vrHistoryTitle"),titleFont,theme.Text,new Rectangle(20,12,407,54),false);
         Icon(g,hideButton,"clear",theme,borderless:true);
         string feedback=hint.Length>0?hint:hoveredAction==HistoryCopy?ui.Get("historyCopy"):"";
         Label(g,feedback,labelFont,theme.Muted,new Rectangle(435,12,335,54),false);
@@ -142,13 +155,18 @@ internal sealed partial class VrPanel {
             var entry=row.Entry;
             Surface(g,area,theme.Panel,theme.Border,12);
             int left=historyView.Left+HistoryPadding;
-            Label(g,entry.Caption(ui),labelFont,theme.Text,
+            Label(g,(entry.Favorite?"★  ":"")+entry.Caption(ui),labelFont,theme.Text,
                 new Rectangle(left,y+4,area.Width-HistoryPadding*2,26),false);
             DrawHistoryText(g,ui.Get("editorSource"),entry.Original,left,y+HistoryHeaderHeight,row.OriginalHeight,theme,theme.Muted);
             bool translated=entry.Source!=VrHistorySource.Listening||entry.ListenState==ListenSession.LineState.Translated;
             DrawHistoryText(g,ui.Get("editorTranslation"),row.Translation,left,y+HistoryHeaderHeight+row.OriginalHeight+HistoryGap,
                 row.TranslationHeight,theme,translated?theme.Text:theme.Muted);
             if(CopyHistoryClick!=null) Icon(g,HistoryCopyArea(row,y),"copy",theme);
+            if(entry.Screenshot!=null) {
+                var button=HistoryImageArea(row,y);
+                Surface(g,button,theme.Button,theme.Border,9);
+                Label(g,ui.Get("captureImage"),labelFont,theme.Text,button,true);
+            }
         }
         g.Restore(saved);
         if(HistoryRange>0) ThemeScrollRail.Draw(g,historyTrack,HistoryThumb(),theme,pressed==HistoryTrack);

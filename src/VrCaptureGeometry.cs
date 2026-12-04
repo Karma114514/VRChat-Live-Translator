@@ -24,6 +24,16 @@ internal sealed class VrCaptureGeometry {
             new PointF(.5f,.5f);
     }
     internal static float Unit(float value) {return Math.Max(0,Math.Min(1,value));}
+    internal VrTransform EyeMotion(VrTransform first,VrTransform next) {
+        return headToEye*next.Inverse()*first*headToEye.Inverse();
+    }
+    internal PointF Reproject(PointF reference,VrTransform direction) {
+        float x=left+reference.X*width,y=-(top+reference.Y*height);
+        float depth=direction.ZZ-direction.ZX*x-direction.ZY*y;
+        if(depth<=.001f) return new PointF(-1,-1);
+        return new PointF(((direction.XX*x+direction.XY*y-direction.XZ)/depth-left)/width,
+            (-(direction.YX*x+direction.YY*y-direction.YZ)/depth-top)/height);
+    }
 
     internal static RectangleF Whole {get {return new RectangleF(0,0,1,1);}}
     // Coordinates on the flat viewfinder are metres from the head axis, with Y up.
@@ -38,6 +48,19 @@ internal sealed class VrCaptureGeometry {
     }
     internal const float Distance=1.15f;
     internal static VrTransform Front {get{return VrTransform.At(0,0,-Distance);}}
+    PointF OnFront(float u,float v) {
+        var eye=headToEye.Inverse();
+        float x=left+u*width,y=-(top+v*height);
+        float z=eye.ZX*x+eye.ZY*y-eye.ZZ;
+        if(z>=-.05f) throw new InvalidOperationException("Capture projection cannot be displayed on the view plane.");
+        float k=(-Distance-eye.Z)/z;
+        return new PointF(eye.X+k*(eye.XX*x+eye.XY*y-eye.XZ),eye.Y+k*(eye.YX*x+eye.YY*y-eye.YZ));
+    }
+    internal RectangleF FrontBounds(Rectangle crop,Size mirror) {
+        var a=OnFront(crop.Left/(float)mirror.Width,crop.Top/(float)mirror.Height);
+        var b=OnFront(crop.Right/(float)mirror.Width,crop.Bottom/(float)mirror.Height);
+        return RectangleF.FromLTRB(a.X,b.Y,b.X,a.Y);
+    }
     bool Visible(float x,float y,bool optical) {
         float depth;
         var p=Project(Front,x,y,out depth);
@@ -102,6 +125,25 @@ internal sealed class VrCaptureGeometry {
             Math.Min(width,(int)Math.Ceiling(crop.Right*width)),Math.Min(height,(int)Math.Ceiling(crop.Bottom*height)));
     }
 }
+internal struct VrCapturePlacement {
+    internal readonly VrTransform World;
+    internal readonly SizeF Meters;
+    internal VrCapturePlacement(VrTransform worldPlane,RectangleF area) {
+        World=worldPlane*VrTransform.At(area.X+area.Width/2,-(area.Y+area.Height/2),0);
+        Meters=area.Size;
+    }
+    internal static VrCapturePlacement Full(VrTransform head,RectangleF up) {
+        return new VrCapturePlacement(head*VrCaptureGeometry.Front,new RectangleF(up.X,-up.Bottom,up.Width,up.Height));
+    }
+    internal bool Valid {get {return Meters.Width>0&&Meters.Height>0&&World.IsValid();}}
+    internal Size TextureSize {
+        get {
+            float scale=1440f/Math.Max(Meters.Width,Meters.Height);
+            return new Size(Math.Max(1,(int)Math.Round(scale*Meters.Width)),Math.Max(1,(int)Math.Round(scale*Meters.Height)));
+        }
+    }
+}
+
 // Four corners carry eye-space depth so a tilted selection can be sampled in perspective.
 internal sealed class VrProjectedCrop {
     readonly PointF[] uv=new PointF[4];

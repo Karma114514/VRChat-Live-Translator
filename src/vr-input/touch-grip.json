@@ -23,8 +23,8 @@
     },
     "/actions/capture":{
       "sources":[
-        {"path":"/user/hand/left/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"}}},
-        {"path":"/user/hand/right/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"}}}
+        {"path":"/user/hand/left/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"},"position":{"output":"/actions/capture/in/stick_position"}}},
+        {"path":"/user/hand/right/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"},"position":{"output":"/actions/capture/in/stick_position"}}}
       ]
     }
   }

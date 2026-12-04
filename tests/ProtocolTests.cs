@@ -52,6 +52,11 @@ internal static class ProtocolTests {
         await CheckLanguagePair();
         await CheckVrCapture();
         CheckScreenshotLayout();
+        CheckScreenshotArtwork();
+        CheckVrScreenshotResultSurface();
+        CheckCaptureSceneDismissal();
+        CheckMultilingualCaptions();
+        CheckVrPageLayouts();
         await CheckScreenshotRecovery();
         CheckOvrShortcutPreservation();
         CheckIndependentOvrShortcuts();
@@ -60,10 +65,12 @@ internal static class ProtocolTests {
         await CheckTemporaryConditionsAndRuby();
         await CheckReadingCoverage();
         await CheckIncomingSpeech();
+        await CheckFixedListeningSession();
         CheckSpeakerAndVoiceSend();
         CheckListenSignal();
         CheckListeningProcessSelection();
         CheckListeningBoundaries();
+        CheckSpeechEnhancement();
         await CheckListeningRecovery();
         CheckVrListeningCaptions();
         CheckVrHistory();
@@ -268,11 +275,28 @@ internal static class ProtocolTests {
             Check(result=="我们一起去看看那个世界吧"&&handler.Incoming==outsidePair&&
                 handler.Rules.Contains("Simplified Chinese")&&!handler.Rules.Contains("Japanese"),
                 "Listening accepts a source outside the two selected languages and uses only the personal target");
+            var ja=PairLanguage.ListenSource("ja");
+            var ui=new InterfaceText("en");
+            int calls=handler.Calls;
+            Check(await api.TranslateIncoming(settings,"مرحبا بالعالم。",PairLanguage.Get("de"),ui,CancellationToken.None,ja)==null&&
+                handler.Calls==calls,
+                "Japanese listening discards an Arabic transcript locally even when it has Japanese punctuation");
+            handler.SourceMatches=false;
+            handler.Result=new[]{"Heute gehen wir ins Spiel"};
+            Check(await api.TranslateIncoming(settings,"今天我们去玩吧",PairLanguage.Get("de"),ui,CancellationToken.None,ja)==null&&
+                handler.Rules.Contains("Japanese (ja)")&&handler.Rules.Contains("into German"),
+                "A Chinese transcript is discarded despite shared Han script and a model-supplied translation");
+            handler.SourceMatches=null;
+            Check(await api.TranslateIncoming(settings,"今日は遊びに行こう",PairLanguage.Get("de"),ui,CancellationToken.None,ja)==null,
+                "A provider reply without language confirmation is not shown in fixed-source mode");
+            handler.SourceMatches=true;
+            Check(await api.TranslateIncoming(settings,"今日は遊びに行こう",PairLanguage.Get("de"),ui,CancellationToken.None,ja)==
+                "Heute gehen wir ins Spiel",
+                "A confirmed Japanese transcript is translated into the separate target");
+            Check(await api.TranslateIncoming(settings,"営業中",PairLanguage.Get("de"),ui,CancellationToken.None,ja)==
+                "Heute gehen wir ins Spiel","Kanji-only Japanese reaches language verification");
+            handler.SourceMatches=null;
             handler.Result=new string[0];
-            await api.TranslateIncoming(settings,outsidePair,PairLanguage.Get("de"),new InterfaceText("en"),
-                CancellationToken.None,PairLanguage.ListenSource("en"));
-            Check(handler.Rules.Contains("Expected source: English")&&handler.Rules.Contains("into German"),
-                "Selected source is a hint and selected target controls listening translation");
             Check(await api.TranslateIncoming(settings,"[noise]",PairLanguage.Get(settings.MyLanguage),new InterfaceText("en"),CancellationToken.None)=="",
                 "The listening translation can omit an unintelligible clip");
         }
@@ -298,6 +322,58 @@ internal static class ProtocolTests {
         signal.Reset(ListenSignalPhase.Waiting);
         Check(signal.Read(out level,out heard)==ListenSignalPhase.Waiting&&level==0&&!heard,
             "Losing the selected process also clears its former audio level");
+    }
+    static async Task CheckFixedListeningSession() {
+        var heard=new System.Collections.Concurrent.ConcurrentQueue<ListenSession.Line>();
+        var handler=new MixedListenReply();
+        var settings=new Settings {ListenSourceLanguage="ja"};
+        settings.Recognition=QuickPresets.DeepSeek(1,"test");
+        settings.Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","test-model","");
+        var sample=QuickPresets.Fixture("wav");
+        var audio=new List<float>();
+        int rate=BitConverter.ToInt32(sample,24);
+        for(int at=12;at+8<=sample.Length;) {
+            int length=BitConverter.ToInt32(sample,at+4);
+            if(Encoding.ASCII.GetString(sample,at,4)=="data") {
+                for(int i=0;i<length;i+=2) audio.Add(BitConverter.ToInt16(sample,at+8+i)/32768f);
+                break;
+            }
+            at+=8+length+(length&1);
+        }
+        var clip=audio.Concat(new float[rate]).ToArray();
+        using(var api=new Api(handler)) {
+            var session=new ListenSession(settings,PairLanguage.Get("zh-Hans"),new InterfaceText("en"),api,message=>{},heard.Enqueue);
+            await session.Run((feed,token)=>{
+                for(int i=0;i<3;i++) feed(clip,clip.Length,rate);
+            },null);
+        }
+        var displayed=heard.ToArray();
+        Check(handler.Recognized==3&&handler.LanguageChecks==2&&
+            displayed.Select(line=>line.State).SequenceEqual(new[]{ListenSession.LineState.Pending,ListenSession.LineState.Translated})&&
+            displayed.All(line=>line.Original=="今日は遊びに行こう")&&displayed[1].Translation=="今天一起去玩吧",
+            "A fixed Japanese listening session publishes neither the Arabic nor the Chinese transcript to captions or history");
+    }
+    sealed class MixedListenReply : HttpMessageHandler {
+        int recognized,checkedLanguage;
+        internal int Recognized {get {return recognized;}}
+        internal int LanguageChecks {get {return checkedLanguage;}}
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            string raw;
+            if(request.RequestUri.AbsolutePath.EndsWith("/tools/asr",StringComparison.Ordinal)) {
+                int index=Interlocked.Increment(ref recognized)-1;
+                var messages=new[]{"مرحبا بالعالم","今天我们去玩吧","今日は遊びに行こう"};
+                raw=Json.Write(new{text=index<messages.Length?messages[index]:""});
+            } else {
+                Interlocked.Increment(ref checkedLanguage);
+                var payload=Json.Read<Dictionary<string,object>>(await request.Content.ReadAsStringAsync());
+                var messages=(System.Collections.IList)payload["messages"];
+                var input=Json.Read<Dictionary<string,object>>(Json.Str(Json.Obj(messages[1]),"content"));
+                bool japanese=Json.Str(input,"transcript")=="今日は遊びに行こう";
+                string result=Json.Write(new {source_matches=japanese,lines=japanese?new[]{"今天一起去玩吧"}:new string[0]});
+                raw=Json.Write(new{choices=new[]{new{message=new{content=result}}}});
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(raw)};
+        }
     }
     static void CheckListeningBoundaries() {
         var output=new List<byte[]>();
@@ -534,6 +610,12 @@ internal static class ProtocolTests {
             "Changing the edited wrist keeps the panel in place and switches which hand grabs it");
     }
     static void CheckScreenshot() {
+        var desktop=new Rectangle(-1920,0,3840,1080);
+        Check(ScreenSnipRegion.IsCursorRestricted(new Rectangle(0,0,1920,1080),desktop)&&
+            ScreenSnipRegion.IsCursorRestricted(new Rectangle(20,50,1,1),desktop)&&
+            !ScreenSnipRegion.IsCursorRestricted(desktop,desktop)&&
+            !ScreenSnipRegion.IsCursorRestricted(Rectangle.Empty,desktop),
+            "The screenshot overlay detects both a fullscreen cursor lock and a single-pixel lock");
         var area=ScreenSnipRegion.DragRegion(new Point(70,60),new Point(-5,10),new Size(100,100));
         Check(area==new Rectangle(0,10,70,50),"ScreenSnip normalizes reverse drags and clamps to the captured image");
         using(var bitmap=new Bitmap(100,100)) {
@@ -786,7 +868,597 @@ internal static class ProtocolTests {
                 new InterfaceText("zh-Hans"),CancellationToken.None);
             Check(handler.ScreenshotLanguageChecks==1&&fromKanji.Source==ja&&fromKanji.Text=="开放时间为上午九点至下午五点",
                 "Kanji-only Japanese gets contextual classification before selecting Chinese as the output");
+            var en=PairLanguage.Get("en");
+            var locale=new InterfaceText("zh-Hans");
+            int calls=handler.Calls;
+            handler.Result=new[]{"要一起去这个世界吗？"};
+            var english=await api.TranslateScreenshotPair(settings,"Would you like to join this world?",zh,en,locale,CancellationToken.None);
+            Check(english.Source==en&&handler.Calls==calls+1&&handler.Rules.Contains("Simplified Chinese (zh-Hans)"),
+                "Clear English in a selected pair routes directly to the other language");
+            calls=handler.Calls;
+            var outside=await api.TranslateScreenshotPair(settings,"Would you like to join this world?",zh,ja,locale,CancellationToken.None);
+            Check(outside.Source==en&&handler.Calls==calls+1&&Api.ScreenshotSourceSide(false,zh,ja,outside.Source)==1&&
+                Api.ScreenshotSourceSide(true,ja,zh,outside.Source)==0&&handler.Rules.Contains("Simplified Chinese (zh-Hans)"),
+                "Recognized English outside the selected pair goes to the user's fixed language across swaps");
+            handler.ScreenshotLanguage="en";
+            int detections=handler.ScreenshotLanguageChecks;
+            var classified=await api.TranslateScreenshotPair(settings,"Audio output",ja,zh,locale,CancellationToken.None);
+            Check(classified.Source==en&&handler.ScreenshotLanguageChecks==detections+1&&
+                Api.ScreenshotSourceSide(false,PairLanguage.Auto,zh,en)==0&&Api.ScreenshotSourceSide(false,zh,PairLanguage.Auto,en)==1,
+                "Less explicit captions use contextual detection, and an Auto pane stays the source");
+            handler.ScreenshotLanguage="unknown";
+            var unknown=await api.TranslateScreenshotPair(settings,"P-52",en,zh,locale,CancellationToken.None);
+            Check(unknown.Source==PairLanguage.Auto&&handler.Rules.Contains("English (en)"),
+                "An unclassified caption uses the user's language without surfacing a language prompt");
         }
+    }
+    static void CheckSpeechEnhancement() {
+        Check(ListenSegments.SpeechThreshold(false,true)>.76f&&ListenSegments.SpeechThreshold(true,true)==.40f&&
+            ListenSegments.SpeechThreshold(false,false)==.53f,
+            "Enhanced listening rejects brief uncertain onsets and retains quiet syllables and the unfiltered fallback");
+        using(var enhance=new ListenSpeechEnhancer()) {
+            var samples=new short[9031];
+            for(int i=0;i<samples.Length;i++) samples[i]=(short)(12000*Math.Sin(i*.137));
+            var rendered=new List<short>();
+            Action<short[],int> accept=(buffer,count)=>rendered.AddRange(buffer.Take(count));
+            var first=samples.Take(512).ToArray();
+            enhance.Feed(first,first.Length,accept);
+            Check(rendered.Count==256,"Speech enhancement delays audio by exactly one analysis hop");
+            var rest=samples.Skip(first.Length).ToArray();
+            enhance.Feed(rest,rest.Length,accept);
+            enhance.Finish(accept);
+            Check(rendered.Count==samples.Length,"Speech enhancement flushes the exact final partial hop");
+            double oldEnergy=samples.Sum(value=>(double)value*value);
+            double newEnergy=rendered.Sum(value=>(double)value*value);
+            Check(newEnergy<oldEnergy*.5,"The bundled speech model attenuates a persistent non-speech tone");
+        }
+    }
+    static void CheckMultilingualCaptions() {
+        using(var image=new Bitmap(880,556))
+        using(var graphics=Graphics.FromImage(image))
+        using(var desk=new Font("Microsoft YaHei UI",11))
+        using(var vr=VrText.Font(17,FontStyle.Bold))
+        using(var ruby=VrText.Font(15))
+        using(var button=VrText.Font(22)) {
+            foreach(string code in InterfaceText.Supported) {
+                var language=new InterfaceText(code);
+                string operation=language.Get("automaticCopy");
+                Check(InterfaceCaption.Draw(graphics,operation,desk,new Rectangle(0,0,214,49),Color.White),
+                    code+" displays the full automatic-copy label in a narrow desktop control");
+                string choice=language.Get("listenAutoSource");
+                Check(InterfaceCaption.Draw(graphics,choice,desk,new Rectangle(0,50,135,45),Color.White),
+                    code+" displays language detection in the listening selector");
+                foreach(string key in new[]{"captureShowScene","captureHideScene","captureText","captureImage","captureOriginalImage",
+                    "editorTranslation","captureNext","captureFavorite","captureUnfavorite","captureSaveImages","captureCopyText"})
+                    Check(VrText.DrawCaption(graphics,language.Get(key),vr,new Rectangle(0,96,86,50),Color.White,true),
+                        code+" displays "+key+" on the VR screenshot toolbar");
+                foreach(string key in new[]{"captureOriginalShort","captureTranslatedShort"})
+                    Check(VrText.DrawCaption(graphics,language.Get(key),vr,new Rectangle(0,0,106,46),Color.White,true),
+                        code+" fits "+key+" in the image selector");
+                foreach(string key in new[]{"captureNextShot","captureNext"})
+                    Check(VrText.DrawCaption(graphics,language.Get(key),button,new Rectangle(0,0,188,43),Color.White,true),
+                        code+" fits "+key+" in the screenshot footer");
+                Check(VrText.DrawCaption(graphics,language.Get("captureShowScene"),ruby,new Rectangle(0,0,149,46),Color.White,false),
+                    code+" fits the in-view switch beside the close button");
+                Check(VrText.DrawCaption(graphics,language.Get("vrListenDisplayShort"),ruby,new Rectangle(0,0,110,24),Color.White,false),
+                    code+" displays the VR listening header");
+                Check(VrText.DrawCaption(graphics,language.Get("listenDisplayBoth"),vr,new Rectangle(0,0,110,26),Color.White,false),
+                    code+" displays the VR listening mode");
+                Check(VrText.DrawCaption(graphics,language.Get("vrAutoCopy"),ruby,new Rectangle(0,0,82,45),Color.White,false)&&
+                    VrText.DrawCaption(graphics,language.Get("vrRomaji"),ruby,new Rectangle(0,0,66,45),Color.White,false),
+                    code+" displays the VR clipboard options");
+                Check(VrText.DrawCaption(graphics,language.Get("vrCalibrationTitle"),button,new Rectangle(0,0,171,56),Color.White,true),
+                    code+" displays the VR screenshot calibration action");
+            }
+            string device=String.Join(" ",Enumerable.Repeat("VR microphone illustration device",14));
+            Check(!InterfaceCaption.Draw(graphics,device,desk,new Rectangle(0,148,115,29),Color.White),
+                "An abnormally long device name requests the full-caption tooltip");
+        }
+    }
+
+    static void CheckVrPageLayouts() {
+        var misses=new List<string>();
+        var codes=InterfaceText.Supported.ToArray();
+        using(var screenshot=new Bitmap(480,270))
+        using(var g=Graphics.FromImage(screenshot)) {
+            g.Clear(Color.FromArgb(32,63,45));
+            var input=new VrCaptureInput(VrCaptureInput.Freeze(screenshot),null);
+            string sample="A sample message that wraps onto several lines and stays readable when scrolled.";
+            var row=new VrCaptureBlock("今日は遊びに行こう","Let's go out today",box:new[]{130,160,810,320});
+            VrCaptureResult result=null;
+            var settings=new Settings();
+            var frame=new VrOverlayFrame();
+            var ui=new InterfaceText("en");
+            const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+            Action<VrPanel,string,object> set=(panel,name,value)=>typeof(VrPanel).GetField(name,fields).SetValue(panel,value);
+            Func<VrPanel,string,object[],object> invoke=(panel,name,args)=>typeof(VrPanel).GetMethod(name,fields).Invoke(panel,args);
+            using(var font=VrText.Font(17))
+            using(var panel=new VrPanel(()=>settings,()=>ui,()=>frame,(i,b)=>{},()=>{},()=>{},i=>{},(i,t)=>{})) {
+                panel.History=new VrHistory();
+                panel.CopyHistoryClick=entry=>true;
+                panel.AutoCopyClick=panel.AutoCopyRomajiClick=()=>{};
+                panel.SituationClick=panel.SituationClose=()=>{};
+                panel.ReviseClick=panel.UndoClick=panel.CopyRomajiClick=panel.SendVoiceClick=i=>{};
+                panel.AutoVoiceClick=()=>{};
+                panel.SaveCaptureCalibration=(id,profile)=>{};
+                panel.SaveCaptureInView=on=>settings.VrCaptureInView=on;
+                panel.TranslateCapture=(request,token)=>Task.FromResult(result);
+                var pages=0;
+                int captionCount=0;
+                Action<string> render=name=>{
+                    var labels=new List<KeyValuePair<Rectangle,string>>();
+                    VrText.CaptionTest=(text,bounds,fits)=>{
+                        captionCount++;
+                        if(!fits) misses.Add(ui.Code+" "+name+" "+bounds+" "+text);
+                        if(new Rectangle(0,0,VrPanel.Width,VrPanel.Height).Contains(bounds)) {
+                            foreach(var prior in labels.Where(label=>label.Key.IntersectsWith(bounds)))
+                                misses.Add(ui.Code+" "+name+" overlapping "+prior.Value+" and "+text);
+                            labels.Add(new KeyValuePair<Rectangle,string>(bounds,text));
+                        }
+                        else if(!name.StartsWith("history/rows")) misses.Add(ui.Code+" "+name+" out of frame "+bounds+" "+text);
+                    };
+                    try {panel.DrawFrame(frame);}
+                    finally {VrText.CaptionTest=null;}
+                    if(labels.Count==0) misses.Add(ui.Code+" "+name+" did not render any captions");
+                    pages++;
+                };
+                foreach(string code in codes) {
+                    ui=new InterfaceText(code);
+                    var longest=PairLanguage.Available.OrderByDescending(l=>VrText.Measure(l.Name(ui),font,850).Width).First();
+                    result=new VrCaptureResult(new[]{row},longest.Name(ui),"",input);
+                    frame=new VrOverlayFrame {
+                        TopLabel=ui.Get("editorSource")+" · "+longest.Name(ui),BottomLabel=ui.Get("editorTranslation")+" · "+longest.Name(ui),
+                        Top=row.Original,Bottom=row.Translation,
+                        CanCopyTop=true,CanCopyBottom=true,CanReadTop=true,CanReadBottom=true,
+                        ChatboxTicket=0,ReviseTicket=0,VoiceTicket=0,CanUndo=true,CanConfigureAutoVoice=true,HasJapanese=true,AutoCopy=true,
+                        ListenCaption=ui.Get("listenTitle"),Voice=ui.Get("recordStopShort"),Status=ui.Get("configureProvider")
+                    };
+                    foreach(string mode in new[]{"listenDisplayBoth","editorSource","editorTranslation"}) {
+                        frame.ListenDisplay=ui.Get(mode);
+                        render("main/"+mode);
+                    }
+                    foreach(int action in new[]{5,14,16,23,24,29,33,34,36,37,38}) {
+                        set(panel,"hoveredAction",action);
+                        render("main/hover-"+action);
+                    }
+                    set(panel,"hoveredAction",0);
+                    frame.Recording=true;
+                    frame.SituationRecording=true;
+                    frame.Status=ui.Get("vrSituationRecording");
+                    render("main/recording-condition");
+                    frame.SituationRecording=false;
+                    frame.ReviseRecording=true;
+                    frame.Status=ui.Get("reviseSpeak");
+                    render("main/revision");
+                    frame.Recording=frame.ReviseRecording=false;
+                    frame.Listening=frame.KeepListenPair=true;
+                    frame.HeardOriginal=sample;frame.Heard=sample;
+                    frame.HeardSpeaker=longest.Name(ui);
+                    render("main/listening-bilingual");
+                    frame.HeardSpeaker=new string('語',24);
+                    render("main/listening-long-speaker");
+                    frame.KeepListenPair=false;frame.HeardOriginal=frame.Heard="";
+                    frame.ListenStatus=ui.Get("listenPreparing");
+                    render("main/listening-wait");
+                    frame.Listening=false;frame.ListenStatus="";
+                    frame.CanChooseDirection=true;
+                    frame.TopLabel=frame.BottomLabel=longest.Name(ui);
+                    render("main/choose-language");
+                    frame.CanChooseDirection=false;
+                    var placement=(VrPlacement)typeof(VrPanel).GetField("placement",fields).GetValue(panel);
+                    foreach(int wrist in new[]{1,2}) {
+                        placement.Edit(VrTransform.At(0,1,0),wrist);
+                        render("placement/wrist-"+wrist);
+                    }
+                    placement.Grab(1,VrTransform.At(0,1,0));
+                    render("placement/holding");
+                    placement.Cancel();
+                    panel.History=new VrHistory();
+                    invoke(panel,"SetHistoryOpen",new object[]{true});
+                    render("history/empty");
+                    panel.History.AddResult(sample,sample,false);
+                    int id=panel.History.AddScreenshot(result);
+                    set(panel,"hint",ui.Get("captureSaved"));
+                    render("history/rows");
+                    invoke(panel,"SetHistoryOpen",new object[]{false});
+                    set(panel,"calibrationRequired",true);
+                    set(panel,"capturePanelText",ui.Get("vrCalibrationRequired"));
+                    render("calibration/required");
+                    set(panel,"calibrationRequired",false);
+                    var draft=new VrCalibrationDraft("test",new VrCaptureProfile{FullX=20,FullY=-20,LocalX=20,LocalY=-20});
+                    set(panel,"calibrationDraft",draft);
+                    set(panel,"capturePanelText","");
+                    var guide=FormatterServices.GetUninitializedObject(typeof(VrCaptureGuide));
+                    set(panel,"calibrationGuide",guide);
+                    render("calibration/full");
+                    draft.Next();
+                    render("calibration/region");
+                    set(panel,"calibrationGuide",null);
+                    draft.Next();
+                    render("calibration/review");
+                    draft.Save((key,value)=>{});
+                    render("calibration/done");
+                    set(panel,"calibrationDraft",null);
+                    foreach(string state in new[]{"vrCaptureCountdown","vrCaptureStarting","vrCaptureDrag","vrCaptureFrameTaken","vrCaptureDashboard","vrCaptureNoFrame"}) {
+                        set(panel,"captureCountdown",state=="vrCaptureCountdown"?2:0);
+                        set(panel,"capturePanelText",ui.Get(state));
+                        set(panel,"captureGuide",state=="vrCaptureDrag"?guide:null);
+                        render("capture/"+state);
+                    }
+                    set(panel,"capturePanelText",ui.Get("vrCaptureFrameTaken"));
+                    invoke(panel,"SetCaptureThumbnail",new object[]{screenshot});
+                    render("capture/thumbnail");
+                    invoke(panel,"SetCaptureThumbnail",new object[]{null});
+                    set(panel,"captureGuide",guide);
+                    typeof(VrCaptureGuide).GetField("twoHanded",fields).SetValue(guide,true);
+                    set(panel,"capturePanelText",ui.Get("captureHandsHint"));
+                    render("capture/two-hands");
+                    set(panel,"captureGuide",null);
+                    invoke(panel,"OpenCaptureResult",new object[]{result,id});
+                    set(panel,"nextCapturePartial",false);
+                    render("capture/translated");
+                    set(panel,"captureImageOriginal",true);
+                    set(panel,"nextCapturePartial",true);
+                    render("capture/original");
+                    set(panel,"captureTextView",true);
+                    settings.VrShowCaptureTranslation=false;
+                    render("capture/text-original");
+                    settings.VrShowCaptureTranslation=true;
+                    render("capture/text-translated");
+                    invoke(panel,"CloseCapture",new object[0]);
+                }
+                Check(misses.Count==0,pages+" rendered VR states and "+captionCount+" captions across ten languages"+
+                    (misses.Count==0?" fit their bounds":" have "+misses.Count+" issues:\n"+String.Join("\n",misses.Distinct().Take(90))));
+            }
+        }
+    }
+
+    static void CheckVrScreenshotResultSurface() {
+        var ui=new InterfaceText("zh-Hans");
+        var state=new VrOverlayFrame();
+        var fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        var open=typeof(VrPanel).GetMethod("OpenCaptureResult",fields);
+        var scene=typeof(VrPanel).GetMethod("CaptureSceneImage",fields);
+        var operation=typeof(VrPanel).GetField("overlayCapture",fields);
+        var isCurrent=typeof(VrPanel).GetMethod("CaptureCurrent",fields);
+        var settings=new Settings();
+        using(var panel=new VrPanel(()=>settings,()=>ui,()=>state,(a,b)=>{},()=>{},()=>{},a=>{},(a,b)=>{}))
+        using(var image=new Bitmap(800,440))
+        using(var g=Graphics.FromImage(image))
+        using(var cancelled=new CancellationTokenSource())
+        using(var latest=new CancellationTokenSource()) {
+            g.Clear(Color.FromArgb(32,123,77));
+            var input=new VrCaptureInput(VrCaptureInput.Freeze(image),new PointF(.5f,.5f));
+            var result=new VrCaptureResult(new[]{
+                new VrCaptureBlock("Original","译文",box:new[]{400,380,600,620})
+            },"简体中文","",input);
+            open.Invoke(panel,new object[]{result,0});
+            var frame=panel.DrawFrame(state);
+            Check(frame.GetPixel(400,246).G==123&&frame.GetPixel(400,246).A==255,
+                "The actual wrist result frame paints an opaque piece of the captured original");
+            using(var texture=(Bitmap)scene.Invoke(panel,new object[]{new Size(800,440)})) {
+                var bytes=new byte[texture.Width*texture.Height*4];
+                VrOverlayTexture.ReadRgba(texture,bytes);
+                Check(bytes[0]==32&&bytes[1]==123&&bytes[2]==77&&bytes[3]==255,
+                    "The in-view submission uses the same screenshot artwork and keeps its background");
+            }
+            operation.SetValue(panel,latest);
+            cancelled.Cancel();
+            Check(!(bool)isCurrent.Invoke(panel,new object[]{cancelled,null})&&
+                (bool)isCurrent.Invoke(panel,new object[]{latest,null}),
+                "A previous cancelled capture cannot replace the active capture result");
+            operation.SetValue(panel,null);
+            var hit=typeof(VrPanel).GetMethod("CaptureHit",fields);
+            var click=typeof(VrPanel).GetMethod("CaptureActionClick",fields);
+            var buttonRect=typeof(VrPanel).GetMethod("CaptureAction",fields);
+            var next=typeof(VrPanel).GetField("nextCapturePartial",fields);
+            var isOriginal=typeof(VrPanel).GetField("captureImageOriginal",fields);
+            panel.SaveCaptureInView=value=>settings.VrCaptureInView=value;
+            var point=new Point(610,35);
+            Check(!((Rectangle)buttonRect.Invoke(panel,new object[]{5})).IntersectsWith(
+                (Rectangle)typeof(VrPanel).GetField("hideButton",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null)),
+                "The in-view switch does not share any hit area with the close button");
+            int action=(int)hit.Invoke(panel,new object[]{point});
+            Check(action==65,"The persistent in-view switch is hit-testable on screenshot results");
+            click.Invoke(panel,new object[]{action});
+            Check(settings.VrCaptureInView&&Json.Read<Settings>(Json.Write(settings)).VrCaptureInView&&
+                !Json.Read<Settings>("{}").VrCaptureInView,"In-view display is opt-in and its preference survives a restart");
+            click.Invoke(panel,new object[]{action});
+            Check(!settings.VrCaptureInView,"Turning off in-view display persists immediately");
+            typeof(VrPanel).GetField("calibrationRequired",fields).SetValue(panel,true);
+            Check((int)hit.Invoke(panel,new object[]{point})==action,"Calibration exposes the same in-view preference");
+            typeof(VrPanel).GetField("calibrationRequired",fields).SetValue(panel,false);
+            var area=(Rectangle)buttonRect.Invoke(panel,new object[]{1});
+            foreach(bool original in new[]{true,false}) {
+                click.Invoke(panel,new[]{hit.Invoke(panel,new object[]{new Point(area.X+15,area.Y+15)})});
+                Check((bool)isOriginal.GetValue(panel)==original,"The same screenshot button switches to "+
+                    (original?"the original":"the translation"));
+            }
+            var footer=(Rectangle)buttonRect.Invoke(panel,new object[]{2});
+            point=new Point(footer.Left+15,footer.Top+15);
+            Check(footer.Top>500&&(int)hit.Invoke(panel,new object[]{point})==0,"Saved history does not start another capture from the footer");
+            foreach(bool regional in new[]{false,true}) {
+                next.SetValue(panel,regional);
+                Check((int)hit.Invoke(panel,new object[]{point})==62,"Live "+(regional?"regional":"full-screen")+" results offer another capture");
+            }
+        }
+    }
+
+    static void CheckCaptureSceneDismissal() {
+        var shutter=VrTransform.At(2,1.5f,-1);
+        var moved=VrTransform.At(2.41f,1.5f,-1);
+        var small=VrTransform.At(2.12f,1.5f,-1);
+        var turn=shutter;
+        turn.XZ=.7071f;turn.ZZ=.7071f;turn.XX=.7071f;turn.ZX=-.7071f;
+        var inputDismissal=new VrSceneDismissal(shutter);
+        inputDismissal.Observe(10,true,null);
+        inputDismissal.Observe(43,true,null);
+        Check(!inputDismissal.Invalidated,"A momentary stick sample does not dismiss an in-view screenshot");
+        inputDismissal.Observe(76,true,null);
+        Check(inputDismissal.Invalidated,"Game stick input invalidates an outstanding result without head or image samples");
+        Check(VrSceneDismissal.IntentionalStick(.7f,0)&&VrSceneDismissal.IntentionalStick(0,-.65f)&&
+            !VrSceneDismissal.IntentionalStick(.2f,.16f)&&!VrSceneDismissal.IntentionalStick(float.NaN,0),
+            "Both smooth walking and turning axes count while idle drift and invalid readings are ignored");
+        foreach(var head in new[]{moved,turn}) {
+            var physicalDismissal=new VrSceneDismissal(shutter);
+            physicalDismissal.Shown(0);
+            physicalDismissal.Observe(800,false,head);
+            Check(!physicalDismissal.Invalidated,"A short reading grace remains after publishing a screenshot");
+            physicalDismissal.Observe(1040,false,head);
+            physicalDismissal.Observe(1173,false,head);
+            Check(physicalDismissal.Invalidated,"A sustained physical headset move dismisses without any mirror sample or joystick input");
+        }
+        var plane=turn*VrCaptureGeometry.Front;
+        var region=new RectangleF(.2f,-.37f,.42f,.10f);
+        var placement=new VrCapturePlacement(plane,region);
+        var local=plane.Inverse()*placement.World;
+        Check(placement.Valid&&Math.Abs(local.X-.41f)<.0001f&&Math.Abs(local.Y-.32f)<.0001f&&Math.Abs(local.Z)<.0001f,
+            "A regional image is positioned at the actual angled selection, including its horizontal and vertical offsets");
+        Check(Math.Abs(placement.TextureSize.Width/(float)placement.TextureSize.Height-4.2f)<.02f,
+            "A narrow regional image preserves the selected shape in the view");
+        var located=new VrCaptureInput(new byte[0],null,shutter,placement);
+        var placedRows=new[]{new VrCaptureBlock("source","translation",box:new[]{40,70,230,250})};
+        var result=new VrCaptureResult(placedRows,"English","",located);
+        Check(VrPanel.CanShowCaptureScene(result,true)&&!VrPanel.CanShowCaptureScene(result,false)&&
+            !VrPanel.CanShowCaptureScene(new VrCaptureResult("source","translation","English"),true),
+            "Only the current live screenshot with verified placement may be displayed automatically");
+        var eye=new VrCaptureGeometry(VrTransform.At(0,0,0),-1,1,-.8f,.8f);
+        var baseline=SceneFrame(0,0);
+        var watch=new VrGameSceneWatch(eye,shutter,baseline,0);
+        var renderedTurn=SceneFrame(Math.PI/4,0);
+        Check(!watch.Observe(renderedTurn,turn,125)&&!watch.Observe(renderedTurn,turn,250)&&
+            !watch.Observe(SceneFrame(0,1),moved,375)&&!watch.Observe(SceneFrame(0,1),moved,500),
+            "Physical headset turns and translations do not dismiss the result");
+        var foreground=(byte[])baseline.Clone();
+        for(int y=22;y<89;y++) for(int x=72;x<119;x++) foreground[y*VrGameSceneWatch.Width+x]=180;
+        Check(!watch.Observe(foreground,shutter,625)&&!watch.Observe(foreground,shutter,750),
+            "Moving foreground objects do not dismiss the result");
+        Check(!watch.Observe(renderedTurn,shutter,875)&&watch.MovementSuspected&&watch.Observe(renderedTurn,shutter,1000),
+            "A snap turn with a stationary headset confirms game motion on consecutive captures");
+        var walking=new VrGameSceneWatch(eye,shutter,baseline,0);
+        walking.NotifyLocomotion(125);
+        Check(!walking.Observe(SceneFrame(0,.025),shutter,125)&&!walking.Observe(SceneFrame(0,.55),shutter,250)&&
+            walking.Observe(SceneFrame(0,1.1),shutter,375),"Smooth game locomotion makes the pending result stale");
+        var changingVideo=new byte[baseline.Length];
+        new Random(161).NextBytes(changingVideo);
+        var video=new VrGameSceneWatch(eye,shutter,baseline,0);
+        Check(!video.Observe(changingVideo,shutter,125)&&!video.MovementSuspected&&!video.Observe(changingVideo,shutter,250),
+            "A full-frame visual change with no camera correspondence or game input is not classified as locomotion");
+        var rebase=new VrGameSceneWatch(eye,shutter,baseline,0);
+        Check(!rebase.Observe(baseline,moved,125)&&!rebase.Observe(baseline,moved,375)&&
+            !rebase.Observe(renderedTurn,moved,500)&&rebase.Observe(renderedTurn,moved,625),
+            "After settling in a different physical position, game-only turns can still close the image");
+        var uncertain=new VrGameSceneWatch(eye,small,new byte[baseline.Length],0);
+        Check(!uncertain.Observe(renderedTurn,small,125)&&!uncertain.Observe(renderedTurn,small,250),
+            "A flat scene cannot provide a convincing motion vote");
+    }
+
+    static byte[] SceneFrame(double yaw,double translation) {
+        int width=VrGameSceneWatch.Width,height=VrGameSceneWatch.Height;
+        var frame=new byte[width*height];
+        double cos=Math.Cos(yaw),sin=Math.Sin(yaw);
+        for(int y=0;y<height;y++) for(int x=0;x<width;x++) {
+            double ray=(x+.5)/width*2-1,up=.8-(y+.5)/height*1.6;
+            double worldX=ray*cos-sin,depth=cos+ray*sin;
+            double u=4*worldX/Math.Max(.09,depth)+translation,v=4*up/Math.Max(.09,depth);
+            frame[y*width+x]=(byte)(121+34*Math.Sin(u*13.37+v*3.14)+29*Math.Sin(u*4.1-v*19.1)+
+                27*Math.Cos(u*8.7+v*15)+24*Math.Sin(u*2.47-v*8.31));
+        }
+        return frame;
+    }
+
+    static void CheckScreenshotArtwork() {
+        using(var original=new Bitmap(800,520)) {
+            var giant=new[]{5,5,995,995};
+            string line="A sufficiently long translation would fit inside a page-sized rectangle.";
+            var unsafeResult=new VrCaptureResult(new[]{new VrCaptureBlock("Source",line,box:giant)},"English","");
+            bool complete;
+            using(var layer=VrCaptureArtwork.Render(unsafeResult,original,true,800,out complete))
+                Check(!complete&&layer.GetPixel(400,250).A==0&&layer.GetPixel(6,8).A==0,
+                    "A page-sized provider box cannot put any paint on the scene");
+            var verified=new VrCaptureResult(new[]{new VrCaptureBlock("Source","Text",box:giant,inkBox:new[]{150,220,410,290})},"English","");
+            using(var layer=VrCaptureArtwork.Render(verified,original,true,800,out complete))
+                Check(complete&&layer.GetPixel(132,122).A!=0&&layer.GetPixel(400,250).A==0,
+                    "A verified ink region takes precedence over a broad provider box");
+        }
+        using(var original=new Bitmap(920,480))
+        using(var g=Graphics.FromImage(original))
+        using(var font=new Font("Segoe UI",31,GraphicsUnit.Pixel)) {
+            g.Clear(Color.White);
+            g.DrawString("Main railway station",font,Brushes.Black,45,52);
+            g.DrawString("Departures",font,Brushes.Black,45,96);
+            g.DrawString("Tickets",font,Brushes.Black,545,97);
+            var anchors=ScreenshotTextDetector.Detect(original,CancellationToken.None);
+            Check(anchors.Length==3&&anchors[0].Contains(110,73)&&anchors[1].Contains(115,116)&&anchors[2].Contains(580,116),
+                "Bundled detector anchors three neighboring lines independently on the source frame");
+            var proof=ScreenshotLineReader.Read(original,anchors,CancellationToken.None);
+            Check(proof.SequenceEqual(new[]{"Main railway station","Departures","Tickets"}),
+                "Bundled reader verifies individual crops without inferring their positions from cloud text");
+            var page=new ScreenshotTextRegions(original.Size,anchors);
+            page.ReadPage(new[]{new ScreenOcrBlock("Main railway station\nDepartures\nTickets",new[]{30,90,800,310})});
+            Check(page.Unread().Length==0&&page.Finish().Select(block=>block.Text).SequenceEqual(new[]{"Main railway station","Departures","Tickets"}),
+                "One provider paragraph is assigned to its three distinct local text regions");
+            var duplicate=new ScreenshotTextRegions(original.Size,anchors);
+            var ticket=new ScreenOcrBlock("Tickets",new[]{565,185,815,295});
+            duplicate.ReadPage(new[]{ticket,ticket});
+            Check(duplicate.Finish().Length==1&&duplicate.Finish()[0].DisplayBox!=null,
+                "Repeated provider records for one physical sign do not make its text unplaceable");
+            var recover=new ScreenshotTextRegions(original.Size,anchors);
+            recover.ReadPage(new[]{new ScreenOcrBlock("Main railway station\nDepartures\nTickets")});
+            Check(recover.Unread().Length==3,"Plain OCR text is not trusted as screen geometry");
+            recover.ReadSheet(2,"Tickets");
+            recover.ReadSheet(0,"Main railway station");
+            recover.ReadSheet(1,"Departures");
+            Check(recover.Finish().Length==3&&recover.Finish().All(block=>block.DisplayBox!=null),
+                "Recovery text attaches by source region and replaces the unplaced duplicate paragraph");
+            var repeated=new ScreenshotTextRegions(original.Size,anchors);
+            var sheet=new ScreenshotReadingSheet(original,anchors,new[]{0,1,2});
+            sheet.Read(new[]{0,1,2}.Select(id=>new ScreenOcrBlock("Join",
+                Api.MapScreenshotBox(new[]{0,0,1000,1000},sheet.Cell(id),sheet.Size))).ToArray(),repeated);
+            Check(repeated.Finish().Count(block=>block.Text=="Join"&&block.DisplayBox!=null)==3,
+                "Three identical labels stay attached to the three different crop cells");
+            var isolated=new ScreenshotTextRegions(original.Size,anchors);
+            isolated.FillReliableLocalLines(new[]{"Join","Ticket","Join"},new[]{.986,.997,.982});
+            isolated.VerifyLines(new[]{"Ticket","Ticket","Ticket"},new[]{new ScreenOcrBlock("Ticket")},new[]{.99,.99,.99});
+            Check(isolated.Finish().Select(block=>block.Text).SequenceEqual(new[]{"Join","Ticket","Join"}),
+                "A matching word elsewhere in whole-page OCR cannot replace a confident crop reading");
+            var leftovers=new ScreenshotTextRegions(original.Size,anchors);
+            var unsupportedBox=new ScreenOcrBlock("Search for worlds",new[]{760,760,950,810});
+            leftovers.ReadPage(new[]{unsupportedBox});
+            var candidates=leftovers.UnverifiedBoxes();
+            Check(candidates.Length==1,"Provider-only regions are isolated from crop-confirmed text");
+            leftovers.VerifyProviderBoxes(candidates,new string[1],new double[1]);
+            Check(leftovers.Finish().Single().DisplayBox==null,
+                "A provider rectangle with no text in the actual region can remain in text but never be painted");
+            var busy=Enumerable.Range(0,96).Select(id=>new Rectangle(id%8*70,id/8*28,53,22)).ToArray();
+            int covered=0;
+            while(covered<busy.Length) {
+                var batch=new ScreenshotReadingSheet(original,busy,Enumerable.Range(covered,busy.Length-covered).ToArray());
+                covered+=batch.Count;
+            }
+            Check(covered==96,"Sheet pagination covers every region including the last dense screenshot batch");
+            var paragraph=new ScreenshotTextRegions(original.Size,anchors);
+            paragraph.ReadPage(new[]{
+                new ScreenOcrBlock("Main railway station",new[]{45,102,460,182}),
+                new ScreenOcrBlock("Main railway station\nDepartures")
+            });
+            paragraph.ResolveParagraphs();
+            var repaired=paragraph.Finish();
+            Check(repaired.Length==2&&repaired[1].Text=="Departures"&&repaired[1].Box[0]<200,
+                "A confirmed title binds its adjacent unboxed address to the same column, without borrowing the neighboring column");
+        }
+        using(var denseFrame=new Bitmap(640,320)) {
+            var denseRows=new[]{
+                new VrCaptureBlock("Upper","第一行",box:new[]{100,100,620,265}),
+                new VrCaptureBlock("Lower","第二行",box:new[]{100,245,620,420})
+            };
+            var result=new VrCaptureResult(denseRows,"简体中文","");
+            bool complete;
+            using(var layer=VrCaptureArtwork.Render(result,denseFrame,true,640,out complete))
+                Check(complete&&layer.GetPixel(70,36).A!=0&&layer.GetPixel(70,125).A!=0,
+                    "Distinct overlapping OCR rows both appear in their respective bands");
+        }
+        using(var lowResolution=new Bitmap(323,430)) {
+            var result=new VrCaptureResult(new[]{
+                new VrCaptureBlock("符合国标","Complies with the national standard",box:new[]{40,120,425,169})
+            },"English","");
+            bool complete;
+            using(var layer=VrCaptureArtwork.Render(result,lowResolution,true,430,out complete))
+                Check(complete&&layer.GetPixel(15,54).A!=0,
+                    "A compact Latin translation can fit a small source label without losing the original region");
+        }
+        using(var edgeFixture=new Bitmap(400,200))
+        using(var g=Graphics.FromImage(edgeFixture)) {
+            g.Clear(Color.White);
+            g.FillRectangle(Brushes.Black,96,40,30,19);
+            g.FillRectangle(Brushes.Black,91,40,2,19);
+            var fitted=Api.RefineScreenshotBox(edgeFixture,new[]{250,150,400,350});
+            Check(fitted.SequenceEqual(new[]{240,150,400,350}),
+                "Box refinement includes connected strokes but leaves nearby disconnected marks outside the translation");
+        }
+        var blocks=new[]{
+            new VrCaptureBlock("Question","问题",box:new[]{280,110,790,200}),
+            new VrCaptureBlock("A. Mars","A. 火星",box:new[]{300,350,480,430}),
+            new VrCaptureBlock("B. Venus","B. 金星",box:new[]{560,350,790,430}),
+            new VrCaptureBlock("Other text","侧边告示",box:new[]{40,270,220,355}),
+            new VrCaptureBlock("Unknown","仍可在文字视图阅读")
+        };
+        byte[] source;
+        using(var image=new Bitmap(800,550))
+        using(var g=Graphics.FromImage(image)) {
+            g.Clear(Color.FromArgb(28,42,57));
+            source=Screenshot.Encode(image);
+            var result=new VrCaptureResult(blocks,"简体中文","其他文字",new VrCaptureInput(source,null));
+            bool complete;
+            using(var rendered=VrCaptureArtwork.Render(result,image,true,800,out complete)) {
+                Check(rendered.GetPixel(20,20).A==0&&rendered.GetPixel(241,198).A!=0&&
+                    rendered.GetPixel(450,198).A!=0&&rendered.GetPixel(35,151).A!=0,
+                    "Image and view overlays place distinct translations at both choices and the side sign");
+            }
+            Check(!complete&&result.Translation.Contains("仍可在文字视图阅读")&&
+                !VrCaptureArtwork.Positioned(blocks[4]),"An unlocated OCR block remains readable in the text view");
+            var patchBounds=blocks.Where(VrCaptureArtwork.Positioned).Select(block=>VrCaptureArtwork.MapBox(block.Box,image.Size)).ToArray();
+            using(var composed=VrCaptureArtwork.Render(result,image,false,image.Size)) {
+                bool outsideUntouched=true;
+                for(int y=0;y<image.Height&&outsideUntouched;y++) for(int x=0;x<image.Width;x++) {
+                    if(patchBounds.Any(box=>box.Contains(x,y))) continue;
+                    if(composed.GetPixel(x,y).ToArgb()!=image.GetPixel(x,y).ToArgb()) {outsideUntouched=false;break;}
+                }
+                Check(outsideUntouched,"Final image preserves every original pixel outside its identified text boxes");
+            }
+            string overflow=new string('字',350);
+            var dense=new VrCaptureResult(new[]{new VrCaptureBlock("A",overflow,box:new[]{150,150,190,180})},"简体中文","");
+            using(var ink=VrCaptureArtwork.Render(dense,image,true,800,out complete)) {
+                Check(!complete&&dense.Translation==overflow&&ink.GetPixel(121,84).A!=0&&ink.GetPixel(155,85).A==0,
+                    "Overflow is marked inside its own box, with the full text retained");
+            }
+            var caption=new VrCaptureResult(new[]{new VrCaptureBlock("A",overflow,box:new[]{150,150,190,180},caption:"短")}, "简体中文","");
+            var shortened=new VrCaptureResult(new[]{new VrCaptureBlock("A","短",box:new[]{150,150,190,180})},"简体中文","");
+            using(var ink=VrCaptureArtwork.Render(caption,image,true,800,out complete))
+            using(var comparison=VrCaptureArtwork.Render(shortened,image,true,800)) {
+                Check(!complete&&caption.Translation==overflow&&VrCaptureInput.Freeze(ink).SequenceEqual(VrCaptureInput.Freeze(comparison)),
+                    "A concise localized caption appears in the same source box while the complete translation remains available");
+            }
+            var folder=Path.Combine(Path.GetTempPath(),"VRCTranslate-artwork-"+Guid.NewGuid().ToString("N"));
+            string saved=null;
+            try {
+                saved=VrCaptureArtwork.Save(result,folder);
+                Check(File.ReadAllBytes(Path.Combine(saved,"original.png")).SequenceEqual(source)&&
+                    File.Exists(Path.Combine(saved,"translation.png"))&&
+                    File.ReadAllText(Path.Combine(saved,"text.txt")).Contains("侧边告示"),
+                    "Manual export preserves exact original bytes and saves a mapped image plus text");
+                var history=new VrHistory(folder);
+                int id=history.AddScreenshot(result);
+                Check(history.ToggleFavorite(id)&&new VrHistory(folder).Entries[0].Screenshot.Png.SequenceEqual(source),
+                    "An explicitly favorited capture reopens with its raw image after restart");
+                for(int i=0;i<40;i++) history.AddResult("a","b",false);
+                Check(history.Entries.Count==VrHistory.Limit&&history.Entries[0].Favorite&&history.Entries[0].Id==id,
+                    "Favorites survive recent history eviction");
+                var reopened=new VrHistory(folder);
+                Check(reopened.ToggleFavorite(reopened.Entries[0].Id)&&new VrHistory(folder).Entries.Count==0,
+                    "Unfavoriting removes only the persisted favorite");
+            } finally {
+                if(saved!=null) {
+                    foreach(string file in Directory.GetFiles(saved)) File.Delete(file);
+                    Directory.Delete(saved);
+                }
+                if(Directory.Exists(folder)) {
+                    foreach(string file in Directory.GetFiles(folder)) File.Delete(file);
+                    Directory.Delete(folder);
+                }
+            }
+        }
+        var eye=new VrCaptureGeometry(VrTransform.At(-.031f,0,0),-1.2f,1.05f,-1,1);
+        var mirror=new Size(2000,1600);
+        var rect=new Rectangle(310,230,1020,990);
+        var panel=eye.FrontBounds(rect,mirror);
+        float depth;
+        var placement=VrCapturePlacement.Full(VrTransform.At(0,0,0),panel);
+        var left=eye.Project(placement.World,-placement.Meters.Width/2,placement.Meters.Height/2,out depth);
+        var right=eye.Project(placement.World,placement.Meters.Width/2,-placement.Meters.Height/2,out depth);
+        Check(Math.Abs(left.X*mirror.Width-rect.Left)<.05f&&Math.Abs(left.Y*mirror.Height-rect.Top)<.05f&&
+            Math.Abs(right.X*mirror.Width-rect.Right)<.05f&&Math.Abs(right.Y*mirror.Height-rect.Bottom)<.05f,
+            "Full-view placement round-trips through asymmetric calibrated eye pixels");
     }
     static void CheckScreenshotLayout() {
         string tag="<｜ref｜>text<｜/ref｜><｜box｜>[[49,340,202,430]]<｜/box｜>";
@@ -815,6 +1487,10 @@ internal static class ProtocolTests {
         var invalid=Api.LayoutScreenshotBlocks(layout,sideBySide,new[]{"左","右"},true,new PointF(.5f,.5f));
         Check(invalid[0].Original=="Left"&&invalid[1].Original=="Right",
             "An invalid group cannot duplicate or drop recognized originals");
+        Check(invalid[0].Box.SequenceEqual(sideBySide[0].Box)&&invalid[1].Box.SequenceEqual(sideBySide[1].Box)&&
+            Api.LayoutScreenshotBlocks(layout,new[]{new ScreenOcrBlock("Synthetic",new[]{0,0,500,1000},true)},
+                new[]{"粗略位置"},false)[0].Box==null,
+            "Fallback grouping keeps real boxes and withholds synthetic half-screen positions from image labels");
         var settings=Json.Read<Settings>(Json.Write(new Settings {VrShowCaptureTranslation=true,VrPanelScale=140}));
         Check(settings.VrShowCaptureTranslation&&!new Settings().VrShowCaptureTranslation,"Screenshot translation pin persists while upgrades default to original");
         Check(settings.VrPanelScale==140&&VrPanel.PanelScale(0)==100&&VrPanel.PanelScale(500)==175,
@@ -826,55 +1502,78 @@ internal static class ProtocolTests {
     }
     sealed class ScreenshotRecoveryHandler : HttpMessageHandler {
         internal int OcrCalls,TranslateCalls;
-        internal bool NeedsHalves,AuthError;
+        internal bool Complete,IncompleteTranslation,AuthError;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct) {
-            string body=await request.Content.ReadAsStringAsync();
             string payload;
             if(request.RequestUri.AbsolutePath.EndsWith("/ocr",StringComparison.Ordinal)) {
-                int ordinal=Interlocked.Increment(ref OcrCalls);
+                Interlocked.Increment(ref OcrCalls);
                 if(AuthError) return new HttpResponseMessage(HttpStatusCode.Unauthorized){Content=new StringContent("{}")};
-                if(ordinal==1&&!body.Contains("rich_layout_recognition"))
-                    throw new InvalidOperationException("Full screenshot must start with layout recognition.");
-                string reason=ordinal==1?"length":"stop";
-                string text=ordinal==1?"Board A":NeedsHalves?(ordinal==2?"[NO_TEXT]":ordinal==3?"Board A":"Board B"):
-                    "<|ref|>text<|/ref|><|det|>[[50,200,450,370]]<|/det|>Board A\n"+
-                    "<|ref|>text<|/ref|><|det|>[[550,210,950,390]]<|/det|>Board B";
-                payload=Json.Write(new {pages=new[]{new {finish_reason=reason,text=text}}});
+                var parts=(MultipartFormDataContent)request.Content;
+                var file=parts.First(part=>part.Headers.ContentDisposition.FileName!=null);
+                var purpose=await parts.First(part=>part.Headers.ContentDisposition.FileName==null).ReadAsStringAsync();
+                if(purpose!="rich_layout_recognition") throw new InvalidOperationException("Recovery tiles must request actual text boxes.");
+                using(var frame=VrCaptureArtwork.Open(await file.ReadAsByteArrayAsync())) {
+                    bool whole=frame.Width==1000;
+                    bool startsRed=frame.GetPixel(frame.Width/2,0).R>200;
+                    string reason=whole&&!Complete?"length":"stop";
+                    string text=whole?(Complete?Tag("今夜は空いてる？","60,100,240,200")+Tag("次の世界へ","760,100,940,200"):"Board A"):
+                        startsRed?Tag("Board A","100,100,400,200")+Tag("Shared","780,500,920,575"):
+                        Tag("Board B","600,100,900,200")+Tag("Shared","113,500,253,575");
+                    payload=Json.Write(new {pages=new[]{new {finish_reason=reason,text=text}}});
+                }
             } else {
                 int ordinal=++TranslateCalls;
+                string body=await request.Content.ReadAsStringAsync();
+                if(body.Contains("image_url")||body.Contains("base64")) throw new InvalidOperationException("Do not send the capture to the translator.");
                 var fields=Json.Read<Dictionary<string,object>>(body);
                 var messages=(System.Collections.IList)fields["messages"];
                 string input=Json.Str(Json.Obj(messages[1]),"content");
-                string answer=ordinal==1?"{\"translations\":[{\"id\":1,\"text\":\"告示甲\"}]}":
-                    Json.Write(new {lines=Json.Read<string[]>(input).Select(item=>item=="Board A"?"告示甲":"告示乙").ToArray()});
+                string answer=Complete?
+                    "{\"source\":\"ja\",\"target\":\"zh-Hans\",\"translations\":[{\"id\":1,\"text\":\"今晚有空吗？\"},{\"id\":2,\"text\":\"去下一个世界\"}],\"primary\":[],\"groups\":[[1],[2]]}":
+                    IncompleteTranslation&&ordinal==1?"{\"translations\":[{\"id\":1,\"text\":\"告示甲\"}]}":
+                    Json.Write(new {lines=Json.Read<string[]>(input).Select(item=>item=="Board A"?"告示甲":item=="Board B"?"告示乙":"公共标题").ToArray()});
                 payload=Json.Write(new {choices=new[]{new {finish_reason="stop",message=new {content=answer}}}});
             }
             return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(payload,Encoding.UTF8,"application/json")};
         }
+        static string Tag(string text,string box) {return "<|ref|>text<|/ref|><|det|>[["+box+"]]<|/det|>"+text+"\n";}
     }
     static async Task CheckScreenshotRecovery() {
         var ui=new InterfaceText("zh-Hans");
         var config=new Settings {Ocr=QuickPresets.ScreenshotRecognition("test-ocr"),
             Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","local","")};
         byte[] png;
-        using(var frame=new Bitmap(80,60)) png=VrCaptureImage.Encode(frame);
+        using(var frame=new Bitmap(1000,600))
+        using(var g=Graphics.FromImage(frame)) {
+            g.FillRectangle(Brushes.Red,0,0,500,600);
+            g.FillRectangle(Brushes.Blue,500,0,500,600);
+            png=VrCaptureInput.Freeze(frame);
+        }
         using(var handler=new ScreenshotRecoveryHandler())
         using(var api=new Api(handler)) {
             var input=new VrCaptureInput(png,new PointF(.5f,.5f));
-            var blocks=await api.RecognizeScreenshotLayout(config,png,ui,CancellationToken.None);
-            Check(handler.OcrCalls==2&&blocks.Length==2&&blocks[0].Box[0]==50&&blocks[1].Box[0]==550,
-                "An incomplete full-frame OCR reply retries plain recognition and keeps both detected boards");
-            var result=await api.TranslateScreenshotLayout(config,input,blocks,PairLanguage.Get("zh-Hans"),ui,CancellationToken.None);
-            Check(handler.TranslateCalls==2&&result.Blocks.Select(row=>row.Translation).SequenceEqual(new[]{"告示甲","告示乙"})&&
-                result.Blocks.Select(row=>row.Original).SequenceEqual(new[]{"Board A","Board B"}),
-                "A layout translation missing a block falls back without losing either original or translation");
-            handler.OcrCalls=0;handler.NeedsHalves=true;
-            blocks=await api.RecognizeScreenshotLayout(config,png,ui,CancellationToken.None);
-            Check(handler.OcrCalls==4&&blocks.Select(b=>b.Text).OrderBy(x=>x).SequenceEqual(new[]{"Board A","Board B"}),
-                "Blank full-frame OCR retries both halves of the existing image");
+            handler.Complete=true;
+            var blocks=await api.RecognizeScreenshotLayout(config,png,ui,CancellationToken.None,true);
+            var result=await api.TranslateScreenshotLayout(config,input,blocks,PairLanguage.Get("ja"),ui,CancellationToken.None,
+                PairLanguage.Get("zh-Hans"));
+            Check(handler.OcrCalls==1&&handler.TranslateCalls==1&&result.Detected.Code=="ja"&&result.Target.Code=="zh-Hans"&&
+                ReferenceEquals(result.Capture,input)&&result.Blocks[1].Box.SequenceEqual(new[]{760,100,940,200}),
+                "Mixed-direction full screenshot binds one positioned OCR and one text-only request to its frozen image");
+            handler.Complete=false;handler.OcrCalls=handler.TranslateCalls=0;
+            blocks=await api.RecognizeScreenshotLayout(config,png,ui,CancellationToken.None,true);
+            Check(handler.OcrCalls==3&&blocks.Length==3&&
+                blocks.Single(block=>block.Text=="Board A").DisplayBox.SequenceEqual(new[]{60,100,240,200})&&
+                blocks.Single(block=>block.Text=="Board B").DisplayBox.SequenceEqual(new[]{760,100,940,200})&&
+                blocks.Count(block=>block.Text=="Shared")==1,
+                "A truncated image gets one overlapping tile pass, preserving remapped positions and deduplicating the seam");
+            handler.IncompleteTranslation=true;
+            result=await api.TranslateScreenshotLayout(config,input,blocks,PairLanguage.Get("zh-Hans"),ui,CancellationToken.None);
+            Check(handler.TranslateCalls==2&&result.Blocks.Length==3&&result.Blocks.All(VrCaptureArtwork.Positioned)&&
+                result.Blocks.Single(row=>row.Original=="Board B").Translation=="告示乙",
+                "A malformed translation reply retries text without losing the recovered source positions");
             handler.OcrCalls=0;handler.AuthError=true;
             bool unauthorized=false;
-            try {await api.RecognizeScreenshotLayout(config,png,ui,CancellationToken.None);}
+            try {await api.RecognizeScreenshotLayout(config,png,ui,CancellationToken.None,true);}
             catch(ApiResponseException ex) {unauthorized=ex.Status==401;}
             Check(unauthorized&&handler.OcrCalls==1,"An invalid key is surfaced without repeated image uploads");
         }
@@ -1399,6 +2098,7 @@ internal static class ProtocolTests {
         public string[] Source;
         public string Rules;
         public bool ExtraFields,LayoutReply;
+        public bool? SourceMatches;
         public int Calls,ScreenshotLanguageChecks;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
             Calls++;
@@ -1412,6 +2112,7 @@ internal static class ProtocolTests {
             ExtraFields=payload.ContainsKey("thinking")||payload.ContainsKey("response_format");
             var output=Results.Count==0?Result:Results.Dequeue();
             var content=SourceLanguage==null?Json.Write(new{lines=output}):Json.Write(new{source_language=SourceLanguage,lines=output});
+            if(SourceMatches.HasValue) content=Json.Write(new{source_matches=SourceMatches.Value,lines=output});
             if(LayoutReply)
                 content=Json.Write(new {translations=output.Cast<string>().Select((text,i)=>new {id=i+1,text}),
                     primary=new[]{1},groups=new int[0][]});

@@ -25,7 +25,8 @@ internal sealed partial class PairWindow {
     PairLanguage ListenSource {get {return PairLanguage.ListenSource(settings.ListenSourceLanguage);}}
     void RefreshListenButton() {
         var shortcut=DesktopShortcutText(DesktopShortcutAction.Listen);
-        listenButton.SetCaption(stacked?"":ui.Get("listenTitle"),stacked?"":shortcut);
+        string title=ui.Get("listenTitle");
+        listenButton.SetCaption(title,FooterShortcut(listenButton,DesktopShortcutAction.Listen,title));
         listenButton.SetIcon("listen");
         listenButton.BackColor=listenSession!=null?DesktopTheme.Current.Highlight:Style.Panel;
         string label=ui.Get(listenSession==null?"listenTitle":"listenActive");
@@ -51,6 +52,7 @@ internal sealed partial class PairWindow {
         listeningExpanded=open;
         if(!open) listenHost.Hide();
         FitListeningArea();
+        QueueWorkspaceRefresh();
         if(open) listenHost.Show();
         if(!open) {StopListenProbe();UpdateListening();}
     }
@@ -60,7 +62,7 @@ internal sealed partial class PairWindow {
         bool shortWindow=ClientSize.Width<850*dpi/96&&ClientSize.Height<620*dpi/96;
         int height=shortWindow?Math.Min(130*dpi/96,ClientSize.Height-335*dpi/96):
             Math.Max(150*dpi/96,Math.Min(250*dpi/96,ClientSize.Height/3));
-        listenRow.Height=listeningExpanded?Math.Max(0,height):0;
+        listenRow.Height=listeningExpanded?Math.Max(112*dpi/96,height):0;
     }
 
     void OpenListenSettings() {
@@ -354,42 +356,62 @@ internal sealed class ListenWindow : UserControl {
         DoubleBuffered=true;ResizeRedraw=true;Text=ui.Get("listenTitle");
         var root=new PaintLayout {Dock=DockStyle.Fill,Padding=new Padding(7,2,7,6),ColumnCount=1,RowCount=2};
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute,41));
+        var headerHeight=new RowStyle(SizeType.Absolute,41);
+        root.RowStyles.Add(headerHeight);
         root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         Controls.Add(root);
-        var header=new PaintLayout {Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=Padding.Empty};
-        var languageWidth=new ColumnStyle(SizeType.Absolute,80);
-        header.ColumnStyles.Add(languageWidth);
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,checkAudio==null?0:40));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,openSettings==null?0:72));
-        header.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        header.SizeChanged+=(s,e)=>{
-            int width=header.ClientSize.Width/4;
-            if(languageWidth.Width!=width) languageWidth.Width=width;
-        };
-        header.Controls.Add(language,0,0);
+        var header=new Panel {Dock=DockStyle.Fill,Margin=Padding.Empty};
+        header.Controls.Add(language);
         toggle=new ListenSwitch(ui) {Dock=DockStyle.Fill};
         toggle.Click+=(s,e)=>toggleListening();
-        header.Controls.Add(toggle,2,0);
+        header.Controls.Add(toggle);
         if(checkAudio!=null) {
             probeButton.Click+=(s,e)=>checkAudio();
-            header.Controls.Add(probeButton,3,0);
+            header.Controls.Add(probeButton);
         }
+        Button settingsButton=null;
         if(openSettings!=null) {
-            var settingsButton=PairUi.Action(ui.Get("settings"),openSettings);
+            settingsButton=PairUi.Action(ui.Get("settings"),openSettings);
             settingsButton.AccessibleName=ui.Get("listenSettings");
             settingsButton.Dock=DockStyle.Fill;
-            header.Controls.Add(settingsButton,4,0);
+            header.Controls.Add(settingsButton);
             languageTip.SetToolTip(settingsButton,settingsButton.AccessibleName);
         }
         root.Controls.Add(header,0,0);
         language.AccessibleName=ui.Get("listenRecognitionLanguage");
         language.Margin=new Padding(2,4,5,4);
+        foreach(Control control in header.Controls) control.Dock=DockStyle.None;
+        bool arranging=false;
+        Action arrange=()=>{
+            if(arranging||header.Width<=0) return;
+            arranging=true;
+            try {
+                int dpi=DeviceDpi,available=header.ClientSize.Width;
+                int row=Math.Max(41*dpi/96,Font.Height+16);
+                int audio=checkAudio==null?0:40*dpi/96;
+                int turn=toggle.GetPreferredSize(Size.Empty).Width+toggle.Margin.Horizontal+3;
+                int options=settingsButton==null?0:Math.Max(72*dpi/96,
+                    InterfaceCaption.Width(settingsButton.Text,settingsButton.Font)+settingsButton.Margin.Horizontal+18);
+                int room=available-turn-audio-options;
+                bool wrap=room<language.CaptionColumnWidth;
+                PlaceHeaderControl(language,0,0,wrap?available:Math.Min(room,Math.Max(available/4,language.CaptionColumnWidth)),row);
+                turn=Math.Min(turn,available-audio-options);
+                int x=available-turn-audio-options,y=wrap?row:0;
+                int toggleTextWidth=turn-toggle.Margin.Horizontal-48*dpi/96;
+                int controlRow=Math.Max(row,InterfaceCaption.WrappedHeight(toggle.Text,toggle.Font,toggleTextWidth)+toggle.Margin.Vertical+4);
+                PlaceHeaderControl(toggle,x,y,turn,controlRow);
+                if(checkAudio!=null) PlaceHeaderControl(probeButton,x+turn,y,audio,controlRow);
+                if(settingsButton!=null) PlaceHeaderControl(settingsButton,x+turn+audio,y,options,controlRow);
+                int height=y+controlRow;
+                if(headerHeight.Height!=height) headerHeight.Height=height;
+            } finally {arranging=false;}
+        };
+        header.SizeChanged+=(s,e)=>arrange();
+        language.TextChanged+=(s,e)=>arrange();
         language.SetChoices(ListenPreferences.SourceNames(ui),0);
         language.SelectionChangeCommitted+=(s,e)=>chooseLanguage(ListenPreferences.SourceAt(language.SelectedIndex));
         SetLanguages(source,target);
+        arrange();
         signalTimer.Tick+=(s,e)=>RefreshSignal();
         history=new ThemeScrollView(feed,ui.Get("verticalScrollbar")) {AccessibleName=ui.Get("listenHistory"),
             BackColor=DesktopTheme.Current.Rail};
@@ -404,6 +426,10 @@ internal sealed class ListenWindow : UserControl {
         root.Controls.Add(history,0,1);
         history.ViewportResized+=(s,e)=>FitRows();
         VisibleChanged+=(s,e)=>{if(Visible) FollowLatest();};
+    }
+    static void PlaceHeaderControl(Control control,int x,int y,int width,int height) {
+        var margin=control.Margin;
+        control.SetBounds(x+margin.Left,y+margin.Top,Math.Max(1,width-margin.Horizontal),height-margin.Vertical);
     }
     internal static string SignalStatus(InterfaceText ui,ListenSignal signal,string processName,out int level,out bool heard) {
         var phase=signal.Read(out level,out heard);

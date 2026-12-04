@@ -244,33 +244,21 @@ public sealed partial class Api {
 internal sealed partial class PairWindow {
     readonly RubyLayer[] rubyLayers=new RubyLayer[2];
     readonly TextReading[] readings=new TextReading[2];
-    readonly bool[] editingReading=new bool[2];
     CancellationTokenSource readingWork;
     string requestedReadings;
     int readingRevision,romajiCopyTicket=-1;
 
     void AddReadingLayer(Control scroll,int side) {
-        var layer=rubyLayers[side]=new RubyLayer(()=>CopyRomanization(side),(start,length)=>{
-            var editor=editors[side];
-            editingReading[side]=true;
-            editor.Visible=true;
-            editor.Select(start,length);
-            editor.Focus();
-            ShowReadings();
-            return editor;
-        },text=>CopyClipboardText(text,"copied","clipboardBusy"),ui) {
-            Dock=DockStyle.Fill,Visible=false,TabIndex=editors[side].TabIndex
+        var layer=rubyLayers[side]=new RubyLayer(editors[side],()=>CopyRomanization(side),
+            text=>CopyClipboardText(text,"copied","clipboardBusy"),ui) {
+            Dock=DockStyle.Fill,Visible=false
         };
         scroll.Controls.Add(layer);
         layer.BringToFront();
-        editors[side].Leave+=(s,e)=>{
-            editingReading[side]=false;
-            if(IsHandleCreated&&!resourcesDisposed) BeginInvoke((Action)ShowReadings);
-        };
     }
     TextReading CurrentReading(int side) {
         var item=readings[side];
-        return currentResult&&item!=null&&item.Language==languages[side].Code&&item.Text==editors[side].Text?item:null;
+        return currentResult&&item!=null&&item.Language==EditorLanguage(side).Code&&item.Text==editors[side].Text?item:null;
     }
     static bool HasRomaji(TextReading item) {return item!=null&&!String.IsNullOrEmpty(item.Romanization);}
     void CopyRomanization(int side) {
@@ -293,15 +281,11 @@ internal sealed partial class PairWindow {
             var view=rubyLayers[i];
             if(view==null) continue;
             var reading=CurrentReading(i);
-            bool visible=reading!=null&&(!editingReading[i]||!editors[i].Focused);
-            if(reading==null) editingReading[i]=false;
+            // Keep the native editor focused under the unchanged preview. A real
+            // edit invalidates the old pronunciation; IME pre-edit must be visible.
+            bool visible=reading!=null&&!editors[i].Composing;
             view.BackColor=editors[i].BackColor;
             view.SetReading(reading,ui);
-            if(visible&&editors[i].Focused) {
-                view.Visible=true;
-                view.Focus();
-            }
-            if(editors[i].Visible==visible) editors[i].Visible=!visible;
             foreach(Control child in view.Parent.Controls)
                 if(child is TextScrollRail&&child.Visible==visible) child.Visible=!visible;
             if(view.Visible!=visible) view.Visible=visible;
@@ -316,8 +300,9 @@ internal sealed partial class PairWindow {
             requestedReadings=null;
             return;
         }
-        var request=Enumerable.Range(0,2).Where(i=>Api.SupportsReading(languages[i].Code,editors[i].Text)).Select(i=>
-            new ReadingRequest {side=i,language=languages[i].Code,text=editors[i].Text}).ToArray();
+        var request=Enumerable.Range(0,2).Select(i=>
+            new ReadingRequest {side=i,language=EditorLanguage(i).Code,text=editors[i].Text})
+            .Where(item=>Api.SupportsReading(item.language,item.text)).ToArray();
         string key=Json.Write(request);
         if(requestedReadings==key) return;
         requestedReadings=key;
@@ -345,8 +330,8 @@ internal sealed partial class PairWindow {
     }
 
     sealed class RubyLayer : Panel {
+        readonly InputBox editor;
         readonly Action copy;
-        readonly Func<int,int,InputBox> edit;
         readonly Action<string> copySelection;
         readonly ContextMenuStrip menu=new ContextMenuStrip {ShowImageMargin=false};
         readonly ToolStripMenuItem copyItem=new ToolStripMenuItem(),editItem=new ToolStripMenuItem();
@@ -369,10 +354,14 @@ internal sealed partial class PairWindow {
             internal Rectangle Bounds;
             internal int Start,Length;
         }
-        internal RubyLayer(Action copy,Func<int,int,InputBox> edit,Action<string> copySelection,InterfaceText ui) {
-            this.copy=copy;this.edit=edit;this.copySelection=copySelection;
-            DoubleBuffered=true;TabStop=true;
+        internal RubyLayer(InputBox editor,Action copy,Action<string> copySelection,InterfaceText ui) {
+            this.editor=editor;this.copy=copy;this.copySelection=copySelection;
+            DoubleBuffered=true;TabStop=false;
             SetStyle(ControlStyles.UserPaint|ControlStyles.ResizeRedraw|ControlStyles.Selectable,true);
+            editor.ViewChanged+=RefreshSelection;
+            editor.GotFocus+=EditorFocusChanged;
+            editor.LostFocus+=EditorFocusChanged;
+            editor.KeyUp+=EditorFocusChanged;
             ContextMenuStrip=menu;
             copyItem.Click+=(s,e)=>CopySelected();
             editItem.Click+=(s,e)=>ActivateEditor();
@@ -380,10 +369,12 @@ internal sealed partial class PairWindow {
             menu.Items.AddRange(new ToolStripItem[]{copyItem,editItem});
             menu.Opening+=(s,e)=>{
                 menu.BackColor=DesktopTheme.Current.Panel;menu.ForeColor=Style.Text;
-                copyItem.Enabled=caret!=anchor;
+                copyItem.Enabled=SelectedText.Length!=0;
             };
             SetReading(null,ui);
         }
+        void RefreshSelection() {if(Visible) Invalidate();}
+        void EditorFocusChanged(object sender,EventArgs e) {RefreshSelection();}
         internal void SetReading(TextReading next,InterfaceText ui) {
             if(strings!=ui) {
                 strings=ui;
@@ -405,15 +396,26 @@ internal sealed partial class PairWindow {
             var g=e.Graphics;
             if(reading==null) return;
             glyphs.Clear();
+            bool bodyFocused=editor.Focused;
+            var selectedTrack=bodyFocused?ReadingTrack.Text:track;
+            int selectionStart=bodyFocused?editor.SelectionStart:Math.Min(anchor,caret);
+            int selectionEnd=bodyFocused?selectionStart+editor.SelectionLength:Math.Max(anchor,caret);
+            Point? insertion=null;
             int height;
             using(var selected=new SolidBrush(DesktopTheme.Current.Highlight)) {
                 var bounds=new Rectangle(7,8,Math.Max(20,Width-22),Math.Max(10,Height-8));
                 copyBox=ReadingLayout.Draw(g,reading,bounds,offset,body,ruby,roman,31,out height,
                     placement:(part,box,index,text)=>{
                         glyphs.Add(new SelectableGlyph {Track=part,Bounds=box,Start=index,Length=text.Length});
-                        if(part==track&&caret!=anchor&&index<Math.Max(anchor,caret)&&index+text.Length>Math.Min(anchor,caret))
+                        if(part==selectedTrack&&selectionStart!=selectionEnd&&index<selectionEnd&&index+text.Length>selectionStart)
                             g.FillRectangle(selected,box);
+                        if(bodyFocused&&part==ReadingTrack.Text&&index<=selectionStart&&selectionStart<=index+text.Length)
+                            insertion=new Point(index==selectionStart?box.Left:box.Right,box.Top);
                     });
+            }
+            if(insertion.HasValue&&selectionStart==selectionEnd) {
+                var point=insertion.Value;
+                using(var pen=new Pen(Style.Text)) g.DrawLine(pen,point.X,point.Y,point.X,point.Y+body.Height);
             }
             var romanBounds=copyBox;
             copyBox=Rectangle.Empty;
@@ -434,14 +436,19 @@ internal sealed partial class PairWindow {
             get {return track==ReadingTrack.Ruby?rubyText:track==ReadingTrack.Romanization?reading.Romanization:reading.Text;}
         }
         internal string SelectedText {
-            get {return reading==null?"":TrackText.Substring(Math.Min(anchor,caret),Math.Abs(caret-anchor));}
+            get {return reading==null?"":editor.Focused?editor.SelectedText:
+                TrackText.Substring(Math.Min(anchor,caret),Math.Abs(caret-anchor));}
         }
         void CopySelected() {
             string text=SelectedText;
             if(text.Length!=0) copySelection(text);
         }
-        InputBox ActivateEditor() {
-            return track==ReadingTrack.Text?edit(Math.Min(anchor,caret),Math.Abs(anchor-caret)):edit(reading.Text.Length,0);
+        void ActivateEditor() {
+            if(reading==null) return;
+            bool body=track==ReadingTrack.Text;
+            editor.Focus();
+            editor.Select(body?Math.Min(anchor,caret):reading.Text.Length,body?Math.Abs(anchor-caret):0);
+            RefreshSelection();
         }
         protected override bool IsInputKey(Keys key) {
             switch(key&Keys.KeyCode) {
@@ -455,7 +462,6 @@ internal sealed partial class PairWindow {
             if(e.Control&&e.KeyCode==Keys.C) CopySelected();
             else if(e.Control&&e.KeyCode==Keys.A) {anchor=0;caret=TrackText.Length;}
             else if(e.KeyCode==Keys.F2) ActivateEditor();
-            else if(e.Control&&e.KeyCode==Keys.V&&track==ReadingTrack.Text&&Clipboard.ContainsText()) ActivateEditor().Paste();
             else if((e.KeyCode==Keys.Left||e.KeyCode==Keys.Right||e.KeyCode==Keys.Home||e.KeyCode==Keys.End)&&!e.Control) {
                 int[] stops=StringInfo.ParseCombiningCharacters(TrackText).Concat(new[]{TrackText.Length}).ToArray();
                 if(e.KeyCode==Keys.Home) caret=0;
@@ -466,12 +472,6 @@ internal sealed partial class PairWindow {
             } else return;
             e.SuppressKeyPress=true;
             Invalidate();
-        }
-        protected override void OnKeyPress(KeyPressEventArgs e) {
-            base.OnKeyPress(e);
-            if(reading==null||track!=ReadingTrack.Text||Char.IsControl(e.KeyChar)) return;
-            ActivateEditor().SelectedText=e.KeyChar.ToString();
-            e.Handled=true;
         }
         protected override void OnGotFocus(EventArgs e) {base.OnGotFocus(e);Invalidate();}
         protected override void OnLostFocus(EventArgs e) {base.OnLostFocus(e);Invalidate();}
@@ -488,8 +488,9 @@ internal sealed partial class PairWindow {
             base.OnMouseDown(e);
             if(e.Button!=MouseButtons.Left||reading==null) return;
             if(copyBox.Contains(e.Location)) {copy();return;}
-            if(CanFocus&&!Focused) Focus();
             SelectAt(e.Location,false);
+            if(track==ReadingTrack.Text) ActivateEditor();
+            else if(CanFocus&&!Focused) Focus();
             dragging=true;
             Capture=true;
         }
@@ -502,10 +503,20 @@ internal sealed partial class PairWindow {
             if(!Capture) dragging=false;
         }
         void SelectAt(Point point,bool extend) {
+            if(!extend) {
+                track=ReadingTrack.Text;
+                // A reading is selectable only where one is actually drawn.
+                // Blank space and gaps between readings belong to the editor.
+                foreach(var glyph in glyphs) {
+                    if(glyph.Track==ReadingTrack.Text||!glyph.Bounds.Contains(point)) continue;
+                    track=glyph.Track;
+                    break;
+                }
+            }
             SelectableGlyph? nearest=null;
             int distance=Int32.MaxValue;
             foreach(var glyph in glyphs) {
-                if(extend&&glyph.Track!=track) continue;
+                if(glyph.Track!=track) continue;
                 var b=glyph.Bounds;
                 int dx=Math.Max(0,Math.Max(b.Left-point.X,point.X-b.Right+1));
                 int dy=Math.Max(0,Math.Max(b.Top-point.Y,point.Y-b.Bottom+1));
@@ -515,17 +526,23 @@ internal sealed partial class PairWindow {
             }
             if(nearest.HasValue) {
                 var hit=nearest.Value;
-                track=hit.Track;
                 caret=hit.Start+(point.X>=hit.Bounds.Left+hit.Bounds.Width/2?hit.Length:0);
             } else {track=ReadingTrack.Text;caret=reading.Text.Length;}
             if(!extend) anchor=caret;
+            else if(track==ReadingTrack.Text) editor.Select(Math.Min(anchor,caret),Math.Abs(anchor-caret));
             Invalidate();
         }
         protected override void OnMouseWheel(MouseEventArgs e) {
             offset=Math.Max(0,Math.Min(overflow,offset-e.Delta/2));Invalidate();
         }
         protected override void Dispose(bool disposing) {
-            if(disposing) {menu.Dispose();tip.Dispose();body.Dispose();ruby.Dispose();roman.Dispose();}
+            if(disposing) {
+                editor.ViewChanged-=RefreshSelection;
+                editor.GotFocus-=EditorFocusChanged;
+                editor.LostFocus-=EditorFocusChanged;
+                editor.KeyUp-=EditorFocusChanged;
+                menu.Dispose();tip.Dispose();body.Dispose();ruby.Dispose();roman.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

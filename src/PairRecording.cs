@@ -127,8 +127,8 @@ internal sealed partial class PairWindow {
         UpdateRecordCaption();
     }
     void UpdateRecordCaption() {
-        record.SetCaption(stacked?"":ui.Get(voice!=null&&voice.CanStop?"stopRecording":"recordTool"),
-            stacked?"":DesktopShortcutText(DesktopShortcutAction.Record));
+        string label=ui.Get(voice!=null&&voice.CanStop?"recordStopShort":"recordTool");
+        record.SetCaption(label,FooterShortcut(record,DesktopShortcutAction.Record,label));
     }
     void ShowVoiceChoices(string transcript,bool fromScreenshot=false) {
         if(transcript==null||fromScreenshot) pendingDirectionVoiceArm=-1;
@@ -145,6 +145,7 @@ internal sealed partial class PairWindow {
             voiceChoiceRow.Height=transcript==null?0:119;
             voiceChoicePanel.Visible=transcript!=null;
         } finally {layout.ResumeLayout();}
+        QueueWorkspaceRefresh();
     }
     void CancelVoice() {
         ShowVoiceChoices(null);

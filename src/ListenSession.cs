@@ -95,7 +95,8 @@ internal sealed class ListenSession {
     sealed class TranslationJob {
         internal readonly Clip Clip;
         internal readonly Line Line;
-        internal TranslationJob(Clip clip,Line line) {Clip=clip;Line=line;}
+        internal readonly Task<int> Speaker;
+        internal TranslationJob(Clip clip,Line line,Task<int> speaker) {Clip=clip;Line=line;Speaker=speaker;}
     }
     readonly object lifetime=new object();
     bool disposed;
@@ -196,10 +197,17 @@ internal sealed class ListenSession {
         try {detector=new ListenVad();}
         catch(Exception ex) {throw new InvalidOperationException(ui.Get("listenDetectorError"),ex);}
         using(var vad=detector) {
-            var splitter=new ListenSegments((wave,overlap)=>{if(!token.IsCancellationRequested) Enqueue(wave,overlap);},vad.Evaluate,
-                boundary==null?(Action<double,double,string>)null:(at,pause,reason)=>boundary(nextClip+1,at,pause,reason));
-            input(splitter.Feed,token);
-            if(finish&&!token.IsCancellationRequested)splitter.Finish();
+            ListenSpeechEnhancer enhancement=null;
+            try {enhancement=new ListenSpeechEnhancer();}
+            catch(InvalidOperationException) {}
+            catch(System.ComponentModel.Win32Exception) {}
+            catch(System.IO.IOException) {}
+            using(enhancement) {
+                var splitter=new ListenSegments((wave,overlap)=>{if(!token.IsCancellationRequested) Enqueue(wave,overlap);},vad.Evaluate,
+                    boundary==null?(Action<double,double,string>)null:(at,pause,reason)=>boundary(nextClip+1,at,pause,reason),enhancement);
+                input(splitter.Feed,token);
+                if(finish&&!token.IsCancellationRequested)splitter.Finish();
+            }
         }
     }
     async Task Recognize(CancellationToken token) {
@@ -212,7 +220,6 @@ internal sealed class ListenSession {
                     continue;
                 }
                 try {
-                    var speaker=StartSpeakerAnalysis(clip,token);
                     string original;
                     double began=clip.Age;
                     if(measure!=null) measure(clip.Number,"recognition_queue",began);
@@ -225,17 +232,18 @@ internal sealed class ListenSession {
                     if(measure!=null) measure(clip.Number,original.Length==0?"recognition_empty":"recognition_request",
                         original.Length==0?clip.Age:clip.Age-began);
                     if(original.Length==0) continue;
+                    if(!Api.CouldBeListeningLanguage(original,source)) {
+                        if(measure!=null) measure(clip.Number,"language_filtered",clip.Age);
+                        continue;
+                    }
                     if(clip.Overlap&&previous==clip.Number-1) original=RemoveOverlap(prior,original);
                     prior=original;previous=clip.Number;
                     if(String.IsNullOrWhiteSpace(original)) continue;
                     token.ThrowIfCancellationRequested();
-                    bool speakerReady=speaker.IsCompleted;
-                    int currentSpeaker=speakerReady?speaker.Result:ListenSpeakers.Unknown;
-                    var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,target,speaker:currentSpeaker);
-                    display(line);
-                    if(!speakerReady&&identify!=null)
-                        CompleteSpeakerAnalysis(clip.Number,speaker,token);
-                    var job=new TranslationJob(clip,line);
+                    var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,target);
+                    var speaker=StartSpeakerAnalysis(clip,token);
+                    if(source==null) line=PublishOriginal(line,speaker,token);
+                    var job=new TranslationJob(clip,line,speaker);
                     if(!translations.TryAdd(job)) {
                         TranslationJob old;
                         if(translations.TryTake(out old)) InterruptTranslation(old,"translation_queue_full");
@@ -257,6 +265,13 @@ internal sealed class ListenSession {
             lastSpeaker.GetAwaiter().GetResult();
             if(speakerModel!=null) speakerModel.Dispose();
         }
+    }
+    Line PublishOriginal(Line line,Task<int> speaker,CancellationToken token) {
+        bool ready=speaker.IsCompleted;
+        line=line.WithSpeaker(ready?speaker.Result:ListenSpeakers.Unknown);
+        display(line);
+        if(!ready&&identify!=null) CompleteSpeakerAnalysis(line.Number,speaker,token);
+        return line;
     }
     Task<int> StartSpeakerAnalysis(Clip clip,CancellationToken token) {
         if(!settings.ListenSpeakers||identify==null) return Task.FromResult(ListenSpeakers.Disabled);
@@ -310,7 +325,7 @@ internal sealed class ListenSession {
     void InterruptTranslation(TranslationJob job,string reason) {
         double age=job.Clip.Age;
         if(measure!=null) measure(job.Clip.Number,reason,age-job.Line.DecodeSeconds);
-        display(job.Line.WithResult("",age,LineState.Interrupted));
+        if(source==null) display(job.Line.WithResult("",age,LineState.Interrupted));
     }
     async Task Translate(CancellationToken token) {
         try {
@@ -325,14 +340,21 @@ internal sealed class ListenSession {
                         timeout.CancelAfter(12000);
                         var translation=await api.TranslateIncoming(settings,job.Line.Original,target,ui,timeout.Token,source,
                             Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries)).ConfigureAwait(false);
+                        if(translation==null) {
+                            if(measure!=null) measure(job.Clip.Number,"language_filtered",job.Clip.Age);
+                            continue;
+                        }
                         if(measure!=null) measure(job.Clip.Number,"translation_request",job.Clip.Age-began);
-                        if(!token.IsCancellationRequested)
-                            display(job.Line.WithResult(translation,job.Clip.Age,String.IsNullOrWhiteSpace(translation)?
+                        if(!token.IsCancellationRequested) {
+                            var line=job.Line;
+                            if(source!=null) line=PublishOriginal(line,job.Speaker,token);
+                            display(line.WithResult(translation,job.Clip.Age,String.IsNullOrWhiteSpace(translation)?
                                 LineState.NoTranslation:LineState.Translated));
+                        }
                     }
                 } catch(Exception ex) {
                     if(token.IsCancellationRequested) break;
-                    display(job.Line.WithResult("",job.Clip.Age,LineState.Failed));
+                    if(source==null) display(job.Line.WithResult("",job.Clip.Age,LineState.Failed));
                     if(ex is ApiResponseException) {
                         state(ui.Get("listenApiFailed",ex.Message));
                         if(token.WaitHandle.WaitOne(2800)) break;

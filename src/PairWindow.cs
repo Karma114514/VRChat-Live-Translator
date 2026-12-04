@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -9,8 +10,11 @@ using Timer=System.Windows.Forms.Timer;
 
 namespace VrLanguage {
 internal sealed partial class PairWindow : Form {
+    [DllImport("user32.dll")]
+    static extern bool RedrawWindow(IntPtr window,IntPtr updateRectangle,IntPtr updateRegion,uint flags);
+    const uint RedrawWorkspace=0x0001|0x0004|0x0080|0x0100; // Invalidate, erase, include children, update now.
     readonly Api api;
-    readonly VrHistory vrHistory=new VrHistory();
+    readonly VrHistory vrHistory=new VrHistory(System.IO.Path.Combine(Settings.Folder,"screenshot-favorites"));
     readonly EventWaitHandle show;
     readonly Action<string> writeClipboard;
     readonly Timer debounce=new Timer { Interval=650 };
@@ -30,17 +34,17 @@ internal sealed partial class PairWindow : Form {
     readonly IconButton translationOptionsButton=new IconButton("optionsUp");
     readonly Panel rail=new Panel { Dock=DockStyle.Fill,Margin=Padding.Empty };
     readonly ColumnStyle railWidth=new ColumnStyle(SizeType.Absolute,112);
-    readonly ColumnStyle recordWidth=new ColumnStyle(SizeType.Absolute,144);
-    readonly ColumnStyle captureWidth=new ColumnStyle(SizeType.Absolute,144);
-    readonly ColumnStyle listenWidth=new ColumnStyle(SizeType.Absolute,110);
-    readonly ColumnStyle[] languageWidths={new ColumnStyle(SizeType.Absolute,214),new ColumnStyle(SizeType.Absolute,214)};
-    readonly ColumnStyle headerSpace=new ColumnStyle(SizeType.Percent,100);
-    readonly ColumnStyle optionsWidth=new ColumnStyle(SizeType.Absolute,156);
-    readonly ColumnStyle translateWidth=new ColumnStyle(SizeType.Absolute,168);
+    readonly Panel languageHeader=new Panel {Dock=DockStyle.Fill,Margin=Padding.Empty};
+    readonly RowStyle languageHeaderHeight=new RowStyle(SizeType.Absolute,52);
+    readonly Panel footer=new Panel {Dock=DockStyle.Fill,Margin=Padding.Empty};
+    readonly RowStyle footerHeight=new RowStyle(SizeType.Absolute,58);
+    readonly Panel footerFeedback=new Panel {Margin=Padding.Empty};
+    bool footerWrapped,footerTextOnly;
     readonly MotionButton translate;
     readonly Label status=Style.Label("",10,Style.Muted);
     readonly Button configure;
     readonly Panel configureHost=new Panel { Dock=DockStyle.Left,Width=119,Padding=new Padding(4,8,5,8) };
+    readonly Size workspaceMinimum;
 
     Settings settings;
     InterfaceText ui;
@@ -67,6 +71,7 @@ internal sealed partial class PairWindow : Form {
         MotionTween.Reduced=initial.ReduceDesktopMotion;
         ClientSize=new Size(1150,638);
         MinimumSize=new Size(423,465);
+        workspaceMinimum=MinimumSize;
         StartPosition=FormStartPosition.CenterScreen;
         var root=new PaintLayout { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty };
         root.ColumnStyles.Add(railWidth);
@@ -79,30 +84,26 @@ internal sealed partial class PairWindow : Form {
             using(var pen=new Pen(DesktopTheme.Current.Border))
                 e.Graphics.DrawLine(pen,rail.Width-1,0,rail.Width-1,rail.Height);
         };
-        var railLayout=new PaintLayout {Dock=DockStyle.Fill,Margin=Padding.Empty,Padding=new Padding(9,14,9,12),ColumnCount=1,RowCount=4};
-        railLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,57));
-        railLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        railLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
-        railLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
-        rail.Controls.Add(railLayout);
-
-        railLayout.Controls.Add(toolsButton,0,2);
-        railLayout.Controls.Add(settingsButton,0,3);
+        toolsButton.Dock=settingsButton.Dock=DockStyle.None;
+        rail.Controls.Add(toolsButton);
+        rail.Controls.Add(settingsButton);
+        rail.SizeChanged+=(s,e)=>PlaceRailButtons();
+        PlaceRailButtons();
         toolsButton.Click+=(s,e)=>ToggleToolsDrawer();
         listenButton.Click+=(s,e)=>OpenListening();
         var layout=new TranslationLayout {Dock=DockStyle.Fill,Padding=new Padding(17,12,17,8),ColumnCount=1,RowCount=5,Margin=Padding.Empty};
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,52));
+        layout.RowStyles.Add(languageHeaderHeight);
         layout.RowStyles.Add(new RowStyle(SizeType.Percent,60));
         layout.RowStyles.Add(listenRow);
         layout.RowStyles.Add(voiceChoiceRow);
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,58));
+        layout.RowStyles.Add(footerHeight);
         root.Controls.Add(layout,1,0);
-        var header=new PaintLayout {Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=Padding.Empty};
-        foreach(var column in new[]{languageWidths[0],new ColumnStyle(SizeType.Absolute,50),languageWidths[1],headerSpace,new ColumnStyle(SizeType.Absolute,48)})
-            header.ColumnStyles.Add(column);
-        header.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        header.Controls.Add(selectors[0],0,0);header.Controls.Add(swap,1,0);header.Controls.Add(selectors[1],2,0);header.Controls.Add(historyButton,4,0);
-        layout.Controls.Add(header,0,0);
+        foreach(var control in new Control[]{selectors[0],swap,selectors[1],historyButton}) {
+            control.Dock=DockStyle.None;
+            languageHeader.Controls.Add(control);
+        }
+        layout.Controls.Add(languageHeader,0,0);
+        languageHeader.SizeChanged+=(s,e)=>ArrangeLanguageHeader();
         historyButton.Click+=(s,e)=>ToggleDesktopHistory();
         SizeChanged+=(s,e)=>PositionSidePanels();
         Deactivate+=(s,e)=>CloseTranslationDrawer();
@@ -137,18 +138,9 @@ internal sealed partial class PairWindow : Form {
         translationOptionsButton.Font=new Font("Microsoft YaHei UI",10);
         translationOptionsButton.Click+=(s,e)=>ToggleTranslationDrawer();
         configure=PairUi.Action("",OpenProviderSettings);
-        var footer=new PaintLayout { Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=6,RowCount=1 };
-        footer.ColumnStyles.Add(recordWidth);
-        footer.ColumnStyles.Add(captureWidth);
-        footer.ColumnStyles.Add(listenWidth);
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        footer.ColumnStyles.Add(optionsWidth);
-        footer.ColumnStyles.Add(translateWidth);
-        footer.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         layout.Controls.Add(listenHost,0,2);
         layout.Controls.Add(VoiceChoicePanel(),0,3);
         layout.Controls.Add(footer,0,4);
-        var feedback=new Panel { Dock=DockStyle.Fill,Margin=Padding.Empty };
         configure.Dock=DockStyle.Fill;
         configureHost.Controls.Add(configure);
         status.AutoSize=false;
@@ -156,15 +148,16 @@ internal sealed partial class PairWindow : Form {
         status.TextAlign=ContentAlignment.MiddleLeft;
         status.Padding=new Padding(4,0,5,0);
         status.AccessibleRole=AccessibleRole.StatusBar;
-        feedback.Controls.Add(status);
-        feedback.Controls.Add(configureHost);
-        footer.Controls.Add(record,0,0);
-        footer.Controls.Add(captureButton,1,0);
-        footer.Controls.Add(listenButton,2,0);
-        footer.Controls.Add(feedback,3,0);
-        footer.Controls.Add(translationOptionsButton,4,0);
-        footer.Controls.Add(translate,5,0);
-        translate.Anchor=AnchorStyles.Left|AnchorStyles.Right;
+        footerFeedback.Controls.Add(status);
+        footerFeedback.Controls.Add(configureHost);
+        foreach(var action in new[]{record,captureButton,listenButton,translationOptionsButton,translate}) {
+            action.Dock=DockStyle.None;
+            footer.Controls.Add(action);
+        }
+        footer.Controls.Add(footerFeedback);
+        footer.SizeChanged+=(s,e)=>ArrangeFooter();
+        configureHost.VisibleChanged+=(s,e)=>ArrangeFooter();
+        status.TextChanged+=(s,e)=>ArrangeFooter();
 
         debounce.Tick+=(s,e)=>{ debounce.Stop(); if(source>=0) BeginTranslation(); };
         activation.Tick+=(s,e)=>{
@@ -176,8 +169,8 @@ internal sealed partial class PairWindow : Form {
         };
         if(show!=null) activation.Start();
         split.SizeChanged+=(s,e)=>Arrange();
-        SizeChanged+=(s,e)=>{FitListeningArea();Invalidate(true);};
-        SizeChanged+=(s,e)=>ArrangeRail();
+        SizeChanged+=(s,e)=>{FitListeningArea();ArrangeRail();QueueWorkspaceRefresh();};
+        DpiChanged+=(s,e)=>QueueWorkspaceRefresh();
         Arrange();
         var savedAppearance=DesktopTheme.FromId(initial.DesktopAppearance);
         if(savedAppearance!=DesktopTheme.Current) {
@@ -198,12 +191,17 @@ internal sealed partial class PairWindow : Form {
         CloseToolsDrawer();
         CloseTranslationDrawer();
         bool compact=ClientSize.Width<755;
+        SizeRail(compact);
         if(compactRail==compact) {Arrange();return;}
         compactRail=compact;
-        railWidth.Width=compact?56:112;
         RefreshRailCaptions();
         Arrange();
         UpdateActions();
+    }
+    void SizeRail(bool compact) {
+        int width=compact?56:Math.Max(settingsButton.CaptionWidth(ui.Get("settings"),"",true),
+            toolsButton.CaptionWidth(ui.Get("toolsDrawer"),"",true))+18;
+        if(railWidth.Width!=width) railWidth.Width=width;
     }
     void RefreshRailCaptions() {
         settingsButton.SetCaption(compactRail?"":ui.Get("settings"),"");
@@ -214,8 +212,142 @@ internal sealed partial class PairWindow : Form {
         RefreshListenButton();
         RefreshVoiceSend();
     }
+    void PlaceRailButtons() {
+        int inset=9*DeviceDpi/96,row=Math.Max(47*DeviceDpi/96,settingsButton.Font.Height+16);
+        int bottom=rail.ClientSize.Height-12*DeviceDpi/96;
+        int width=Math.Max(8,rail.ClientSize.Width-2*inset);
+        PlaceActionButton(toolsButton,inset,bottom-2*row,width,row);
+        PlaceActionButton(settingsButton,inset,bottom-row,width,row);
+    }
     void RefreshTranslateCaption() {
-        translate.Text=ui.Get("translate")+(stacked?"":"  ·  Ctrl+Enter");
+        translate.Text=ui.Get("translate")+(stacked||footerWrapped?"":"  ·  Ctrl+Enter");
+    }
+
+    bool arrangingFooter,arrangingLanguageHeader,workspaceRefreshQueued;
+    void ArrangeLanguageHeader() {
+        int available=languageHeader.ClientSize.Width;
+        if(available<150||arrangingLanguageHeader) return;
+        arrangingLanguageHeader=true;
+        try {
+            int pixels=Math.Max(1,DeviceDpi);
+            int swapWidth=50*pixels/96,historyWidth=48*pixels/96;
+            int height=Math.Max(52*pixels/96,selectors[0].Font.Height+24);
+            int first=selectors[0].CaptionColumnWidth,second=selectors[1].CaptionColumnWidth;
+            int room=available-swapWidth-historyWidth;
+            bool twoRows=first+second>room;
+            if(twoRows) {
+                int actionWidth=Math.Max(swapWidth,historyWidth);
+                PlaceActionButton(selectors[0],0,0,available-actionWidth,height);
+                PlaceActionButton(selectors[1],0,height,available-actionWidth,height);
+                PlaceActionButton(swap,available-actionWidth,0,actionWidth,height);
+                PlaceActionButton(historyButton,available-actionWidth,height,actionWidth,height);
+            } else {
+                int preferred=214*pixels/96;
+                first=Math.Min(room-second,Math.Max(first,preferred));
+                second=Math.Min(room-first,Math.Max(second,preferred));
+                PlaceActionButton(selectors[0],0,0,first,height);
+                PlaceActionButton(swap,first,0,swapWidth,height);
+                PlaceActionButton(selectors[1],first+swapWidth,0,second,height);
+                PlaceActionButton(historyButton,available-historyWidth,0,historyWidth,height);
+            }
+            int total=twoRows?2*height:height;
+            if(languageHeaderHeight.Height!=total) languageHeaderHeight.Height=total;
+        } finally {arrangingLanguageHeader=false;}
+    }
+    void ArrangeFooter() {
+        if(translate==null||footer.Width<=0||arrangingFooter) return;
+        arrangingFooter=true;
+        footer.SuspendLayout();
+        try {
+            int available=footer.ClientSize.Width;
+            string recordKey=DesktopShortcutText(DesktopShortcutAction.Record);
+            string captureKey=DesktopShortcutText(DesktopShortcutAction.Screenshot);
+            string listenKey=DesktopShortcutText(DesktopShortcutAction.Listen);
+            string listen=ui.Get("listenTitle");
+            int rec=Math.Max(record.CaptionWidth(ui.Get("recordTool"),recordKey,true),record.CaptionWidth(ui.Get("recordStopShort"),recordKey,true));
+            int shot=captureButton.CaptionWidth(ui.Get("screenshotTranslate"),captureKey,true);
+            int hear=listenButton.CaptionWidth(listen,listenKey,true);
+            footerTextOnly=rec+shot+hear>available;
+            if(footerTextOnly) {
+                rec=Math.Max(record.CaptionWidth(ui.Get("recordTool"),recordKey,false),record.CaptionWidth(ui.Get("recordStopShort"),recordKey,false));
+                shot=captureButton.CaptionWidth(ui.Get("screenshotButtonShort"),captureKey,false);
+                hear=listenButton.CaptionWidth(listen,listenKey,false);
+                if(rec+shot+hear>available) {
+                    // Keep the complete captions at minimum size. Longer shortcuts stay in the tooltips.
+                    rec=Math.Max(record.CaptionWidth(ui.Get("recordTool"),"",false),record.CaptionWidth(ui.Get("recordStopShort"),"",false));
+                    shot=captureButton.CaptionWidth(ui.Get("screenshotButtonShort"),"",false);
+                    hear=listenButton.CaptionWidth(listen,"",false);
+                }
+            }
+            bool wrapTools=rec+shot+hear>available;
+            int options=translationOptionsButton.CaptionWidth(ui.Get("translationOptionsShort"),"",true);
+            int wideTranslate=InterfaceCaption.Width(ui.Get("translate")+"  ·  Ctrl+Enter",translate.Font)+26;
+            footerWrapped=stacked||available<rec+shot+hear+options+wideTranslate+170;
+            int shortTranslate=InterfaceCaption.Width(ui.Get("translate"),translate.Font)+26;
+            bool optionsTextOnly=options+shortTranslate>available;
+            if(optionsTextOnly) options=translationOptionsButton.CaptionWidth(ui.Get("translationOptionsShort"),"",false);
+            translationOptionsButton.TextOnly=optionsTextOnly;
+            int translateWidth=footerWrapped?shortTranslate:wideTranslate;
+            int rowHeight=Math.Max(54*DeviceDpi/96, record.Font.Height+26);
+            PlaceActionButton(record,0,0,rec,rowHeight);
+            PlaceActionButton(captureButton,rec,0,shot,rowHeight);
+            PlaceActionButton(listenButton,wrapTools?0:rec+shot,wrapTools?rowHeight:0,hear,rowHeight);
+            int x=footerWrapped?0:rec+shot+hear;
+            int y=footerWrapped?rowHeight*(wrapTools?2:1):0;
+            int reservedFeedbackWidth=status.Padding.Horizontal+(configureHost.Visible?configureHost.Width:0);
+            int inlineWidth=available-x-options-translateWidth;
+            int inlineText=inlineWidth-reservedFeedbackWidth;
+            bool ownFeedbackRow=inlineText<=0||configureHost.Visible&&inlineText<150*DeviceDpi/96||
+                InterfaceCaption.WrappedHeight(status.Text,status.Font,inlineText)>rowHeight-8;
+            int statusHeight=ownFeedbackRow?Math.Max(configureHost.Visible?rowHeight:0,
+                InterfaceCaption.WrappedHeight(status.Text,status.Font,available-reservedFeedbackWidth)+6):0;
+            int translateHeight=Math.Max(39*DeviceDpi/96,translate.Font.Height+16);
+            PlaceActionButton(translationOptionsButton,available-translateWidth-options,y,options,rowHeight);
+            PlaceActionButton(translate,available-translateWidth,y+(rowHeight-translateHeight)/2,translateWidth,translateHeight+4);
+            footerFeedback.Bounds=ownFeedbackRow?new Rectangle(0,y+rowHeight,available,statusHeight):
+                new Rectangle(x,y,inlineWidth,rowHeight);
+            int footerNeeded=y+rowHeight+statusHeight;
+            if(footerHeight.Height!=footerNeeded) {
+                footerHeight.Height=footerNeeded;
+                QueueWorkspaceRefresh();
+            }
+            record.TextOnly=captureButton.TextOnly=listenButton.TextOnly=footerTextOnly;
+            UpdateRecordCaption();
+            UpdateCaptureCaption();
+            RefreshListenButton();
+            RefreshTranslationOptionsButton();
+            RefreshTranslateCaption();
+        } finally {footer.ResumeLayout();arrangingFooter=false;}
+    }
+
+    void QueueWorkspaceRefresh() {
+        if(workspaceRefreshQueued||resourcesDisposed||Disposing||!IsHandleCreated) return;
+        workspaceRefreshQueued=true;
+        BeginInvoke((Action)(()=>{
+            try {
+                if(resourcesDisposed||Disposing||!IsHandleCreated||WindowState==FormWindowState.Minimized) return;
+                // Run after layout/style changes and after the settings dialog has returned.
+                SizeRail(compactRail);
+                rail.Parent.PerformLayout();
+                PlaceRailButtons();
+                ArrangeLanguageHeader();
+                ArrangeFooter();
+                footer.Parent.PerformLayout();
+                for(int i=0;i<panes.Length;i++) FitPaneHeading(i);
+                FitWorkspaceMinimum();
+                RedrawWindow(Handle,IntPtr.Zero,IntPtr.Zero,RedrawWorkspace);
+            } finally {workspaceRefreshQueued=false;}
+        }));
+    }
+
+    static void PlaceActionButton(Control button,int x,int y,int width,int height) {
+        var margin=button.Margin;
+        button.Bounds=new Rectangle(x+margin.Left,y+margin.Top,width-margin.Horizontal,height-margin.Vertical);
+    }
+
+    string FooterShortcut(IconButton button,DesktopShortcutAction action,string caption) {
+        string shortcut=DesktopShortcutText(action);
+        return button.CaptionWidth(caption,shortcut,!footerTextOnly)<=button.Width+button.Margin.Horizontal?shortcut:"";
     }
 
     MotionCard MakePane(int side) {
@@ -240,7 +372,9 @@ internal sealed partial class PairWindow : Form {
                 e.Graphics.DrawLine(line,6,0,content.Width-6,0);
         };
         panel.Controls.Add(content);
-        headings[side].Anchor=AnchorStyles.Left;
+        headings[side].AutoSize=false;
+        headings[side].Dock=DockStyle.Fill;
+        headings[side].TextAlign=ContentAlignment.MiddleLeft;
         content.Controls.Add(headings[side],0,0);
         content.Controls.Add(CreateSpeechButton(side),1,0);
         content.Controls.Add(copies[side],2,0);
@@ -266,6 +400,7 @@ internal sealed partial class PairWindow : Form {
         titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,34));
         titleRow.Controls.Add(headings[side],0,0);titleRow.Controls.Add(clearSource[side],1,0);
         panel.Controls.Add(titleRow);paneTitleRows[side]=titleRow;
+        titleRow.SizeChanged+=(s,e)=>FitPaneHeading(side);
         content.SetRow(scroll,0);
         content.RowStyles[0].SizeType=SizeType.Percent;content.RowStyles[0].Height=100;
         content.RowStyles[1].SizeType=SizeType.Absolute;content.RowStyles[1].Height=42;
@@ -278,19 +413,11 @@ internal sealed partial class PairWindow : Form {
         layoutReady=true;
         stacked=narrow;
         for(int i=0;i<2;i++) {
-            paneTitleRows[i].Height=narrow?28:43;
+            FitPaneHeading(i);
             paneContents[i].RowStyles[1].Height=narrow?28:42;
             panes[i].Padding=narrow?new Padding(7,2,5,2):new Padding(11,6,7,11);
             editors[i].Parent.Margin=narrow?new Padding(4,4,0,2):new Padding(6,12,0,2);
         }
-        recordWidth.Width=captureWidth.Width=narrow?42:126;
-        listenWidth.Width=narrow?42:104;
-        foreach(var column in languageWidths) {column.SizeType=narrow?SizeType.Percent:SizeType.Absolute;column.Width=narrow?43:214;}
-        headerSpace.Width=narrow?14:100;
-        optionsWidth.Width=narrow?38:118;
-        RefreshTranslationOptionsButton();
-        translateWidth.Width=narrow?96:168;
-        RefreshTranslateCaption();
         split.SuspendLayout();
         try {
             split.Controls.Clear();
@@ -307,9 +434,37 @@ internal sealed partial class PairWindow : Form {
         } finally { split.ResumeLayout(); }
         RefreshChatboxActions();
         RefreshReplyActions();
-        UpdateRecordCaption();
-        UpdateCaptureCaption();
-        RefreshListenButton();
+        ArrangeFooter();
+    }
+
+    void FitPaneHeading(int side) {
+        var row=paneTitleRows[side];
+        if(row==null||row.Width<=0) return;
+        var label=headings[side];
+        int textWidth=Math.Max(1,row.Width-34-label.Margin.Horizontal);
+        int textHeight=InterfaceCaption.WrappedHeight(label.Text,label.Font,textWidth)+label.Margin.Vertical;
+        int height=Math.Max(stacked?31:43,textHeight+3);
+        if(row.Height!=height) row.Height=height;
+    }
+
+    void FitWorkspaceMinimum() {
+        if(!stacked&&!listeningExpanded&&voiceChoiceRow.Height==0) {
+            if(MinimumSize!=workspaceMinimum) MinimumSize=workspaceMinimum;
+            return;
+        }
+        var layout=footer.Parent;
+        int chrome=Height-ClientSize.Height;
+        int panels=0;
+        for(int side=0;side<panes.Length;side++) {
+            var pane=panes[side];
+            int content=(int)paneContents[side].RowStyles[1].Height+paneTitleRows[side].Height+
+                pane.Margin.Vertical+pane.Padding.Vertical+editors[side].Parent.Margin.Vertical+38*DeviceDpi/96;
+            panels=stacked?panels+content:Math.Max(panels,content);
+        }
+        int fixedRows=(int)(languageHeaderHeight.Height+footerHeight.Height+listenRow.Height+voiceChoiceRow.Height);
+        int minimum=Math.Max(workspaceMinimum.Height,Math.Min(Screen.FromControl(this).WorkingArea.Height,
+            chrome+layout.Padding.Vertical+fixedRows+panels));
+        if(MinimumSize.Height!=minimum) MinimumSize=new Size(workspaceMinimum.Width,minimum);
     }
 
     void Tooltip(Control button,string text) {
@@ -341,6 +496,10 @@ internal sealed partial class PairWindow : Form {
         Tooltip(translate,ui.Get("translateShortcut"));
         configure.Text=ui.Get("setupButton");
         RefreshVoiceLabels();
+        ArrangeRail();
+        ArrangeLanguageHeader();
+        ArrangeFooter();
+        QueueWorkspaceRefresh();
     }
     PairLanguage[] MainLanguageChoices(int side) {
         if(languages[1-side]==PairLanguage.Auto) return PairLanguage.Available;
@@ -442,7 +601,8 @@ internal sealed partial class PairWindow : Form {
         for(int i=0;i<2;i++) {
             Color fill=i==output?theme.Result:theme.Panel;
             var editor=editors[i];
-            headings[i].Text=ui.Get(i==output?"editorTranslation":"editorSource")+"  ·  "+languages[i].Name(ui);
+            headings[i].Text=ui.Get(i==output?"editorTranslation":"editorSource")+"  ·  "+EditorLanguage(i).Name(ui);
+            FitPaneHeading(i);
             editor.ForeColor=theme.Text;
             selectors[i].BackColor=fill;
             selectors[i].ForeColor=theme.Text;
@@ -478,6 +638,7 @@ internal sealed partial class PairWindow : Form {
         CancelVoiceSend(false);
         InvalidatePending();
         languages[side]=language;
+        if(side==source) screenshotSourceLanguage=null;
         currentResult=false;
         if(translatedSide>=0) {
             SetTexts(translatedSide==0?"":null,translatedSide==1?"":null);
@@ -533,7 +694,11 @@ internal sealed partial class PairWindow : Form {
             status.Text=ui.Get("clipboardBusy");
         }
     }
-    void ApplyDetectedText(int side,string original,string translated,bool fromScreenshot=false,bool fromVoice=false) {
+    PairLanguage EditorLanguage(int side) {
+        return side==source&&sourceFromScreenshot&&screenshotSourceLanguage!=null?screenshotSourceLanguage:languages[side];
+    }
+    void ApplyDetectedText(int side,string original,string translated,bool fromScreenshot=false,bool fromVoice=false,
+        PairLanguage detectedScreenshotSource=null,VrCaptureResult screenshot=null) {
         InvalidateVoiceSendTicket();
         SetTexts(side==0?original:translated,side==1?original:translated);
         source=side;
@@ -541,9 +706,11 @@ internal sealed partial class PairWindow : Form {
         currentResult=true;
         undoReplyText=null;
         sourceFromScreenshot=fromScreenshot;
+        screenshotSourceLanguage=detectedScreenshotSource;
         sourceFromVoice=fromVoice;
         chatboxRevision=fromScreenshot?-1:revision;
-        replyHistoryId=vrHistory.AddResult(editors[side].Text,editors[translatedSide].Text,fromScreenshot);
+        replyHistoryId=screenshot==null?vrHistory.AddResult(editors[side].Text,editors[translatedSide].Text,fromScreenshot):
+            vrHistory.AddScreenshot(screenshot);
         ShowIdle();
         CopyResultAutomatically(translated);
         if(Visible&&!String.IsNullOrEmpty(translated)) {
@@ -610,6 +777,7 @@ internal sealed partial class PairWindow : Form {
         var target=languages[1-input];
         var text=editors[input].Text;
         var fromScreenshot=sourceFromScreenshot;
+        var detectedScreenshotSource=fromScreenshot?screenshotSourceLanguage:null;
         var fromVoice=sourceFromVoice;
         var snapshot=ReplySettings(!fromScreenshot);
         request=token;
@@ -617,10 +785,12 @@ internal sealed partial class PairWindow : Form {
         status.Text=ui.Get("translating");
         UpdateActions();
         try {
-            string result=await api.TranslatePair(snapshot,text,from,target,ui,token.Token,fromVoice);
+            string result=fromScreenshot?
+                await api.TranslateScreenTo(snapshot,text,target,ui,token.Token,detectedScreenshotSource):
+                await api.TranslatePair(snapshot,text,from,target,ui,token.Token,fromVoice);
             if(!Current(ticket)||request!=token||from!=languages[input]||target!=languages[1-input]) return;
             token.Token.ThrowIfCancellationRequested();
-            ApplyDetectedText(input,null,result,fromScreenshot,fromVoice);
+            ApplyDetectedText(input,null,result,fromScreenshot,fromVoice,detectedScreenshotSource);
             if(fromVoice) OfferAutomaticVoice(1-input,autoVoiceArm);
         } catch(OperationCanceledException) {
             if(Current(ticket)) status.Text=ui.Get("translateTimeout");
@@ -653,6 +823,12 @@ internal sealed partial class PairWindow : Form {
         vrPanel.ScreenshotReady=CanRecognizeScreenshot;
         vrPanel.TranslateCapture=TranslateVrScreenshot;
         vrPanel.SaveCaptureLanguage=SetVrCaptureLanguage;
+        vrPanel.SaveCaptureInView=enabled=>{
+            var next=settings.Clone();
+            next.VrCaptureInView=enabled;
+            next.Save();
+            settings=next;
+        };
         vrPanel.SaveCaptureCalibration=(device,profile)=>{
             var next=settings.Clone();
             next.SetCaptureProfile(device,profile);
@@ -745,6 +921,9 @@ internal sealed partial class PairWindow : Form {
             },SetVrPanelScale,enabled=>{
                 var next=settings.Clone();
                 next.VrPanelGazeFade=enabled;next.Save();settings=next;
+            },enabled=>{
+                var next=settings.Clone();
+                next.LocalScreenshotOcr=enabled;next.Save();settings=next;
             })) {
                 vrOptions=dialog;
                 dialog.ShowDialog(this);
@@ -871,11 +1050,17 @@ internal sealed partial class PairWindow : Form {
         base.Dispose(disposing);
     }
 
-    class IconButton : MotionButton {
+    internal class IconButton : MotionButton {
+        internal bool TextOnly {get;set;}
         internal bool Borderless {get;set;}
         internal bool RecordingWave {get;set;}
         string icon;
         string caption="",subtitle="";
+        internal int CaptionWidth(string title,string shortcut,bool iconShown) {
+            using(var small=new Font(Font.FontFamily,8))
+                return Math.Max(InterfaceCaption.Width(title,Font),InterfaceCaption.Width(shortcut,small))+
+                    (iconShown?43:15)+Margin.Horizontal;
+        }
         public void SetCaption(string title,string shortcut) {
             if(caption==title&&subtitle==shortcut) return;
             caption=title;subtitle=shortcut;Invalidate();
@@ -911,21 +1096,22 @@ internal sealed partial class PairWindow : Form {
                 using(var pen=new Pen(Enabled?ForeColor:DesktopTheme.Current.Disabled,1.55f) {
                     StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
                 }) {
-                    if(RecordingWave&&MotionTween.Enabled) {
+                    if(!TextOnly&&RecordingWave&&MotionTween.Enabled) {
                         for(int i=0;i<5;i++) {
                             float h=3+(float)(3*(1+Math.Sin(Environment.TickCount*.011+i*1.45)));
                             g.DrawLine(pen,-7+i*3.5f,-h,-7+i*3.5f,h);
                         }
-                    } else UiGlyph.Draw(g,pen,icon);
+                    } else if(!TextOnly) UiGlyph.Draw(g,pen,icon);
                 }
             } finally { g.Restore(state); }
             if(caption.Length==0) return;
-            const TextFormatFlags flags=TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis;
-            var labelArea=new Rectangle(34,0,Math.Max(0,Width-41),subtitle.Length==0?Height:Height-15);
-            TextRenderer.DrawText(g,caption,Font,labelArea,Enabled?ForeColor:DesktopTheme.Current.Disabled,flags);
+            int left=TextOnly?6:34;
+            var alignment=TextOnly?TextFormatFlags.HorizontalCenter:TextFormatFlags.Left;
+            var labelArea=new Rectangle(left,0,Math.Max(0,Width-left-7),subtitle.Length==0?Height:Height-15);
+            InterfaceCaption.Draw(g,caption,Font,labelArea,Enabled?ForeColor:DesktopTheme.Current.Disabled,alignment);
             if(subtitle.Length!=0) {
                 using(var small=new Font(Font.FontFamily,8))
-                    TextRenderer.DrawText(g,subtitle,small,new Rectangle(34,Height-19,Math.Max(0,Width-39),16),Style.Muted,flags);
+                    InterfaceCaption.Draw(g,subtitle,small,new Rectangle(left,Height-19,Math.Max(0,Width-left-5),16),Style.Muted,alignment);
             }
         }
     }
@@ -1067,6 +1253,27 @@ internal static class UiGlyph {
                     g.DrawEllipse(pen,-6,-7,14,14);
                     g.DrawLines(pen,new[]{new Point(1,-4),new Point(1,0),new Point(5,2)});
                     g.DrawLines(pen,new[]{new Point(-8,-3),new Point(-6,0),new Point(-3,-2)});
+                    break;
+                case "shotText":
+                    g.DrawRectangle(pen,-6,-8,12,16);
+                    for(int y=-4;y<=4;y+=4) g.DrawLine(pen,-3,y,3,y);
+                    break;
+                case "shotImage":
+                    g.DrawRectangle(pen,-8,-6,16,12);
+                    g.DrawEllipse(pen,-5,-4,3,3);
+                    g.DrawLines(pen,new[]{new Point(-7,4),new Point(-2,0),new Point(1,2),new Point(4,-1),new Point(7,3)});
+                    break;
+                case "shotFavorite":
+                case "shotFavoriteOn":
+                    var star=new[]{new Point(0,-8),new Point(2,-3),new Point(8,-2),new Point(4,2),new Point(5,7),
+                        new Point(0,4),new Point(-5,7),new Point(-4,2),new Point(-8,-2),new Point(-2,-3)};
+                    if(icon=="shotFavoriteOn") using(var ink=new SolidBrush(pen.Color)) g.FillPolygon(ink,star);
+                    g.DrawPolygon(pen,star);
+                    break;
+                case "shotSave":
+                    g.DrawLine(pen,0,-8,0,2);
+                    g.DrawLines(pen,new[]{new Point(-4,-2),new Point(0,2),new Point(4,-2)});
+                    g.DrawLines(pen,new[]{new Point(-7,1),new Point(-7,6),new Point(7,6),new Point(7,1)});
                     break;
                 case "lock":
                 case "unlock":

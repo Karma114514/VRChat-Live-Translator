@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -13,6 +14,10 @@ namespace VrLanguage {
 internal sealed class VrCaptureResult {
     internal readonly string Original,Translation,Language;
     internal readonly VrCaptureBlock[] Blocks;
+    internal readonly string OtherHeader;
+    internal readonly VrCaptureInput Capture;
+    internal readonly PairLanguage Target,Detected;
+    internal byte[] Png {get{return Capture==null?null:Capture.Png;}}
     internal VrCaptureResult(string original,string translation,string language) {
         Original=original;Translation=translation;Language=language;
         var left=original.Replace("\r\n","\n").Replace('\r','\n').Split('\n');
@@ -20,8 +25,10 @@ internal sealed class VrCaptureResult {
         Blocks=Enumerable.Range(0,Math.Max(left.Length,right.Length)).Select(i=>
             new VrCaptureBlock(i<left.Length?left[i]:"",i<right.Length?right[i]:"")).ToArray();
     }
-    internal VrCaptureResult(VrCaptureBlock[] blocks,string language,string otherHeader) {
-        Blocks=blocks;Language=language;
+    internal VrCaptureResult(VrCaptureBlock[] blocks,string language,string otherHeader,VrCaptureInput capture=null,
+        PairLanguage target=null,PairLanguage detected=null) {
+        Blocks=blocks;Language=language;OtherHeader=otherHeader;
+        Capture=capture;Target=target;Detected=detected;
         Original=Join(blocks,otherHeader,false);Translation=Join(blocks,otherHeader,true);
     }
     static string Join(VrCaptureBlock[] blocks,string otherHeader,bool translated) {
@@ -52,12 +59,14 @@ internal sealed class VrCaptureHold {
 internal sealed partial class VrPanel {
     const int CaptureFull=23,CapturePartial=24,CaptureClose=25;
     const int CaptureToggle=26,CaptureTrack=27,CaptureBody=28;
-    static readonly Rectangle captureFullButton=new Rectangle(366,486,66,56);
-    static readonly Rectangle capturePartialButton=new Rectangle(440,486,66,56);
+    const int CaptureViewMode=60,CaptureOriginal=61,CaptureNext=62,CaptureFavorite=63,CaptureSave=64,CaptureScene=65,HistoryImage=66,CaptureHands=67;
+    static readonly Rectangle captureFullButton=new Rectangle(366,479,66,44);
+    static readonly Rectangle capturePartialButton=new Rectangle(440,479,66,44);
     readonly VrCaptureHold captureHold=new VrCaptureHold();
     internal Func<bool> ScreenshotReady;
     internal Func<VrCaptureInput,CancellationToken,Task<VrCaptureResult>> TranslateCapture;
     internal Action<bool> SaveCaptureLanguage;
+    internal Action<bool> SaveCaptureInView;
     internal Func<byte[],CancellationToken,Task> PlayScreenshotSound=WavePlayback.PlayAsync;
     CancellationTokenSource overlayCapture;
     VrCaptureGuide captureGuide;
@@ -69,9 +78,21 @@ internal sealed partial class VrPanel {
     int captureCountdown;
     VrCaptureReader captureReader;
     int readerDragY;
+    Bitmap captureOriginal,captureArtwork;
+    int captureHistoryId;
+    bool captureTextView,captureImageOriginal;
+    bool? nextCapturePartial;
+    string captureFeedback="";
+    ulong sceneTranslation;
+    VrOverlayTexture sceneTexture;
+    bool captureSaveNear,scenePublishPending;
+    VrGameSceneWatch gameSceneWatch;
+    VrSceneDismissal sceneDismissal;
+    VrCapturePaintReport capturePaint;
 
     bool CanStartCapture(VrOverlayFrame frame) {
-        return TranslateCapture!=null&&calibrationDraft==null&&!historyOpen&&capturePanelText==null&&!placement.Editing&&
+        return TranslateCapture!=null&&overlayCapture==null&&calibrationDraft==null&&!historyOpen&&
+            (capturePanelText==null||captureReader!=null)&&!placement.Editing&&
             !frame.Recording&&!frame.CanChooseDirection;
     }
 
@@ -91,7 +112,8 @@ internal sealed partial class VrPanel {
     }
 
     async void BeginOverlayCapture(bool partial) {
-        if(runtime==null||overlayCapture!=null||capturePanelText!=null) return;
+        if(runtime==null||overlayCapture!=null||capturePanelText!=null&&captureReader==null) return;
+        if(captureReader!=null) CloseCapture();
         var profile=settings().GetCaptureProfile(runtime.CaptureDevice);
         if(!profile.Completed) {
             calibrationRequired=true;
@@ -127,6 +149,7 @@ internal sealed partial class VrPanel {
                     await Task.Delay((int)Math.Max(0,next-150-clock.ElapsedMilliseconds),token);
                     if(!CaptureCurrent(operation,session)) return;
                     HideWristForFrame(session);
+                    guide.SetVisible(false);
                 }
                 await Task.Delay((int)Math.Max(0,next-clock.ElapsedMilliseconds),token);
             }
@@ -157,7 +180,7 @@ internal sealed partial class VrPanel {
             }
             if(guide.IsDragging&&!captureFrameHidden) HideWristForFrame(runtime);
             if(!guide.IsDragging&&captureFrameHidden) captureFrameHidden=false;
-            guide.SetInteractive(guide.IsDragging||!aimsAtWrist);
+            guide.SetInteractive(!guide.TwoHanded&&(guide.IsDragging||!aimsAtWrist));
             guide.Paint();
         } catch {FailCapture(locale().Get("vrCaptureNoFrame"));}
     }
@@ -181,10 +204,16 @@ internal sealed partial class VrPanel {
         try {
             if(!CaptureCurrent(operation,session)) return;
             if(session.DashboardVisible) {ShowCapturePage(locale().Get("vrCaptureDashboard"));return;}
-            var selection=guide.Selection();
+            VrTransform? head=null;
+            try {head=session.CaptureHead();}
+            catch(InvalidOperationException) {if(guide.NeedsShutterPose) throw;}
+            VrCapturePlacement placement;
+            var selection=guide.Selection(head,out placement);
             PointF? focus=guide.Full?(PointF?)new PointF(.5f,.5f):null;
             // CaptureEye queues the GPU copy before returning. Overlay destruction and OCR follow it.
             var pending=session.CaptureEye(selection.Pixels,token);
+            sceneDismissal=new VrSceneDismissal(head);
+            if(head.HasValue) StartSceneWatch(operation,session,guide.Eye,head.Value);
             CloseCaptureGuide();
             PlayCaptureCue(true,token);
             captureFrameHidden=false;
@@ -195,20 +224,18 @@ internal sealed partial class VrPanel {
             if(!ReferenceEquals(warped,frozen)) {frozen.Dispose();frozen=warped;}
             if(!CaptureCurrent(operation,session)) return;
             captured=true;
-            var png=await Task.Run(()=>VrCaptureImage.Encode(frozen),token);
+            var png=await Task.Run(()=>VrCaptureInput.Freeze(frozen),token);
             if(!CaptureCurrent(operation,session)) return;
-            using(var stream=new MemoryStream(png))
-            using(var frame=new Bitmap(stream)) SetCaptureThumbnail(frame);
+            SetCaptureThumbnail(frozen);
+            frozen.Dispose();
+            frozen=null;
             ShowCapturePage(locale().Get("vrCaptureFrameTaken"));
-            var input=new VrCaptureInput(png,focus);
+            var input=new VrCaptureInput(png,focus,head,placement);
             if(!CaptureCurrent(operation,session)) return;
             var result=await TranslateCapture(input,token);
             if(!CaptureCurrent(operation,session)) return;
-            captureReader=new VrCaptureReader(result,buttonFont,labelFont,locale().Get("vrCaptureOther"));
-            captureResult=result;
             SetCaptureThumbnail(null);
-            if(History!=null) History.AddResult(captureResult.Original,captureResult.Translation,true);
-            ShowCapturePage("");
+            OpenLiveCaptureResult(result,!guide.Full);
         } catch(OperationCanceledException) {
             if(CaptureCurrent(operation,session)) ShowCapturePage(locale().Get("screenshotTimeout"));
         } catch(ApiResponseException ex) {
@@ -225,6 +252,16 @@ internal sealed partial class VrPanel {
         }
     }
 
+    async void StartSceneWatch(CancellationTokenSource operation,VrRuntime session,VrCaptureGeometry eye,VrTransform head) {
+        try {
+            var baseline=await session.ReadSceneProbe(operation.Token);
+            if(CaptureCurrent(operation,session)) gameSceneWatch=new VrGameSceneWatch(eye,head,baseline,clock.ElapsedMilliseconds);
+        } catch(InvalidOperationException) {}
+        catch(ExternalException) {}
+        catch(TimeoutException) {}
+        catch(OperationCanceledException) {}
+    }
+
     async void PlayCaptureCue(bool shutter,CancellationToken token) {
         try {await PlayScreenshotSound(VrCaptureCue.Wave(shutter),token);}
         catch(Exception) {} // Unavailable audio output must not interrupt a screenshot.
@@ -238,6 +275,7 @@ internal sealed partial class VrPanel {
     void ResetCapturePointer() {
         pressed=0;paintedChatboxTicket=paintedReviseTicket=-1;
         mousePosition.Clear();lastPointer=Point.Empty;
+        captureSaveNear=false;
         updateNeeded=true;
     }
     void CloseCaptureGuide() {
@@ -256,8 +294,225 @@ internal sealed partial class VrPanel {
         var operation=overlayCapture;
         overlayCapture=null;calibrationRequired=false;captureResult=null;captureReader=null;capturePanelText=null;captureFrameHidden=false;captureCountdown=0;
         SetCaptureThumbnail(null);
+        ResetCaptureResult();
+        gameSceneWatch=null;
+        sceneDismissal=null;
+        if(runtime!=null) runtime.ReleaseLocomotionInput();
         if(operation!=null) {operation.Cancel();operation.Dispose();}
         ResetCapturePointer();
+    }
+    void ResetCaptureResult() {
+        CloseCaptureScene();
+        scenePublishPending=false;
+        if(captureOriginal!=null) {captureOriginal.Dispose();captureOriginal=null;}
+        if(captureArtwork!=null) {captureArtwork.Dispose();captureArtwork=null;}
+        captureHistoryId=0;nextCapturePartial=null;captureSaveNear=false;
+        captureImageOriginal=false;captureTextView=false;captureFeedback="";
+        capturePaint=null;
+    }
+    void OpenCaptureResult(VrCaptureResult result,int historyId) {
+        ResetCaptureResult();
+        captureResult=result;captureHistoryId=historyId;
+        captureReader=new VrCaptureReader(result,buttonFont,labelFont,locale().Get("vrCaptureOther"));
+        if(result.Png!=null) {
+            captureOriginal=VrCaptureArtwork.Open(result.Png);
+            captureArtwork=VrCaptureArtwork.RenderRegions(result,captureOriginal,false,4096,out capturePaint);
+            if(!capturePaint.Complete) captureFeedback=CaptureCoverageCaption(locale(),capturePaint);
+        }
+        captureTextView=captureOriginal==null||!result.Blocks.Any(VrCaptureArtwork.Positioned);
+        if(captureTextView&&captureOriginal!=null) {captureImageOriginal=true;captureFeedback=locale().Get("captureTextOnly");}
+        ShowCapturePage("");
+    }
+    void OpenLiveCaptureResult(VrCaptureResult result,bool partial) {
+        OpenCaptureResult(result,History==null?0:History.AddScreenshot(result));
+        nextCapturePartial=partial;
+        if(sceneDismissal==null) sceneDismissal=new VrSceneDismissal(result.Capture==null?null:result.Capture.HeadAtShutter);
+        if(settings().VrCaptureInView) RequestCaptureScene();
+    }
+    void OpenCaptureHistory(VrHistoryEntry entry) {
+        if(entry==null||entry.Screenshot==null) return;
+        SetHistoryOpen(false);
+        gameSceneWatch=null;
+        sceneDismissal=null;
+        try {OpenCaptureResult(entry.Screenshot,entry.Id);}
+        catch {FailCapture(locale().Get("screenshotFailed"));}
+    }
+    async void SaveCaptureImages() {
+        var result=captureResult;
+        if(result==null||result.Png==null) return;
+        string message;
+        try {
+            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),"VRC Translate");
+            if(!Path.IsPathRooted(folder)) folder=Path.Combine(Settings.Folder,"Screenshots");
+            await Task.Run(()=>VrCaptureArtwork.Save(result,folder));
+            message=locale().Get("captureSaved");
+        } catch {message=locale().Get("saveFailed");}
+        if(captureResult==result) {captureFeedback=message;updateNeeded=true;}
+    }
+    void CloseCaptureScene() {
+        if(sceneTranslation!=0&&runtime!=null) runtime.DestroyPanel(sceneTranslation);
+        sceneTranslation=0;
+        if(sceneTexture!=null) {sceneTexture.Dispose();sceneTexture=null;}
+    }
+    internal static bool CanShowCaptureScene(VrCaptureResult result,bool live) {
+        return live&&result!=null&&result.Capture!=null&&result.Capture.HeadAtShutter.HasValue&&
+            result.Capture.Placement.Valid&&result.Blocks.Any(VrCaptureArtwork.Positioned);
+    }
+    void ToggleCaptureInView() {
+        if(SaveCaptureInView==null) return;
+        var enabled=!settings().VrCaptureInView;
+        try {SaveCaptureInView(enabled);}
+        catch {captureFeedback=locale().Get("saveFailed");updateNeeded=true;return;}
+        if(!enabled) {scenePublishPending=false;CloseCaptureScene();if(runtime!=null) runtime.ReleaseLocomotionInput();}
+        else RequestCaptureScene();
+        updateNeeded=true;
+    }
+    void RequestCaptureScene() {
+        scenePublishPending=true;
+        ShowCaptureScene();
+    }
+    void ShowCaptureScene() {
+        if(!scenePublishPending) return;
+        if(!scenePublishPending||sceneTranslation!=0||captureArtwork==null||runtime==null||runtime.DashboardVisible||
+            capturePaint==null||!capturePaint.HasTranslation||!CanShowCaptureScene(captureResult,nextCapturePartial.HasValue)||
+            sceneDismissal!=null&&sceneDismissal.Invalidated||
+            gameSceneWatch!=null&&gameSceneWatch.Invalidated) {scenePublishPending=false;return;}
+        if(gameSceneWatch!=null&&(gameSceneWatch.MovementSuspected||gameSceneWatch.LastObserved<0||
+            clock.ElapsedMilliseconds-gameSceneWatch.LastObserved>250)) return;
+        scenePublishPending=false;
+        var placement=captureResult.Capture.Placement;
+        var size=placement.TextureSize;
+        try {
+            int w=size.Width,h=size.Height;
+            using(var bitmap=CaptureSceneImage(size)) {
+                sceneTranslation=runtime.CreatePanel((uint)w,(uint)h,"karma114514.vrctranslate.capture.scene",placement.Meters.Width);
+                runtime.PointerInput(sceneTranslation,false);
+                runtime.Position(sceneTranslation,placement.World,VrRuntime.NoDevice);
+                var pixels=new byte[w*h*4];
+                VrOverlayTexture.ReadRgba(bitmap,pixels);
+                var data=GCHandle.Alloc(pixels,GCHandleType.Pinned);
+                try {
+                    try {
+                        sceneTexture=new VrOverlayTexture(runtime.GraphicsAdapter(),(uint)w,(uint)h);
+                        sceneTexture.Update(data.AddrOfPinnedObject());runtime.Texture(sceneTranslation,sceneTexture);
+                    } catch(ExternalException) {UploadRawScene(data,(uint)w,(uint)h);}
+                    catch(InvalidOperationException) {UploadRawScene(data,(uint)w,(uint)h);}
+                } finally {data.Free();}
+                runtime.Show(sceneTranslation);
+                if(sceneDismissal!=null) sceneDismissal.Shown(clock.ElapsedMilliseconds);
+            }
+        } catch {CloseCaptureScene();captureFeedback=locale().Get("screenshotFailed");}
+        updateNeeded=true;
+    }
+    Bitmap CaptureSceneImage(Size size) {
+        return new Bitmap(captureArtwork,size);
+    }
+    void UpdateCaptureScene(long now,bool dashboard) {
+        var watch=gameSceneWatch;
+        if(dashboard) {
+            InvalidateCaptureScene();
+            return;
+        }
+        if(sceneDismissal==null||sceneDismissal.Invalidated||!settings().VrCaptureInView||
+            overlayCapture==null&&nextCapturePartial==null) {runtime.ReleaseLocomotionInput();return;}
+        bool stick=runtime.LocomotionStickActive();
+        VrTransform head;
+        VrTransform? tracked=null;
+        if(sceneTranslation!=0) {
+            runtime.ReadPoses();
+            if(runtime.Pose(0,out head)) tracked=head;
+        }
+        if(ApplyCaptureSceneMovement(now,stick,tracked)) return;
+        if(watch==null||watch.Invalidated||watch.Sampling||now<watch.SampleAfter) return;
+        if(stick) watch.NotifyLocomotion(now);
+        watch.Sampling=true;watch.SampleAfter=now+125;
+        ReadSceneMotion(runtime,watch,now);
+    }
+    bool ApplyCaptureSceneMovement(long now,bool stick,VrTransform? tracked) {
+        if(sceneDismissal==null) return false;
+        sceneDismissal.Observe(now,stick,tracked);
+        if(!sceneDismissal.Invalidated) return false;
+        InvalidateCaptureScene();
+        return true;
+    }
+    async void ReadSceneMotion(VrRuntime session,VrGameSceneWatch watch,long now) {
+        try {
+            var head=session.CaptureHead();
+            var pixels=await session.ReadSceneProbe(CancellationToken.None);
+            if(runtime!=session||gameSceneWatch!=watch||!settings().VrCaptureInView) return;
+            if(watch.Observe(pixels,head,now)) InvalidateCaptureScene();
+            else if(captureReader!=null) ShowCaptureScene();
+        } catch(InvalidOperationException) {}
+        catch(ExternalException) {}
+        catch(TimeoutException) {}
+        finally {watch.Sampling=false;}
+    }
+    void InvalidateCaptureScene() {
+        if(sceneDismissal!=null) sceneDismissal.Invalidate();
+        if(gameSceneWatch!=null) gameSceneWatch.Invalidated=true;
+        scenePublishPending=false;
+        if(runtime!=null) runtime.ReleaseLocomotionInput();
+        if(sceneTranslation!=0) {CloseCaptureScene();updateNeeded=true;}
+    }
+    internal static string CaptureCoverageCaption(InterfaceText ui,VrCapturePaintReport report) {
+        return report.Missing>0?ui.Get("captureMissingRegions",report.Missing):ui.Get("captureUnplaced");
+    }
+    void UploadRawScene(GCHandle data,uint w,uint h) {
+        runtime.Texture(sceneTranslation,data.AddrOfPinnedObject(),w,h);
+        if(sceneTexture!=null) {sceneTexture.Dispose();sceneTexture=null;}
+    }
+    static readonly Rectangle captureImageArea=new Rectangle(16,73,848,425);
+    static readonly Rectangle captureSceneSwitch=new Rectangle(572,16,196,46);
+    Rectangle CaptureImageBounds() {
+        return VrCaptureGeometry.FitImage(Rectangle.Inflate(captureImageArea,-8,-8),captureOriginal.Size);
+    }
+    Rectangle CaptureAction(int index) {
+        switch(index) {
+            case 0:return new Rectangle(207,16,50,46);
+            case 1:return new Rectangle(267,16,captureTextView?50:138,46);
+            case 2:return new Rectangle(651,508,208,43);
+            case 3:return new Rectangle(512,16,50,46);
+            case 4:
+                if(captureTextView) return new Rectangle(327,16,50,46);
+                var image=CaptureImageBounds();
+                return new Rectangle(Math.Max(captureImageArea.Left,image.Right-46),image.Top+5,41,41);
+            case 5:return captureSceneSwitch;
+            default:return Rectangle.Empty;
+        }
+    }
+    bool CaptureActionAvailable(int index) {
+        switch(index) {
+            case 0:return captureOriginal!=null;
+            case 1:return captureTextView?captureHistoryId!=0&&CopyHistoryClick!=null:
+                captureOriginal!=null&&captureResult.Blocks.Any(VrCaptureArtwork.Positioned);
+            case 2:return nextCapturePartial.HasValue&&overlayCapture==null;
+            case 3:return captureOriginal!=null&&captureHistoryId!=0;
+            case 4:return captureOriginal!=null;
+            case 5:return SaveCaptureInView!=null;
+            default:return false;
+        }
+    }
+    void CaptureActionClick(int action) {
+        if(action==CaptureViewMode) {captureTextView=!captureTextView;captureSaveNear=false;}
+        else if(action==CaptureOriginal) {
+            if(captureTextView) {
+                var entry=History.Entries.FirstOrDefault(item=>item.Id==captureHistoryId);
+                if(entry!=null) captureFeedback=locale().Get(CopyHistoryClick(entry)?"copied":"clipboardBusy");
+            } else captureImageOriginal=!captureImageOriginal;
+        }
+        else if(action==CaptureNext&&nextCapturePartial.HasValue&&overlayCapture==null) {
+            BeginOverlayCapture(nextCapturePartial.Value);
+        }
+        else if(action==CaptureFavorite) {
+            try {captureFeedback=History.ToggleFavorite(captureHistoryId)?"":locale().Get("captureFavoriteLimit");}
+            catch {captureFeedback=locale().Get("saveFailed");}
+        } else if(action==CaptureSave) SaveCaptureImages();
+        else if(action==CaptureScene) ToggleCaptureInView();
+        else if(action==CaptureHands&&captureGuide!=null) {
+            captureGuide.ToggleHands();
+            ShowCapturePage(locale().Get(captureGuide.TwoHanded?"captureHandsHint":"vrCaptureDrag"));
+        }
+        updateNeeded=true;
     }
     void SetCaptureThumbnail(Bitmap frame) {
         if(captureThumbnail!=null) {captureThumbnail.Dispose();captureThumbnail=null;}
@@ -289,7 +544,8 @@ internal sealed partial class VrPanel {
     void DrawCapturePage(Graphics g,DesktopTheme theme) {
         var ui=locale();
         if(calibrationRequired||calibrationDraft!=null) {DrawCalibration(g,theme);return;}
-        Label(g,ui.Get("vrCaptureResult"),titleFont,theme.Text,new Rectangle(21,12,500,54),false);
+        Label(g,ui.Get("vrCaptureResult"),captureReader==null?titleFont:labelFont,theme.Text,
+            new Rectangle(21,12,captureReader==null?500:177,54),false);
         Icon(g,hideButton,"clear",theme,borderless:true);
         var reader=captureReader;
         if(reader==null) {
@@ -299,19 +555,67 @@ internal sealed partial class VrPanel {
             if(captureCountdown>0) {
                 using(var font=VrText.Font(104,FontStyle.Bold))
                     VrText.Draw(g,captureCountdown.ToString(),font,new Rectangle(42,170,796,133),theme.Text,centered);
-                VrText.Draw(g,capturePanelText,buttonFont,new Rectangle(42,317,796,60),theme.Text,centered);
+                Label(g,capturePanelText,buttonFont,theme.Text,new Rectangle(42,317,796,70),true);
             } else {
-                var statusArea=captureThumbnail==null?new Rectangle(42,107,796,409):
+                bool chooseFraming=captureGuide!=null&&!captureGuide.Full;
+                var statusArea=captureThumbnail==null?new Rectangle(42,107,796,chooseFraming?348:409):
                     new Rectangle(42,card.Top+18,796,card.Height/2-36);
-                VrText.Draw(g,capturePanelText,buttonFont,statusArea,theme.Text,centered|TextFormatFlags.WordBreak);
+                Label(g,capturePanelText,buttonFont,theme.Text,statusArea,true);
                 if(captureThumbnail!=null) DrawCaptureThumbnail(g,theme,card);
+                if(chooseFraming)
+                    Button(g,HandsButton,ui.Get(captureGuide.TwoHanded?"captureSingleHand":"captureTwoHands"),false,theme);
             }
             return;
         }
-        bool locked=settings().VrShowCaptureTranslation;
-        var toggleText=ui.Get("vrCaptureShowTranslation");
-        SwitchButton(g,VrCaptureReader.Toggle,toggleText,locked,theme);
-        reader.Draw(g,theme,locked,ui);
+        bool favorite=History!=null&&History.IsFavorite(captureHistoryId);
+        if(CaptureActionAvailable(0)) DrawCaptureIcon(g,0,captureTextView?"shotImage":"shotText",theme);
+        if(CaptureActionAvailable(3)) DrawCaptureIcon(g,3,favorite?"shotFavoriteOn":"shotFavorite",theme,favorite);
+        if(CaptureActionAvailable(5)) SwitchButton(g,captureSceneSwitch,ui.Get("captureShowScene"),settings().VrCaptureInView,theme,compact:true);
+        string detail=captureFeedback;
+        if(hoveredAction==CaptureViewMode) detail=ui.Get(captureTextView?"captureImage":"captureText");
+        else if(hoveredAction==CaptureSave) detail=ui.Get("captureSaveImages");
+        else if(hoveredAction==CaptureFavorite) detail=ui.Get(favorite?"captureUnfavorite":"captureFavorite");
+        else if(captureTextView&&hoveredAction==CaptureOriginal) detail=ui.Get("captureCopyText");
+        if(!captureTextView) {
+            var preview=captureImageOriginal?captureOriginal:captureArtwork;
+            if(CaptureActionAvailable(1))
+                Button(g,CaptureAction(1),ui.Get(captureImageOriginal?"captureTranslatedShort":"captureOriginalShort"),false,theme);
+            Surface(g,captureImageArea,theme.Panel,theme.Border,12);
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            g.DrawImage(preview,CaptureImageBounds());
+            DrawCaptureSave(g,theme);
+        } else {
+            if(CaptureActionAvailable(1)) DrawCaptureIcon(g,1,"copy",theme);
+            if(CaptureActionAvailable(4)) DrawCaptureIcon(g,4,"shotSave",theme);
+            bool locked=settings().VrShowCaptureTranslation;
+            reader.Draw(g,theme,locked,ui,CaptureTextToggle.Left-8);
+            SwitchButton(g,CaptureTextToggle,ui.Get("vrCaptureShowTranslation"),locked,theme);
+        }
+        bool hasNext=CaptureActionAvailable(2);
+        if(hasNext) Button(g,CaptureAction(2),ui.Get(nextCapturePartial.Value?"captureNext":"captureNextShot"),true,theme);
+        Label(g,detail,labelFont,theme.Muted,new Rectangle(20,518,hasNext?615:840,35),false);
+    }
+    void DrawCaptureIcon(Graphics g,int index,string icon,DesktopTheme theme,bool selected=false) {
+        var area=CaptureAction(index);
+        Surface(g,area,hoveredAction==CaptureViewMode+index||selected?theme.Highlight:theme.Button,theme.Border,9);
+        Icon(g,area,icon,theme,borderless:true);
+    }
+    void DrawCaptureSave(Graphics g,DesktopTheme theme) {
+        var area=CaptureAction(4);
+        bool bright=captureSaveNear||hoveredAction==CaptureSave;
+        Surface(g,area,Color.FromArgb(bright?225:72,theme.Button),Color.FromArgb(bright?230:55,theme.Border),9);
+        var state=g.Save();
+        try {
+            g.TranslateTransform(area.Left+area.Width*.5f,area.Top+area.Height*.5f);
+            g.ScaleTransform(1.35f,1.35f);
+            using(var pen=new Pen(Color.FromArgb(bright?255:100,theme.Text),1.6f) {
+                StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
+            }) UiGlyph.Draw(g,pen,"shotSave");
+        } finally {g.Restore(state);}
+    }
+    void SetCaptureSaveNear(bool nearby) {
+        if(captureSaveNear==nearby) return;
+        captureSaveNear=nearby;updateNeeded=true;
     }
     void ScrollCaptureResult(VrEvent item) {
         if(captureReader!=null&&captureReader.Scroll(item.Type==SmoothScroll?-86*item.Y:item.Y>0?-72:item.Y<0?72:0))
@@ -325,14 +629,19 @@ internal sealed partial class VrPanel {
     int CaptureHit(Point point) {
         if(hideButton.Contains(point)) return CaptureClose;
         if(calibrationRequired||calibrationDraft!=null) return CalibrationHit(point);
-        if(captureReader==null) return 0;
-        if(VrCaptureReader.Toggle.Contains(point)) return CaptureToggle;
+        if(captureReader==null) return captureGuide!=null&&!captureGuide.Full&&!captureGuide.IsDragging&&HandsButton.Contains(point)?CaptureHands:0;
+        for(int i=0;i<6;i++) if(CaptureActionAvailable(i)&&CaptureAction(i).Contains(point)) return CaptureViewMode+i;
+        if(!captureTextView) return 0;
+        if(CaptureTextToggle.Contains(point)) return CaptureToggle;
         if(captureReader.ScrollRange>0&&VrCaptureReader.TrackHit.Contains(point)) return CaptureTrack;
         if(VrCaptureReader.TextArea.Contains(point)) return CaptureBody;
         return 0;
     }
+    static readonly Rectangle CaptureTextToggle=new Rectangle(550,76,281,42);
+    static readonly Rectangle HandsButton=new Rectangle(302,473,276,54);
     void MoveCapturePointer(VrEvent item,Point point,long now) {
         if(captureReader==null) return;
+        SetCaptureSaveNear(!captureTextView&&captureOriginal!=null&&Rectangle.Inflate(CaptureAction(4),28,28).Contains(point));
         captureReader.Aim(pressed!=CaptureTrack&&VrCaptureReader.TextArea.Contains(point),now);
         if(item.Cursor!=pressedCursor||item.Device!=pressedDevice&&item.Device!=VrRuntime.NoDevice&&
             pressedDevice!=VrRuntime.NoDevice) return;

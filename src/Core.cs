@@ -91,6 +91,8 @@ public class Settings {
     public bool VrOverlayEnabled;
     public bool VrCaptureShortcutDisabled;
     public bool VrShowCaptureTranslation;
+    public bool VrCaptureInView;
+    public bool LocalScreenshotOcr;
     public int VrPanelScale=100;
     public Dictionary<string,int[]> VrCaptureRanges;
     public Dictionary<string,VrCaptureProfile> VrCaptureProfiles=new Dictionary<string,VrCaptureProfile>();
@@ -645,11 +647,16 @@ public sealed partial class Api : IDisposable {
         return ValidateScreenshotText(text,ui);
     }
     static string ScreenshotOcrPage(string raw,InterfaceText ui,bool acceptLength=false) {
+        bool truncated;
+        return ScreenshotOcrPage(raw,ui,acceptLength,out truncated);
+    }
+    static string ScreenshotOcrPage(string raw,InterfaceText ui,bool acceptLength,out bool truncated) {
         var fields=Json.Read<Dictionary<string,object>>(raw);
         object value;
         var pages=fields!=null&&fields.TryGetValue("pages",out value)?value as System.Collections.IList:null;
         var page=pages!=null&&pages.Count==1?Json.Obj(pages[0]):null;
         string reason=Json.Str(page,"finish_reason");
+        truncated=reason=="length";
         if(reason!="stop"&&!(acceptLength&&reason=="length"))
             throw new InvalidOperationException(ui.Get("screenshotFailed"));
         return Json.Str(page,"text");

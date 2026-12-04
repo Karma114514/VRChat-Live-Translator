@@ -11,7 +11,7 @@ internal sealed partial class PairWindow {
 
     void RefreshTranslationOptionsButton() {
         var title=ui.Get("translationOptionsShort");
-        translationOptionsButton.SetCaption(stacked?"":title,"");
+        translationOptionsButton.SetCaption(title,"");
         Tooltip(translationOptionsButton,title);
     }
     void ToggleTranslationDrawer() {

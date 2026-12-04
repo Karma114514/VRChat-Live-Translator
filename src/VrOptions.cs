@@ -27,18 +27,18 @@ internal sealed class VrOptions : Form {
     string Word(string en,string zh) {return TextFor(ui,en,zh);}
 
     public VrOptions(InterfaceText language,Func<Settings> settings,VrPanel panel,Action<bool> apply,Action<int> reset,
-        Action<int> resizePanel=null,Action<bool> setFade=null) {
+        Action<int> resizePanel=null,Action<bool> setFade=null,Action<bool> setOcr=null) {
         ui=language;this.settings=settings;this.panel=panel;this.apply=apply;this.reset=reset;
         this.resizePanel=resizePanel;
         PairUi.StyleForm(this);
         Text=Word("VR overlay","VR 覆盖层");
         StartPosition=FormStartPosition.CenterParent;
-        ClientSize=new Size(640,412);
-        MinimumSize=new Size(615,443);
+        ClientSize=new Size(640,453);
+        MinimumSize=new Size(615,484);
         ShowInTaskbar=false;MaximizeBox=false;MinimizeBox=false;
 
-        var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,Padding=new Padding(24,12,24,10),RowCount=10};
-        foreach(var size in new[]{52,37,48,30,49,resizePanel==null?0:40,resizePanel==null?0:42,setFade==null?0:35,-1,47})
+        var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,Padding=new Padding(24,12,24,10),RowCount=11};
+        foreach(var size in new[]{52,37,48,30,49,resizePanel==null?0:40,resizePanel==null?0:42,setFade==null?0:35,setOcr==null?0:40,-1,47})
             layout.RowStyles.Add(new RowStyle(size<0?SizeType.Percent:SizeType.Absolute,size<0?100:size));
         Controls.Add(layout);
         layout.Controls.Add(Style.Label(Text,20,Style.Text),0,0);
@@ -109,9 +109,23 @@ internal sealed class VrOptions : Form {
             };
             layout.Controls.Add(gazeFade,0,7);
         }
+        if(setOcr!=null) {
+            var local=new ThemeSwitch {Dock=DockStyle.Fill,Text=ui.Get("captureLocalOcr"),Checked=settings().LocalScreenshotOcr};
+            local.CheckedChanged+=(s,e)=>{
+                if(updating) return;
+                try {setOcr(local.Checked);}
+                catch(Exception ex) {
+                    updating=true;
+                    try {local.Checked=settings().LocalScreenshotOcr;}
+                    finally {updating=false;}
+                    ShowError(ex);
+                }
+            };
+            layout.Controls.Add(local,0,8);
+        }
         var close=PairUi.Action(Word("Close","关闭"),Close);
         close.Anchor=AnchorStyles.Right|AnchorStyles.Bottom;
-        layout.Controls.Add(close,0,9);
+        layout.Controls.Add(close,0,10);
         CancelButton=close;
     }
     void ApplySize() {

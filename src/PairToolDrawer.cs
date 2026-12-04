@@ -61,15 +61,15 @@ internal sealed partial class PairWindow {
     }
 
     internal ToolStripDropDown BuildToolsDrawer(Size max) {
-        int width=Math.Min(max.Width,Math.Max(260,TextRenderer.MeasureText(ui.Get("toolsShortcuts"),toolsButton.Font).Width+76));
+        int width=Math.Min(max.Width,Math.Max(260,InterfaceCaption.Width(ui.Get("toolsShortcuts"),toolsButton.Font)+76));
         string[] labels={ui.Get("conditionTitle"),ui.Get("glossaryTitle"),ui.Get("voiceSendTitle"),ui.Get("toolsVr"),
             ui.Get("desktopShortcuts"),ui.Get("ovrShortcutTitle"),ui.Get("appearance")};
         foreach(string label in labels)
-            width=Math.Min(max.Width,Math.Max(width,TextRenderer.MeasureText(label,toolsButton.Font).Width+67));
+            width=Math.Min(max.Width,Math.Max(width,InterfaceCaption.Width(label,toolsButton.Font)+67));
         int height=Math.Min(max.Height,374);
         var menu=new ToolStripDropDown {AutoSize=false,CanOverflow=false,LayoutStyle=ToolStripLayoutStyle.VerticalStackWithOverflow,
             Font=toolsButton.Font,Padding=new Padding(7),Size=new Size(width,height),Renderer=new ToolsDrawerRenderer(),
-            AccessibleName=ui.Get("toolsDrawer")};
+            AccessibleName=ui.Get("toolsDrawer"),ShowItemToolTips=true};
         int usable=width-14;
         int row=Math.Min(36,(height-14)*7/10/7),heading=Math.Min(26,(height-14-7*row)/4);
         AddToolsHeading(menu,"toolsTranslation",usable,heading);
@@ -91,7 +91,7 @@ internal sealed partial class PairWindow {
     }
     void AddTool(ToolStripDropDown menu,string label,string icon,Action action,int width,int height) {
         var item=new ToolStripMenuItem(label) {AutoSize=false,Size=new Size(width,height),Margin=Padding.Empty,
-            Tag=icon,AccessibleName=label};
+            Tag=icon,AccessibleName=label,ToolTipText=InterfaceCaption.WrappedHeight(label,menu.Font,width-50)>height?label:""};
         item.Click+=(sender,e)=>{CloseToolsDrawer();action();};
         menu.Items.Add(item);
     }
@@ -125,9 +125,8 @@ internal sealed partial class PairWindow {
                     using(var pen=new Pen(DesktopTheme.Current.Text,1.5f)) UiGlyph.Draw(e.Graphics,pen,(string)e.Item.Tag);
                 } finally {e.Graphics.Restore(state);}
             }
-            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,new Rectangle(x,0,e.Item.Width-x-8,e.Item.Height),
-                heading?DesktopTheme.Current.Muted:DesktopTheme.Current.Text,
-                TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+            InterfaceCaption.Draw(e.Graphics,e.Text,e.TextFont,new Rectangle(x,0,e.Item.Width-x-8,e.Item.Height),
+                heading?DesktopTheme.Current.Muted:DesktopTheme.Current.Text);
         }
     }
 }

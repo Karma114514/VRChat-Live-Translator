@@ -161,7 +161,7 @@ public static class Style {
         b.FlatAppearance.BorderColor=DesktopTheme.Current.Border; b.Click+=(s,e)=>click(); return b;
     }
     public static TextBox Box(bool readOnly, float size) {
-        return new InputBox { Multiline=true, ReadOnly=readOnly, Dock=DockStyle.Fill, Font=new Font("Microsoft YaHei UI",size), BackColor=Panel, ForeColor=Text, BorderStyle=BorderStyle.None, ScrollBars=ScrollBars.None, MaxLength=Int32.MaxValue, Margin=new Padding(10), AcceptsReturn=true };
+        return new InputBox { Multiline=true, WordWrap=true, ReadOnly=readOnly, Dock=DockStyle.Fill, Font=new Font("Microsoft YaHei UI",size), BackColor=Panel, ForeColor=Text, BorderStyle=BorderStyle.None, ScrollBars=ScrollBars.None, MaxLength=Int32.MaxValue, Margin=new Padding(10), AcceptsReturn=true };
     }
     public static Control Scrollable(TextBox box) {
         var group=new Panel {Dock=DockStyle.Fill,Margin=box.Margin,BackColor=Panel};
@@ -169,7 +169,7 @@ public static class Style {
         group.Controls.Add(new TextScrollRail((InputBox)box));
         return group;
     }
-    public static Label Label(string text, float size, Color color) { return new Label { Text=text, AutoSize=true, ForeColor=color, Font=new Font("Microsoft YaHei UI",size), Margin=new Padding(4,6,4,6) }; }
+    public static Label Label(string text, float size, Color color) { return new ThemeLabel { Text=text, AutoSize=true, ForeColor=color, Font=new Font("Microsoft YaHei UI",size), Margin=new Padding(4,6,4,6) }; }
 }
 public class MainWindow : Form {
     [DllImport("user32.dll", SetLastError=true)] static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);

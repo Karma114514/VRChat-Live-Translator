@@ -25,6 +25,7 @@ internal sealed class VrCaptureGuide : IDisposable {
     internal readonly Size MirrorSize;
     VrOverlayTexture upload;
     bool dirty=true,raw,holding,interactive,sawPhysicalHold,directDrag;
+    bool twoHanded,gripsReleased,leftGrip,rightGrip;
     readonly bool[] triggerReleased=new bool[2];
     uint cursor,device;
     Point first;
@@ -32,6 +33,13 @@ internal sealed class VrCaptureGuide : IDisposable {
     long lostFocus=-1;
     internal readonly long OpenedAt;
     internal bool IsDragging {get {return holding;}}
+    internal bool TwoHanded {get {return twoHanded;}}
+    internal void ToggleHands() {
+        if(full||holding) return;
+        twoHanded=!twoHanded;gripsReleased=leftGrip=rightGrip=false;
+        runtime.ReleaseGripAction();
+        SetInteractive(!twoHanded);
+    }
 
     internal VrCaptureGuide(VrRuntime runtime,bool full,VrCaptureProfile profile,long now,bool calibrationPreview=false) {
         this.runtime=runtime;this.full=full;this.profile=profile;this.calibrationPreview=calibrationPreview;OpenedAt=now;
@@ -68,13 +76,30 @@ internal sealed class VrCaptureGuide : IDisposable {
             return new Rectangle((Width-w)/2,(height-h)/2,w,h);
         }
     }
-    internal VrProjectedCrop Selection() {
+    internal bool NeedsShutterPose {get{return anchoredPlane.HasValue;}}
+    internal VrProjectedCrop Selection(VrTransform? shutter=null) {
+        VrCapturePlacement placement;
+        return Selection(shutter,out placement);
+    }
+    internal VrProjectedCrop Selection(VrTransform? shutter,out VrCapturePlacement placement) {
         var area=SelectionArea;
         var meters=new RectangleF((area.X-Width*.5f)*metersPerPixel,(area.Y-height*.5f)*metersPerPixel,
             area.Width*metersPerPixel,area.Height*metersPerPixel);
-        var pose=anchoredPlane.HasValue?runtime.CaptureHead().Inverse()*anchoredPlane.Value:VrCaptureGeometry.Front;
-        return new VrProjectedCrop(Eye,pose,meters,MirrorSize,
+        if(!shutter.HasValue&&anchoredPlane.HasValue) shutter=runtime.CaptureHead();
+        var pose=anchoredPlane.HasValue?shutter.Value.Inverse()*anchoredPlane.Value:VrCaptureGeometry.Front;
+        var crop=new VrProjectedCrop(Eye,pose,meters,MirrorSize,
             full?profile.FullX:profile.LocalX,full?profile.FullY:profile.LocalY);
+        placement=default(VrCapturePlacement);
+        if(shutter.HasValue) {
+            if(full) {
+                // Full-frame calibration can move the edge of the captured view. Display that adjusted frame.
+                try {placement=VrCapturePlacement.Full(shutter.Value,Eye.FrontBounds(crop.Pixels,MirrorSize));}
+                catch(InvalidOperationException) {} // Still return a readable wrist result if the eye cannot be reprojected.
+            } else {
+                placement=new VrCapturePlacement(anchoredPlane??(shutter.Value*VrCaptureGeometry.Front),meters);
+            }
+        }
+        return crop;
     }
     void Recenter() {
         anchoredPlane=null;runtime.Position(handle,VrCaptureGeometry.Front,0);
@@ -141,9 +166,10 @@ internal sealed class VrCaptureGuide : IDisposable {
         for(int i=0;i<48&&runtime.Poll(handle,out item);i++) {
             if(item.Type==304&&holding&&lostFocus<0) lostFocus=now;
             if(item.Type==300&&holding&&SamePointer(item)) lostFocus=-1;
-            var outcome=Input(item);
+            var outcome=twoHanded?(item.Type==534?VrGuideAction.Cancel:VrGuideAction.None):Input(item);
             if(outcome!=VrGuideAction.None) return outcome;
         }
+        if(twoHanded) return PollTwoHands(allowBegin);
         // A transparent overlay need not receive mouse events on every driver. Use the same
         // plane for a physical pointer only when SteamVR hasn't already begun a mouse drag.
         for(int hand=1;hand<=2;hand++) {
@@ -174,6 +200,55 @@ internal sealed class VrCaptureGuide : IDisposable {
             }
         }
         return VrGuideAction.None;
+    }
+    VrGuideAction PollTwoHands(bool allowBegin) {
+        var left=runtime.Device(1);var right=runtime.Device(2);
+        float squeeze;
+        bool a,b;
+        if(left==VrRuntime.NoDevice||right==VrRuntime.NoDevice||
+            !runtime.ReadGrip(left,1,leftGrip,true,false,out a,out squeeze)||
+            !runtime.ReadGrip(right,2,rightGrip,true,false,out b,out squeeze)) {
+            if(holding) ResetTwoHandDrag();
+            gripsReleased=false;
+            return VrGuideAction.None;
+        }
+        leftGrip=a;rightGrip=b;
+        if(!a&&!b) gripsReleased=true;
+        if(holding&&(!a||!b)) {
+            gripsReleased=!a&&!b;
+            if(a&&!b&&HasSelection) return FinishDrag();
+            ResetTwoHandDrag();
+            return VrGuideAction.None;
+        }
+        if(!gripsReleased||!a||!b||(!holding&&!allowBegin)) return VrGuideAction.None;
+        VrTransform head,l,r;
+        if(!runtime.Pose(0,out head)||!runtime.Pose(left,out l)||!runtime.Pose(right,out r)) {
+            if(holding) ResetTwoHandDrag();
+            return VrGuideAction.None;
+        }
+        var plane=anchoredPlane??(head*VrCaptureGeometry.Front);
+        var inverse=plane.Inverse();
+        var headLocal=inverse*head;
+        Point first,last;
+        if(!HandPoint(headLocal,inverse*l,out first)||!HandPoint(headLocal,inverse*r,out last)) return VrGuideAction.None;
+        var next=VrCaptureGeometry.Normalize(first,last,workArea);
+        if(!holding) {
+            if(next.Width<28||next.Height<28) return VrGuideAction.None;
+            anchoredPlane=plane;runtime.Position(handle,plane,VrRuntime.NoDevice);holding=true;
+        }
+        if(next!=box) {box=next;dirty=true;}
+        return VrGuideAction.None;
+    }
+    bool HandPoint(VrTransform head,VrTransform hand,out Point point) {
+        point=Point.Empty;
+        if(head.Z-hand.Z<.14f) return false;
+        float scale=head.Z/(head.Z-hand.Z);
+        point=new Point((int)Math.Round(Width*.5f+(head.X+(hand.X-head.X)*scale)/metersPerPixel),
+            (int)Math.Round(height*.5f-(head.Y+(hand.Y-head.Y)*scale)/metersPerPixel));
+        return true;
+    }
+    void ResetTwoHandDrag() {
+        box=Rectangle.Empty;holding=false;dirty=true;Recenter();
     }
     bool visible;
     internal void SetVisible(bool show) {
@@ -213,9 +288,7 @@ internal sealed class VrCaptureGuide : IDisposable {
                 }
             }
         }
-        var pixels=canvas.LockBits(new Rectangle(0,0,Width,height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-        try {Marshal.Copy(pixels.Scan0,rgba,0,rgba.Length);}
-        finally {canvas.UnlockBits(pixels);}
+        VrOverlayTexture.ReadRgba(canvas,rgba);
         var data=GCHandle.Alloc(rgba,GCHandleType.Pinned);
         try {
             IntPtr address=data.AddrOfPinnedObject();
@@ -234,6 +307,7 @@ internal sealed class VrCaptureGuide : IDisposable {
         } finally {data.Free();}
     }
     public void Dispose() {
+        if(twoHanded) runtime.ReleaseGripAction();
         if(handle!=0) {
             try {runtime.Interactive(handle,false);runtime.Hide(handle);}
             catch(InvalidOperationException) {}

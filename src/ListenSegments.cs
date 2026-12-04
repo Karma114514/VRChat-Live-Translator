@@ -15,8 +15,11 @@ internal sealed class ListenSegments {
     readonly Action<double,double,string> boundary;
     readonly Func<short[],float> detector;
     readonly short[] block=new short[Frame];
+    readonly ListenSpeechEnhancer enhancer;
+    readonly short[] enhanced=new short[Frame];
+    readonly Action<short[],int> acceptEnhanced;
     double sampleSum, sampleWeight;
-    int filled, nativeRate, voiced, quiet, onset;
+    int filled, enhancedCount, nativeRate, voiced, quiet, onset;
     int bestBoundary, boundaryQuiet;
     int energyBoundary;
     double cleanestEnergy,foreground;
@@ -25,10 +28,17 @@ internal sealed class ListenSegments {
     bool overlap,finished;
     long framesRead;
     internal ListenSegments(Action<byte[],bool> emit,Func<short[],float> detector) : this(emit,detector,null) {}
-    internal ListenSegments(Action<byte[],bool> emit,Func<short[],float> detector,Action<double,double,string> boundary) {
-        this.emit=emit;this.detector=detector;this.boundary=boundary;
+    internal ListenSegments(Action<byte[],bool> emit,Func<short[],float> detector,Action<double,double,string> boundary,
+        ListenSpeechEnhancer enhancer=null) {
+        this.emit=emit;this.detector=detector;this.boundary=boundary;this.enhancer=enhancer;
+        acceptEnhanced=AcceptEnhanced;
     }
     internal bool HasPhrase {get {return phrase.Count>0;}}
+    internal static float SpeechThreshold(bool continuing,bool enhanced) {
+        // Musical transients can leave short speech-like artifacts after enhancement.
+        // Require a stronger onset, then retain the usual quiet-syllable threshold.
+        return continuing?.40f:enhanced?.80f:.53f;
+    }
     // A weighted average of input samples also attenuates frequencies above the new Nyquist limit.
     internal void Feed(float[] samples,int count,int rate) {
         if(finished) throw new InvalidOperationException("This audio stream has already ended.");
@@ -45,28 +55,42 @@ internal sealed class ListenSegments {
                 if(sampleWeight<rate) continue;
                 block[filled++]=(short)Math.Max(short.MinValue,Math.Min(short.MaxValue,sampleSum/sampleWeight*32768));
                 sampleSum=sampleWeight=0;
-                if(filled==Frame) {filled=0;Classify();}
+                if(filled==Frame) {
+                    filled=0;
+                    if(enhancer==null) Classify(block);
+                    else enhancer.Feed(block,Frame,acceptEnhanced);
+                }
             }
         }
     }
-    void Classify() {
+    void AcceptEnhanced(short[] samples,int count) {
+        // The enhancer emits at most half a VAD frame per callback.
+        Array.Copy(samples,0,enhanced,enhancedCount,count);
+        enhancedCount+=count;
+        if(enhancedCount==Frame) {enhancedCount=0;Classify(enhanced);}
+    }
+    void Classify(short[] frame) {
         // A lower holding threshold helps keep quiet syllables after the phrase is established.
-        float probability=detector(block);
+        float probability=detector(frame);
         double sum=0;
-        for(int i=0;i<Frame;i++)sum+=(double)block[i]*block[i];
+        for(int i=0;i<Frame;i++)sum+=(double)frame[i]*frame[i];
         double rms=Math.Sqrt(sum/Frame);
-        PushFrame((short[])block.Clone(),probability>=(HasPhrase?.40f:.53f),rms,probability);
+        PushFrame((short[])frame.Clone(),probability>=SpeechThreshold(HasPhrase,enhancer!=null&&enhancer.Active),rms,probability);
     }
     internal void Finish() {
         if(finished)return;
+        if(enhancer!=null) {
+            enhancer.Feed(block,filled,acceptEnhanced);
+            enhancer.Finish(acceptEnhanced);
+        }
         finished=true;
         // Flush real audio at the end of file or a test recording. Silence added solely
         // to complete the last detector frame must not become another diagnostic boundary.
-        int remaining=filled;
-        if(filled>0) {
-            Array.Clear(block,filled,Frame-filled);
-            Classify();
-            filled=0;
+        int remaining=enhancer==null?filled:enhancedCount;
+        if(remaining>0) {
+            var last=enhancer==null?block:enhanced;
+            Array.Clear(last,remaining,Frame-remaining);
+            Classify(last);
         }
         if(!HasPhrase)return;
         int samples=remaining==0?Frame:remaining;

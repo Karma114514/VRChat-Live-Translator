@@ -97,6 +97,7 @@ internal sealed class MotionTween : IDisposable {
 
 internal class MotionButton : Button {
     readonly MotionTween motion=new MotionTween();
+    readonly CaptionTip fullCaption=new CaptionTip();
     float tint;
     bool hovered;
     public int CornerRadius { get; set; }
@@ -138,10 +139,13 @@ internal class MotionButton : Button {
         graphics.Restore(state);
         var content=Rectangle.FromLTRB(Padding.Left,Padding.Top,Width-Padding.Right,Height-Padding.Bottom);
         var alignment=TextAlign==ContentAlignment.MiddleLeft?TextFormatFlags.Left:TextFormatFlags.HorizontalCenter;
-        TextRenderer.DrawText(graphics,Text,Font,content,Enabled?ForeColor:DesktopTheme.Current.Disabled,alignment|
-            TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+        bool complete=InterfaceCaption.Draw(graphics,Text,Font,content,Enabled?ForeColor:DesktopTheme.Current.Disabled,alignment);
+        fullCaption.Set(this,complete?"":Text);
     }
-    protected override void Dispose(bool disposing) {if(disposing) motion.Dispose();base.Dispose(disposing);}
+    protected override void Dispose(bool disposing) {
+        if(disposing) {motion.Dispose();fullCaption.Dispose();}
+        base.Dispose(disposing);
+    }
 }
 
 internal sealed class MotionCard : Panel {

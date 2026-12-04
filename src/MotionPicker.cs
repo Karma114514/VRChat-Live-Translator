@@ -15,6 +15,9 @@ internal sealed class MotionPicker : MotionButton {
     public event EventHandler SelectedIndexChanged;
     public event EventHandler SelectionChangeCommitted;
     public int ChoiceCount { get { return choices.Length; } }
+    internal int CaptionColumnWidth {get {
+        return InterfaceCaption.Width(Text,Font)+Padding.Horizontal+Margin.Horizontal+4;
+    }}
     public int SelectedIndex {
         get { return selected; }
         set {
@@ -41,7 +44,6 @@ internal sealed class MotionPicker : MotionButton {
         FlatAppearance.MouseOverBackColor=Style.Panel;
         FlatAppearance.MouseDownBackColor=Style.Panel;
         TextAlign=ContentAlignment.MiddleLeft;
-        AutoEllipsis=true;
         UseMnemonic=false;
         Cursor=Cursors.Hand;
     }
@@ -79,7 +81,10 @@ internal sealed class MotionPicker : MotionButton {
         var work=Screen.FromRectangle(anchor).WorkingArea;
         int room=Math.Max(work.Bottom-anchor.Bottom,anchor.Top-work.Top)-PickerPixels(10);
         int padding=PickerPixels(6),gap=PickerPixels(5);
-        int row=RowHeight;
+        int width=Math.Min(work.Width,Math.Max(Width,choices.Max(label=>InterfaceCaption.Width(label,Font))+PickerPixels(56)));
+        int labelWidth=Math.Max(1,width-PickerPixels(52));
+        int labelHeight=Math.Min(choices.Max(label=>InterfaceCaption.WrappedHeight(label,Font,labelWidth)),Font.Height*2+PickerPixels(5));
+        int row=Math.Max(RowHeight,labelHeight+PickerPixels(8));
         int available=Math.Max(3,(room-padding*2)/row);
         bool paged=choices.Length>available;
         int perPage=paged?available-2:choices.Length;
@@ -87,7 +92,6 @@ internal sealed class MotionPicker : MotionButton {
         int page=requestedPage<0?Math.Max(0,selected)/perPage:Math.Max(0,Math.Min(lastPage,requestedPage));
         int start=page*perPage;
         int count=Math.Min(perPage,choices.Length-start);
-        int width=Math.Min(work.Width,Math.Max(Width,choices.Max(text=>TextRenderer.MeasureText(text,Font).Width)+PickerPixels(56)));
         int height=row*(count+(paged?2:0))+padding*2;
         bool above=anchor.Bottom+height+9>work.Bottom&&anchor.Top-work.Top>work.Bottom-anchor.Bottom;
         int x=Math.Max(work.Left,Math.Min(anchor.Left,work.Right-width));
@@ -139,11 +143,14 @@ internal sealed class MotionPicker : MotionButton {
     ToolStripDropDown BuildMenu(int width,int height,int row,int start,int count,int padding) {
         var menu=new ToolStripDropDown {AutoSize=false,CanOverflow=false,LayoutStyle=ToolStripLayoutStyle.VerticalStackWithOverflow,
             Size=new Size(width,height),BackColor=Style.Panel,ForeColor=Style.Text,Font=Font,Padding=new Padding(padding),
-            Renderer=new PickerRenderer()};
+            Renderer=new PickerRenderer(),ShowItemToolTips=true};
         for(int i=start;i<start+count;i++) {
             int index=i;
             var item=new ToolStripMenuItem(choices[i]) {AutoSize=false,Size=new Size(width-padding*2,row),Checked=i==selected,
-                ForeColor=Style.Text,Margin=Padding.Empty,Padding=new Padding(8,0,22,0),TextAlign=ContentAlignment.MiddleLeft};
+                ForeColor=Style.Text,Margin=Padding.Empty,Padding=new Padding(8,0,22,0),TextAlign=ContentAlignment.MiddleLeft,
+                AccessibleName=choices[i]};
+            if(InterfaceCaption.WrappedHeight(item.Text,Font,width-PickerPixels(52))>row)
+                item.ToolTipText=item.Text;
             item.Click+=(s,e)=>Commit(index);
             menu.Items.Add(item);
         }
@@ -213,8 +220,7 @@ internal sealed class MotionPicker : MotionButton {
             float scale=e.Graphics.DpiX/96f;
             int left=(int)Math.Ceiling(10*scale),right=(int)Math.Ceiling(28*scale);
             var bounds=new Rectangle(left,0,Math.Max(0,e.Item.Width-left-right),e.Item.Height);
-            TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,bounds,e.Item.Enabled?Style.Text:DesktopTheme.Current.Disabled,
-                TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+            InterfaceCaption.Draw(e.Graphics,e.Text,e.TextFont,bounds,e.Item.Enabled?Style.Text:DesktopTheme.Current.Disabled);
         }
     }
 }
