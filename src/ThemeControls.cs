@@ -126,22 +126,28 @@ internal sealed class ThemeTabs : TableLayoutPanel {
     readonly Panel pageHost;
     readonly List<Control> pages=new List<Control>();
     readonly List<MotionButton> buttons=new List<MotionButton>();
+    readonly bool vertical;
     int selected=-1;
     internal event EventHandler SelectedIndexChanged;
 
-    internal ThemeTabs(bool showFrame=true) {
+    internal ThemeTabs(bool showFrame=true,bool vertical=false) {
+        this.vertical=vertical;
         pageHost=showFrame?new MotionCard():new Panel();
         pageHost.Dock=DockStyle.Fill;
         pageHost.BackColor=Style.Background;
         pageHost.Padding=new Padding(2);
         pageHost.Margin=new Padding(0,3,0,0);
         Dock=DockStyle.Fill;
-        ColumnCount=1;RowCount=2;
+        ColumnCount=vertical?2:1;RowCount=vertical?1:2;
+        if(vertical) {
+            ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,155));
+            tabs.FlowDirection=FlowDirection.TopDown;
+        }
         ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        RowStyles.Add(new RowStyle(SizeType.Absolute,46));
+        if(!vertical) RowStyles.Add(new RowStyle(SizeType.Absolute,46));
         RowStyles.Add(new RowStyle(SizeType.Percent,100));
         AccessibleRole=AccessibleRole.PageTabList;
-        Controls.Add(tabs,0,0);Controls.Add(pageHost,0,1);
+        Controls.Add(tabs,0,0);Controls.Add(pageHost,vertical?1:0,vertical?0:1);
         tabs.SizeChanged+=(s,e)=>FitTabs();
     }
     internal void AddPages(params Control[] entries) {
@@ -166,6 +172,10 @@ internal sealed class ThemeTabs : TableLayoutPanel {
     }
     void FitTabs() {
         if(buttons.Count==0) return;
+        if(vertical) {
+            foreach(var button in buttons) button.Width=Math.Max(1,tabs.ClientSize.Width-button.Margin.Horizontal);
+            return;
+        }
         var widths=new List<int>(buttons.Count);
         int desired=0,available=Math.Max(1,tabs.ClientSize.Width-buttons.Count*6);
         foreach(var button in buttons) {

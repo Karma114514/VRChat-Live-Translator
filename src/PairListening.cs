@@ -66,7 +66,6 @@ internal sealed partial class PairWindow {
     }
 
     void OpenListenSettings() {
-        if(listenWindow==null||listenWindow.IsDisposed) return;
         if(listenProbeStop!=null) {StopListenProbe();UpdateListening();}
         using(var dialog=new Form()) {
             PairUi.StyleForm(dialog);
@@ -206,11 +205,8 @@ internal sealed partial class PairWindow {
             settings.ListenMode=="process"&&!String.IsNullOrWhiteSpace(settings.ListenProcess));
     }
     void CycleListenDisplay() {
-        var next=settings.Clone();
         var modes=ListenPreferences.Displays;
-        next.ListenDisplay=modes[(ListenPreferences.DisplayIndex(settings.ListenDisplay)+1)%modes.Length];
-        try {next.Save();settings=next;}
-        catch {listenStatus=ui.Get("saveFailed");UpdateListening();return;}
+        ApplyWorkspaceSettings(next=>next.ListenDisplay=modes[(ListenPreferences.DisplayIndex(settings.ListenDisplay)+1)%modes.Length]);
     }
     bool StartListening() {
         if(resourcesDisposed||stoppingListen!=null||listenSession!=null||!IsListenSourceSaved()) return false;
@@ -228,6 +224,7 @@ internal sealed partial class PairWindow {
         int revision=++listenGeneration;
         shownListenGeneration=revision;
         speakerAliases.Clear();
+        listeningReference.Reset();
         var session=new ListenSession(configuration,ListenTarget,ui,api,
             message=>PostListen(revision,()=>listenStatus=message),
             line=>PostListen(revision,()=>{
@@ -247,7 +244,7 @@ internal sealed partial class PairWindow {
                 string alias=ListeningAlias(speaker);
                 if(index>=0) incoming[index]=incoming[index].WithSpeaker(speaker,alias);
                 vrHistory.UpdateListeningSpeaker(revision,number,speaker,alias);
-            }));
+            }),reference:listeningReference.Observe);
         incoming.Clear();
         listenSession=session;
         listenStatus="";

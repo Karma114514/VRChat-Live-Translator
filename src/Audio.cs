@@ -42,6 +42,7 @@ public sealed class Recorder : IDisposable {
     readonly MemoryStream pcm = new MemoryStream();
     volatile bool stopping; Task capture; Exception failure;
     public volatile float Level;
+    internal Action<byte[]> Block;
     public double Peak; public double Seconds { get { lock(pcm) return pcm.Length / 48000.0; } }
     static uint Size { get { return (uint)Marshal.SizeOf(typeof(Header)); } }
     public static List<InputDevice> Devices() {
@@ -83,6 +84,7 @@ public sealed class Recorder : IDisposable {
             for(int i=0;i+1<bytes.Length;i+=2) peak=Math.Max(peak,Math.Abs((int)BitConverter.ToInt16(bytes,i))/32768f);
             Level=peak; Peak=Math.Max(Peak,peak);
             AppendPcm(bytes);
+            if(requeue&&Block!=null) Block(bytes);
         }
         if(requeue) Check(waveInAddBuffer(handle,ptr,Size));
     }

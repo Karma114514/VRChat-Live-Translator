@@ -21,7 +21,10 @@ internal static class VoiceSendRules {
         return armedWhenRecording&&enabled&&ordinaryRecording&&sameArm;
     }
     internal static bool IsSafeAutomaticInput(string input) {
-        return !String.IsNullOrWhiteSpace(input)&&!ListenCapture.IsVirtualSendName(input);
+        if(String.IsNullOrWhiteSpace(input)||ListenCapture.IsVirtualSendName(input))return false;
+        string name=input.ToLowerInvariant();
+        return !name.Contains("stereo mix")&&!name.Contains("what u hear")&&!name.Contains("立体声混音")&&
+            !name.Contains("立體聲混音")&&!name.Contains("ステレオ ミキサー")&&!name.Contains("loopback");
     }
     internal static bool Fresh(long queued,long now) {
         return now>=queued&&(now-queued)/(double)Stopwatch.Frequency<=8;
@@ -40,12 +43,16 @@ internal sealed partial class PairWindow {
     sealed class VoiceSendJob {
         internal readonly string Device,Text;
         internal readonly int Side;
+        internal readonly int HistoryId;
         internal readonly bool Automatic;
         internal readonly EndpointSettings Profile;
+        internal readonly VrReplyDraft Conversation;
         internal readonly long Queued=Stopwatch.GetTimestamp();
         internal readonly CancellationTokenSource Stop=new CancellationTokenSource();
-        internal VoiceSendJob(string device,string text,int side,bool automatic,EndpointSettings profile) {
+        internal VoiceSendJob(string device,string text,int side,bool automatic,EndpointSettings profile,VrReplyDraft conversation=null,int historyId=0) {
             Device=device;Text=text;Side=side;Automatic=automatic;Profile=profile;
+            Conversation=conversation;
+            HistoryId=conversation==null?historyId:conversation.HistoryId;
         }
     }
     bool HasVoiceOutput {get {return !String.IsNullOrWhiteSpace(settings.VoiceSendOutput);}}
@@ -104,24 +111,33 @@ internal sealed partial class PairWindow {
         InvalidateVoiceSendTicket();
         if(!resourcesDisposed) RefreshVoiceSend();
     }
-    void BeginVoiceSend(int side,bool automatic) {
-        if(!HasVoiceOutput||resourcesDisposed||voiceOutputSetupOpen) return;
+    string ConversationVoiceProblem(int side) {
+        if(!HasVoiceOutput||voiceOutputSetupOpen) return "voiceSendNoRoute";
+        if(sending!=null) return "voiceSendPlaying";
+        if(!VoiceSendRules.IsSafeAutomaticInput(settings.DeviceName)) return "voiceSendCaptureLoop";
+        if(VoiceSendConflict) return "voiceSendConflict";
+        return VoiceSendRules.SpeechProfile(settings,languages[side].Code)==null?"voiceSendUnsupported":null;
+    }
+    bool BeginVoiceSend(int side,bool automatic,VrReplyDraft conversation=null) {
+        if(!HasVoiceOutput||resourcesDisposed||voiceOutputSetupOpen) return false;
         if(automatic&&!VoiceSendRules.IsSafeAutomaticInput(settings.DeviceName)) {
-            status.Text=ui.Get("voiceSendCaptureLoop");return;
+            status.Text=ui.Get("voiceSendCaptureLoop");return false;
         }
-        if(VoiceSendConflict) {status.Text=ui.Get("voiceSendConflict");return;}
-        if(ListenCapture.FindVrChat()==0) {status.Text=ui.Get("voiceSendNoGame");return;}
+        if(VoiceSendConflict) {status.Text=ui.Get("voiceSendConflict");return false;}
+        if(ListenCapture.FindVrChat()==0) {status.Text=ui.Get("voiceSendNoGame");return false;}
         var profile=VoiceSendRules.SpeechProfile(settings,languages[side].Code);
-        if(profile==null) {status.Text=ui.Get("voiceSendUnsupported");return;}
-        string text=editors[side].Text.Trim();
-        if(text.Length==0) return;
-        var job=new VoiceSendJob(settings.VoiceSendOutput,text,side,automatic,profile);
+        if(profile==null) {status.Text=ui.Get("voiceSendUnsupported");return false;}
+        string text=(conversation==null?editors[side].Text:conversation.Translation).Trim();
+        if(text.Length==0) return false;
+        var job=new VoiceSendJob(settings.VoiceSendOutput,text,side,automatic,profile,conversation,replyHistoryId);
         if(sending!=null) {
             if(queuedVoice!=null) queuedVoice.Stop.Dispose();
             queuedVoice=job;
         } else RunVoiceSend(job);
+        return true;
     }
     async void RunVoiceSend(VoiceSendJob job) {
+        if(voice!=null&&voice.HandsFree&&voice.CanStop)CancelVrReply();
         sending=job;
         InvalidateVoiceSendTicket();
         RefreshVoiceSend();
@@ -140,10 +156,15 @@ internal sealed partial class PairWindow {
                     if(ListenCapture.FindVrChat()==0) {result="voiceSendNoGame";return;}
                     result=await Task.Run(()=>VoiceRouteProblem(job.Device),token);
                     if(result!=null) return;
-                    if(first&&job.Automatic&&!VoiceSendRules.Fresh(job.Queued,Stopwatch.GetTimestamp())) {
+                    if(job.Conversation!=null&&(!IsCurrentVrReply(job.Conversation)||vrPanel==null||!vrPanel.ConversationAvailable)) {
+                        result="voiceSendExpired";return;
+                    }
+                    long started=job.Conversation==null?job.Queued:job.Conversation.StoppedAt;
+                    if(first&&job.Automatic&&!VoiceSendRules.Fresh(started,Stopwatch.GetTimestamp())) {
                         result="voiceSendExpired";return;
                     }
                     first=false;
+                    if(job.Conversation!=null) job.Conversation.VoiceStarted=true;
                     status.Text=ui.Get("voiceSendPlaying");
                     await ListenCapture.PlayToVoiceOutput(job.Device,ListenCapture.MonoVoiceWave(wave),null,token);
                 }
@@ -153,12 +174,21 @@ internal sealed partial class PairWindow {
         catch(VoiceIsolationException) {if(!job.Stop.IsCancellationRequested) result="voiceSendIsolation";}
         catch(Exception) {if(!job.Stop.IsCancellationRequested) result="voiceSendFailed";}
         finally {
+            workspaceOutputQuietAt=vrConversationClock.ElapsedMilliseconds+350;
             sending=null;
             job.Stop.Dispose();
             InvalidateVoiceSendTicket();
             if(!resourcesDisposed&&!IsDisposed) {
+                if(result=="voiceSendDone") vrHistory.MarkSent(job.HistoryId);
                 if(result=="voiceSendIsolation") SetAutoVoiceSend(false);
                 if(result!=null) status.Text=ui.Get(result);
+                if(IsCurrentVrReply(job.Conversation)) {
+                    var draft=job.Conversation;
+                    string message=ui.Get(result??"voiceSendStopped");
+                    if(draft.TextSubmitted&&result!="voiceSendDone") message=ui.Get("chatboxSubmitted")+" · "+message;
+                    draft.FeedbackFor(result=="voiceSendDone"?VrReplyStage.Finished:VrReplyStage.Failed,
+                        message,vrConversationClock.ElapsedMilliseconds);
+                }
                 RefreshVoiceSend();
                 var next=queuedVoice;
                 queuedVoice=null;
@@ -191,14 +221,14 @@ internal sealed partial class PairWindow {
     internal void ResumeVoiceOutput() {
         if(VoiceCableSetup.ResumeReady) OpenVoiceOutput(true);
     }
-    void OpenVoiceOutput(bool resume) {
+    void OpenVoiceOutput(bool resume,bool automaticSetup=false) {
         if(voiceOutputSetupOpen||settingsOpen) return;
         voiceOutputSetupOpen=true;
         CancelVoiceSend(false);
         voiceArm++;
         try {
             using(var dialog=new VoiceOutputDialog(ui,settings,autoVoiceSend,SaveVoiceOutput)) {
-                if(resume) dialog.Shown+=(s,e)=>dialog.AutoSetup();
+                if(resume||automaticSetup) dialog.Shown+=(s,e)=>dialog.AutoSetup();
                 if(dialog.ShowDialog(this)!=DialogResult.OK) return;
                 if(!SaveVoiceOutput(dialog.Output,null)) return;
                 SetAutoVoiceSend(dialog.Automatic);

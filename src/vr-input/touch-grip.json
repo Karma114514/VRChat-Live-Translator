@@ -23,8 +23,18 @@
     },
     "/actions/capture":{
       "sources":[
-        {"path":"/user/hand/left/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"},"position":{"output":"/actions/capture/in/stick_position"}}},
-        {"path":"/user/hand/right/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"},"position":{"output":"/actions/capture/in/stick_position"}}}
+        {"path":"/user/hand/left/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"},"touch":{"output":"/actions/capture/in/stick_touch"},"position":{"output":"/actions/capture/in/stick_position"}}},
+        {"path":"/user/hand/right/input/joystick","mode":"joystick","inputs":{"click":{"output":"/actions/capture/in/stick"},"touch":{"output":"/actions/capture/in/stick_touch"},"position":{"output":"/actions/capture/in/stick_position"}}},
+        {"path":"/user/hand/left/input/x","mode":"button","inputs":{"click":{"output":"/actions/capture/in/face_first"},"touch":{"output":"/actions/capture/in/face_first_touch"}}},
+        {"path":"/user/hand/right/input/a","mode":"button","inputs":{"click":{"output":"/actions/capture/in/face_first"},"touch":{"output":"/actions/capture/in/face_first_touch"}}},
+        {"path":"/user/hand/left/input/y","mode":"button","inputs":{"click":{"output":"/actions/capture/in/face_second"},"touch":{"output":"/actions/capture/in/face_second_touch"}}},
+        {"path":"/user/hand/right/input/b","mode":"button","inputs":{"click":{"output":"/actions/capture/in/face_second"},"touch":{"output":"/actions/capture/in/face_second_touch"}}},
+        {"path":"/user/hand/left/input/trigger","mode":"trigger","inputs":{"pull":{"output":"/actions/capture/in/trigger_pull"},"click":{"output":"/actions/capture/in/trigger_click"},"touch":{"output":"/actions/capture/in/trigger_touch"}}},
+        {"path":"/user/hand/right/input/trigger","mode":"trigger","inputs":{"pull":{"output":"/actions/capture/in/trigger_pull"},"click":{"output":"/actions/capture/in/trigger_click"},"touch":{"output":"/actions/capture/in/trigger_touch"}}},
+        {"path":"/user/hand/left/input/grip","mode":"trigger","inputs":{"pull":{"output":"/actions/capture/in/grip_pull"},"click":{"output":"/actions/capture/in/grip_button"}}},
+        {"path":"/user/hand/right/input/grip","mode":"trigger","inputs":{"pull":{"output":"/actions/capture/in/grip_pull"},"click":{"output":"/actions/capture/in/grip_button"}}},
+        {"path":"/user/hand/left/input/thumbrest","mode":"button","inputs":{"touch":{"output":"/actions/capture/in/thumbrest"}}},
+        {"path":"/user/hand/right/input/thumbrest","mode":"button","inputs":{"touch":{"output":"/actions/capture/in/thumbrest"}}}
       ]
     }
   }

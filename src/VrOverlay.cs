@@ -155,6 +155,11 @@ internal sealed class VrOverlayFrame {
     public string TopLabel="",BottomLabel="",Top="",Bottom="",Status="",Voice="";
     public bool CanCopyTop,CanCopyBottom,CanReadTop,CanReadBottom,CanChooseDirection,Recording;
     public string ListenCaption="",Heard="",HeardOriginal="",ListenStatus="",ListenDisplay="",HeardSpeaker="";
+    public string CaptionKey="",CaptionText="",CaptionOriginal="",CaptionSpeaker="";
+    public string ReplyLabel="",ReplyOriginal="",ReplyText="",ReplyHint="",ReplyRetryLabel="";
+    public string ReplyOutputLabel="";
+    public bool ReplyCanCancel,ReplyCanRetry;
+    public int ReplyTicket=-1;
     public bool Listening,KeepListenPair;
     public int ChatboxTicket=-1,ReviseTicket=-1,VoiceTicket=-1;
     public bool SendingVoice,CanConfigureAutoVoice,AutoVoice;
@@ -173,7 +178,8 @@ internal sealed class VrOverlayFrame {
             VoiceTicket.ToString(),SendingVoice.ToString(),CanConfigureAutoVoice.ToString(),AutoVoice.ToString(),
             ChatboxTicket.ToString(),ReviseTicket.ToString(),ReviseRecording.ToString(),CanUndo.ToString(),Situation,SituationRecording.ToString(),
             SituationRecognizing.ToString(),AutoCopy.ToString(),AutoCopyRomaji.ToString(),HasJapanese.ToString(),ReadingRevision.ToString(),
-            (TopReading!=null).ToString(),(BottomReading!=null).ToString());
+            (TopReading!=null).ToString(),(BottomReading!=null).ToString(),ReplyTicket.ToString(),
+            ReplyCanCancel.ToString(),ReplyCanRetry.ToString(),ReplyRetryLabel);
     }
 }
 
@@ -242,7 +248,7 @@ internal sealed partial class VrPanel : IDisposable {
     int quittingServer;
     bool updateNeeded=true,suspended;
     int pressed,intTop,intBottom,missingFrames;
-    int topOverflow,bottomOverflow;
+    int topOverflow=0,bottomOverflow=0;
     TextReading pressedReading;
     int pressedChatboxTicket=-1,paintedChatboxTicket=-1,paintedReviseTicket=-1;
     long reviseChangedAt;
@@ -277,12 +283,15 @@ internal sealed partial class VrPanel : IDisposable {
         timer.Tick+=(s,e)=>Tick();
     }
     public void Start() { retryAt=0;timer.Start();Tick(); }
+    internal void StartAfterLaunch() {retryAt=clock.ElapsedMilliseconds+460;timer.Start();}
     public void RefreshSize() {Tick();}
     public void Stop() {timer.Stop();Disconnect();SetHistoryOpen(false);FailureStep=VrFailureStep.None;FailureCode=null;}
     public void Suspend(bool suspend) {
         suspended=suspend;
+        if(suspend&&WorkspaceHandsFree!=null)WorkspaceHandsFree(false);
+        if(suspend)workspaceInput.Reset();
         if(suspend&&runtime!=null) {
-            try {CloseCapture();HidePanel();} catch {Disconnect(true);}
+            try {CloseCapture();HideConversation();HidePanel();} catch {Disconnect(true);}
         }
     }
     public void InvalidatePlacement() {
@@ -313,10 +322,13 @@ internal sealed partial class VrPanel : IDisposable {
         using(var session=new VrRuntime(false,quittingServer)) return work(session);
     }
     void Disconnect(bool preserveRecall=false) {
+        if(WorkspaceHandsFree!=null)WorkspaceHandsFree(false);
+        workspaceInput.Reset();
         bool findAgain=preserveRecall&&recalled;
         var current=runtime;
         if(current!=null) {
             try {
+                CloseConversationLayers(current);
                 CloseCapture();
                 current.ReleaseGripAction();
                 current.ReleaseCaptureInput();
@@ -387,8 +399,14 @@ internal sealed partial class VrPanel : IDisposable {
             step=VrFailureStep.Tracking;
             bool dashboard=runtime.DashboardVisible;
             if(sceneDismissal!=null||sceneTranslation!=0) UpdateCaptureScene(now,dashboard);
+            runtime.ReadPoses();
+            var frame=snapshot();
+            VrTransform conversationHead;
+            UpdateConversation(frame,now,!WorkspacePageOpen&&!workspaceHidden&&!dashboard&&capturePanelText==null&&
+                !captureFrameHidden&&runtime.Pose(0,out conversationHead));
+            TickWorkspace(frame,dashboard,now);
             if(captureFrameHidden) {
-                if(captureGuide!=null) {runtime.ReadPoses();UpdateCaptureGuide(now,dashboard,false);}
+                if(captureGuide!=null) UpdateCaptureGuide(now,dashboard,false);
                 return;
             }
             if(panelMeters!=desiredWidth) {
@@ -402,7 +420,6 @@ internal sealed partial class VrPanel : IDisposable {
             if(device==VrRuntime.NoDevice&&!recalled) {
                 TickCalibration(now,dashboard,false);
                 if(captureGuide!=null) {
-                    runtime.ReadPoses();
                     UpdateCaptureGuide(now,dashboard,false);
                 }
                 TrackingState=VrTrackingState.NoController;
@@ -429,7 +446,6 @@ internal sealed partial class VrPanel : IDisposable {
                 recallPending=false;
             }
             // SteamVR tracks the locked panel at compositor rate, including when our pose sample is late.
-            runtime.ReadPoses();
             VrTransform hand;
             bool tracked=runtime.Pose(device,out hand);
             if(placement.Editing) {
@@ -453,7 +469,6 @@ internal sealed partial class VrPanel : IDisposable {
             if(opacity!=panelAlpha) {runtime.SetPanelAlpha(handle,opacity);panelAlpha=opacity;}
             TickCalibration(now,dashboard,tracked||recalled);
             step=VrFailureStep.Image;
-            var frame=snapshot();
             Recording=frame.Recording;
             if(frame.Top!=lastTop) {lastTop=frame.Top;intTop=0;}
             if(frame.Bottom!=lastBottom) {lastBottom=frame.Bottom;intBottom=0;}
@@ -490,6 +505,7 @@ internal sealed partial class VrPanel : IDisposable {
                 signature=state;
                 updateNeeded=false;
             }
+            if(workspaceHidden) return;
             if(!displayed) {
                 runtime.Show(handle);
                 displayed=true;
@@ -504,7 +520,7 @@ internal sealed partial class VrPanel : IDisposable {
             PointerState=dashboard&&!interactive?VrPointerState.Dashboard:
                 TrackingState!=VrTrackingState.Wrist&&TrackingState!=VrTrackingState.Recalled?VrPointerState.Waiting:
                 !pointerTracked?VrPointerState.NoPose:aiming!=0?VrPointerState.OnPanel:VrPointerState.Outside;
-            if(pressed!=0&&now-pressedAt>2200) pressed=0;
+            if(pressed!=0&&now-pressedAt>2200) {pressed=0;workspaceDrag=workspaceTrackDrag=false;}
             bool guideDragging=captureGuide!=null&&captureGuide.IsDragging;
             if(panelAlpha<.12f) inputFocus.Reset();
             bool wantsInput=panelAlpha>=.12f&&!guideDragging&&inputFocus.Update(now,aiming!=0,pressed!=0||placement.Holding,dashboard&&!interactive);
@@ -518,7 +534,7 @@ internal sealed partial class VrPanel : IDisposable {
                 Handle(item,frame,hand*boundOffset,now,dashboard,tracked||recalled);
             if(runtime!=null&&captureGuide!=null) UpdateCaptureGuide(now,dashboard,aiming!=0||runtime.HasPointer(handle));
             if(runtime!=null&&captureReader!=null&&!wantsInput&&!runtime.HasPointer(handle)) captureReader.Aim(false,now);
-            if(runtime!=null&&displayed) PollCaptureShortcut(frame,dashboard,now);
+            if(runtime!=null&&displayed&&SaveWorkspace==null) PollCaptureShortcut(frame,dashboard,now);
         } catch(Exception ex) {
             FailureStep=step;
             var vrError=ex as VrRuntimeException;
@@ -689,6 +705,10 @@ internal sealed partial class VrPanel : IDisposable {
                 ScrollHistory(item.Type==SmoothScroll?-80f*item.Y:item.Y>0?-72:item.Y<0?72:0);
                 return;
             }
+            if(UsesWorkspace(frame)) {
+                if(!WorkspacePageOpen||workspaceDetail!=null) ScrollWorkspace(item.Type==SmoothScroll?-80f*item.Y:item.Y>0?-72:item.Y<0?72:0);
+                return;
+            }
             var top=HasListenStrip(frame)?listenTopCard:topCard;
             var bottom=HasListenStrip(frame)?listenBottomCard:bottomCard;
             if(HasListenStrip(frame)&&listenStrip.Contains(lastPointer)) {
@@ -709,6 +729,18 @@ internal sealed partial class VrPanel : IDisposable {
             int hover=Hit(pointer,frame);
             if(hoveredAction!=hover) {hoveredAction=hover;updateNeeded=true;}
             MoveCapturePointer(item,pointer,now);
+            if(pressed==WorkspaceFeed&&item.Cursor==pressedCursor) {
+                int delta=workspacePointerY-pointer.Y;
+                workspaceDragDistance+=Math.Abs(delta);
+                if(workspaceTrackDrag) {
+                    float fraction=Math.Max(0,Math.Min(1,(pointer.Y-feedRail.Top)/(float)feedRail.Height));
+                    ScrollWorkspace(fraction*WorkspaceScrollMax-WorkspaceScrollOffset);
+                } else if(workspaceDragDistance>=6) {
+                    workspaceDrag=true;
+                    ScrollWorkspace(delta);
+                }
+                workspacePointerY=pointer.Y;pressedAt=now;
+            }
             if(historyOpen&&item.Cursor==pressedCursor) {
                 if(pressed==HistoryTrack) {DragHistoryTrack(pointer.Y);pressedAt=now;}
                 if(pressed==HistoryContent) {
@@ -731,12 +763,22 @@ internal sealed partial class VrPanel : IDisposable {
             if(pressed!=0||target==0||!tracked) return;
             if(target==SendChatbox&&(paintedChatboxTicket!=frame.ChatboxTicket||now-item.Age*1000.0<chatboxChangedAt)) return;
             if(target==SendVoice&&(paintedVoiceTicket!=frame.VoiceTicket||now-item.Age*1000.0<voiceSendChangedAt)) return;
+            if(target==Record&&frame.ReplyTicket>=0&&VisibleReplyTicket!=frame.ReplyTicket) return;
             bool replyButton=target==Revise||target==FinishRevision||target==UndoRevision;
             if(replyButton&&(paintedReviseTicket!=frame.ReviseTicket||now-item.Age*1000.0<reviseChangedAt)) return;
             pressed=target;
-            pressedHistoryEntry=target==HistoryCopy?HistoryEntryAtCopy(pointer):target==HistoryImage?HistoryEntryAtImage(pointer):null;
+            if(UsesWorkspace(frame)&&target>=WorkspaceStart) {
+                workspacePressedSerial=workspaceSerial;
+                workspacePointerY=pointer.Y;workspaceDragDistance=0;workspaceDrag=false;
+                workspaceTrackDrag=target==WorkspaceFeed&&Rectangle.Inflate(feedRail,5,0).Contains(pointer);
+                workspacePressEntry=target==WorkspaceFeed?WorkspaceEntryAt(pointer):
+                    workspaceControls[target-WorkspaceStart].Entry;
+                if(workspaceBrowsing)workspaceAccess=now;
+            }
+            pressedHistoryEntry=target==HistoryCopy?HistoryEntryAtCopy(pointer,out pressedHistoryPart):target==HistoryImage?HistoryEntryAtImage(pointer):null;
             pressedReading=target==RomajiTop?frame.TopReading:target==RomajiBottom?frame.BottomReading:null;
-            pressedChatboxTicket=target==SendVoice?frame.VoiceTicket:target==SendChatbox?frame.ChatboxTicket:replyButton?frame.ReviseTicket:-1;
+            pressedChatboxTicket=target==SendVoice?frame.VoiceTicket:target==SendChatbox?frame.ChatboxTicket:
+                target==Record?frame.ReplyTicket:replyButton?frame.ReviseTicket:-1;
             pressedDevice=item.Device;
             pressedCursor=item.Cursor;
             pressedAt=now;
@@ -750,16 +792,33 @@ internal sealed partial class VrPanel : IDisposable {
             item.Device!=VrRuntime.NoDevice&&pressedDevice!=VrRuntime.NoDevice) return;
         int saved=pressed;
         pressed=0;
+        if(saved==WorkspaceFeed) {
+            bool select=!workspaceDrag&&!workspaceTrackDrag&&target==WorkspaceFeed&&workspacePressEntry>=0&&
+                workspacePressEntry==WorkspaceEntryAt(pointer);
+            workspaceDrag=workspaceTrackDrag=false;
+            if(workspaceBrowsing)workspaceAccess=now;
+            if(select&&workspaceDetail==null)SelectWorkspaceLine(workspacePressEntry);
+            return;
+        }
         if(target==0||target!=saved) return;
-        if(target>=CalibrationOpen&&target<CalibrationAdjust+8) {ActOnCalibration(target);return;}
+        if(UsesWorkspace(frame)&&target>=WorkspaceStart) {
+            if(workspaceBrowsing)workspaceAccess=now;
+            var action=workspaceControls[target-WorkspaceStart];
+            if(workspacePressedSerial==workspaceSerial&&workspacePressEntry==action.Entry&&action.Invoke!=null) {
+                action.Invoke();WorkspaceRefresh();
+            }
+            return;
+        }
+        if(target>=CalibrationOpen&&target<CalibrationAdjust+10) {ActOnCalibration(target);return;}
         if(target>=CaptureViewMode&&target<=CaptureScene||target==CaptureHands) {CaptureActionClick(target);return;}
         switch(target) {
             case HistoryOpen: SetHistoryOpen(true);break;
             case HistoryClose: SetHistoryOpen(false);break;
             case HistoryCopy:
-                var entry=HistoryEntryAtCopy(pointer);
-                if(entry!=null&&ReferenceEquals(entry,pressedHistoryEntry))
-                    Hint(locale().Get(CopyHistoryClick(entry)?"copied":"clipboardBusy"));
+                HistoryCopyPart picked;
+                var entry=HistoryEntryAtCopy(pointer,out picked);
+                if(entry!=null&&ReferenceEquals(entry,pressedHistoryEntry)&&picked==pressedHistoryPart)
+                    CopyVrHistory(entry,picked);
                 pressedHistoryEntry=null;
                 break;
             case HistoryImage:
@@ -797,7 +856,7 @@ internal sealed partial class VrPanel : IDisposable {
             case Cancel: CancelPlacement();break;
             case ReturnToWrist: ToggleRecall();break;
             case Hide: hide();break;
-            case Record: record();break;
+            case Record: if(pressedChatboxTicket==frame.ReplyTicket) record();break;
             case Listen: if(ListenClick!=null) ListenClick();break;
             case ChangeListenDisplay: if(ListenDisplayClick!=null) ListenDisplayClick();break;
             case CopyTop: textAction(0,false);break;
@@ -911,6 +970,8 @@ internal sealed partial class VrPanel : IDisposable {
     internal int Hit(Point point,VrOverlayFrame frame) {
         if(capturePanelText!=null) return CaptureHit(point);
         if(historyOpen) return HitHistory(point);
+        if(UsesWorkspace(frame)) return WorkspaceHit(point);
+#if VR_LAYOUT_TEST
         if(editButton.Contains(point)) return recalled?ReturnToWrist:Edit;
         if(hideButton.Contains(point)) return Hide;
         if(placement.Editing) {
@@ -949,6 +1010,7 @@ internal sealed partial class VrPanel : IDisposable {
         if(frame.ReviseTicket>=0&&ReviseClick!=null&&ReviseArea(bottom).Contains(point))
             return frame.ReviseRecording?FinishRevision:Revise;
         if(frame.CanUndo&&UndoClick!=null&&UndoArea(bottom).Contains(point)) return UndoRevision;
+#endif
         return 0;
     }
     string Word(string en,string zh) {return VrOptions.TextFor(locale(),en,zh);}
@@ -962,6 +1024,8 @@ internal sealed partial class VrPanel : IDisposable {
             g.Clear(theme.Background);
             if(capturePanelText!=null) {DrawCapturePage(g,theme);return bitmap;}
             if(historyOpen) {DrawHistory(g,theme);return bitmap;}
+            if(UsesWorkspace(frame)) {DrawWorkspace(g,theme,frame);return bitmap;}
+#if VR_LAYOUT_TEST
             Label(g,"VRC "+Word("Translate","翻译"),
                 titleFont,theme.Text,new Rectangle(21,12,207,54),false);
             Icon(g,editButton,recalled?"vr":placement.Editing?"unlock":"lock",theme,true);
@@ -1019,7 +1083,8 @@ internal sealed partial class VrPanel : IDisposable {
                 if(frame.Recording&&!frame.ReviseRecording&&!frame.SituationRecording) {
                     Icon(g,recordButton,"stop",theme,recording:true);
                     if(hint.Length==0&&frame.Status.Length==0) status=frame.Voice;
-                } else if(!frame.ReviseRecording&&!frame.SituationRecording) Icon(g,recordButton,"microphone",theme,true);
+                } else if(!frame.ReviseRecording&&!frame.SituationRecording)
+                    Icon(g,recordButton,frame.ReplyTicket>=0?"send":"microphone",theme,true);
                 if(frame.ListenCaption.Length!=0) SwitchButton(g,listenArea,"",frame.Listening,theme,"listen");
                 if(frame.ListenDisplay.Length!=0) DrawListenMode(g,frame.ListenDisplay,theme);
                 if(frame.CanChooseDirection) {
@@ -1035,6 +1100,7 @@ internal sealed partial class VrPanel : IDisposable {
                 }
             }
             Label(g,status,labelFont,theme.Muted,footerCaption,false);
+#endif
         }
         return bitmap;
     }
@@ -1161,7 +1227,7 @@ internal sealed partial class VrPanel : IDisposable {
             case Edit: return placement.Editing?Word("Lock","锁定"):Word("Unlock","解锁");
             case ReturnToWrist: return Word("Return to wrist","回手腕");
             case Hide: return Word("Close","关闭");
-            case Record: return frame.Voice;
+            case Record: return frame.ReplyTicket>=0?frame.ReplyHint:frame.Voice;
             case CopyTop: case CopyBottom: return Word("Copy","复制");
             case ReadTop: case ReadBottom: return Word("Read aloud","朗读");
             case Listen: return frame.ListenCaption;
@@ -1247,6 +1313,19 @@ internal static class VrText {
         if(CaptionTest!=null&&!String.IsNullOrWhiteSpace(text)) CaptionTest(text,bounds,complete);
 #endif
         return complete;
+    }
+    internal static bool CaptionFits(Graphics g,string text,Font font,Rectangle bounds) {
+        if(String.IsNullOrEmpty(text))return true;
+        if(FitCaption(g,text,font,bounds))return true;
+        float size=Math.Max(15,font.Size*.83f);
+        if(size>=font.Size)return false;
+        using(var smaller=new Font(font.FontFamily,size,font.Style,GraphicsUnit.Pixel))
+            return FitCaption(g,text,smaller,bounds);
+    }
+    static bool FitCaption(Graphics g,string text,Font font,Rectangle bounds) {
+        if(bounds.Width<=0||bounds.Height<=0)return false;
+        var single=Measure(g,text,font,16384,TextFormatFlags.SingleLine);
+        return single.Height<=bounds.Height&&(single.Width<=bounds.Width||Measure(g,text,font,bounds.Width).Height<=bounds.Height);
     }
 #if VR_LAYOUT_TEST
     internal static Action<string,Rectangle,bool> CaptionTest;

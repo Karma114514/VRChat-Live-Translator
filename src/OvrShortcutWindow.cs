@@ -49,11 +49,11 @@ internal sealed class OvrShortcutWindow : Form {
         var intro=Style.Label(ui.Get("ovrShortcutIntro"),10,Style.Muted);
         intro.Dock=DockStyle.Fill;intro.AutoSize=false;
         layout.Controls.Add(intro,0,1);
-        var targets=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
-        var targetButtons=new Button[4];
+        var targetButtons=new Button[OvrRecordingBinding.ActionLabels.Length];
+        var targets=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=targetButtons.Length,RowCount=1,Margin=Padding.Empty};
         for(int i=0;i<targetButtons.Length;i++) {
             var selected=(OvrShortcutAction)i;
-            targets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
+            targets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/targetButtons.Length));
             targetButtons[i]=PairUi.Action(ui.Get(OvrRecordingBinding.ActionLabels[i]),()=>{
                 action=selected;
                 for(int j=0;j<targetButtons.Length;j++)
@@ -145,7 +145,7 @@ internal sealed class OvrShortcutWindow : Form {
     void UpdateDefaultCapture() {
         if(updating||changeDefaultCapture==null) return;
         try {
-            if(defaultCapture.Checked&&new[]{OvrShortcutAction.Record,OvrShortcutAction.Listen,OvrShortcutAction.RegionScreenshot}
+            if(defaultCapture.Checked&&new[]{OvrShortcutAction.Record,OvrShortcutAction.Listen,OvrShortcutAction.RegionScreenshot,OvrShortcutAction.CancelReply}
                 .Select(OvrRecordingBinding.ReadSavedShortcut).Any(record=>record!=null&&record.Chord!=null&&
                     record.Chord.Split('|').Select(OvrRecordingBinding.ButtonIndex).OrderBy(i=>i).SequenceEqual(new[]{4,5})))
                 throw new InvalidOperationException(Word("Both sticks are already assigned to another action.",

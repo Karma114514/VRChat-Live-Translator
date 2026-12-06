@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace VrLanguage {
@@ -27,21 +28,25 @@ internal sealed class VrOptions : Form {
     string Word(string en,string zh) {return TextFor(ui,en,zh);}
 
     public VrOptions(InterfaceText language,Func<Settings> settings,VrPanel panel,Action<bool> apply,Action<int> reset,
-        Action<int> resizePanel=null,Action<bool> setFade=null,Action<bool> setOcr=null) {
+        Action<int> resizePanel,Action<bool> setFade,Func<Action<Settings>,bool> save,Action openListening,Action openVoice,
+        Action openOvrAdvanced) {
         ui=language;this.settings=settings;this.panel=panel;this.apply=apply;this.reset=reset;
         this.resizePanel=resizePanel;
         PairUi.StyleForm(this);
         Text=Word("VR overlay","VR 覆盖层");
         StartPosition=FormStartPosition.CenterParent;
-        ClientSize=new Size(640,453);
-        MinimumSize=new Size(615,484);
+        ClientSize=new Size(730,459);
+        MinimumSize=new Size(690,443);
         ShowInTaskbar=false;MaximizeBox=false;MinimizeBox=false;
 
-        var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,Padding=new Padding(24,12,24,10),RowCount=11};
-        foreach(var size in new[]{52,37,48,30,49,resizePanel==null?0:40,resizePanel==null?0:42,setFade==null?0:35,setOcr==null?0:40,-1,47})
-            layout.RowStyles.Add(new RowStyle(size<0?SizeType.Percent:SizeType.Absolute,size<0?100:size));
-        Controls.Add(layout);
-        layout.Controls.Add(Style.Label(Text,20,Style.Text),0,0);
+        var layout=SettingsPage(ui.Get("settingsGeneral"),52,42,52,41,49,54);
+        var listen=SettingsPage(ui.Get("listenTitle"),52,45,45,47,47,45);
+        var capture=SettingsPage(Word("Screenshots","截图"),52,45,45,47,45);
+        var keys=SettingsPage(Word("Shortcuts","快捷键"),52,49,66,49);
+        var appearance=SettingsPage(ui.Get("appearance"),52,49,45,44,44);
+        var tabs=new ThemeTabs(showFrame:false,vertical:true) {Padding=new Padding(13)};
+        Controls.Add(tabs);
+        tabs.AddPages(layout,listen,capture,keys,appearance);
         enabled.Text=Word("Show VR overlay when SteamVR is running","SteamVR 运行时显示覆盖层");
         enabled.Checked=settings().VrOverlayEnabled;
         enabled.CheckedChanged+=(s,e)=>SetEnabled();
@@ -68,6 +73,7 @@ internal sealed class VrOptions : Form {
         diagnostics.Width=130;
         positionRow.Controls.Add(diagnostics);
         layout.Controls.Add(positionRow,0,4);
+        layout.Controls.Add(PairUi.Action(Word("Configure virtual microphone","配置虚拟麦克风"),openVoice),0,5);
         connectionTimer.Tick+=(s,e)=>RefreshConnection();
         Shown+=(s,e)=>{RefreshConnection();connectionTimer.Start();};
         if(resizePanel!=null) {
@@ -83,10 +89,10 @@ internal sealed class VrOptions : Form {
             sizeRow.Controls.Add(title,0,0);
             sizeRow.Controls.Add(scale,1,0);
             sizeRow.Controls.Add(scaleValue,2,0);
-            layout.Controls.Add(sizeRow,0,5);
+            appearance.Controls.Add(sizeRow,0,2);
             var resetSize=PairUi.Action(ui.Get("vrPanelSizeReset"),()=>{scale.Value=100;ApplySize();});
             resetSize.Anchor=AnchorStyles.Left;
-            layout.Controls.Add(resetSize,0,6);
+            appearance.Controls.Add(resetSize,0,3);
             scaleTimer.Tick+=(s,e)=>ApplySize();
             scale.ValueChanged+=(s,e)=>{
                 scaleValue.Text=scale.Value+"%";
@@ -107,26 +113,164 @@ internal sealed class VrOptions : Form {
                     ShowError(ex);
                 }
             };
-            layout.Controls.Add(gazeFade,0,7);
+            appearance.Controls.Add(gazeFade,0,4);
         }
-        if(setOcr!=null) {
-            var local=new ThemeSwitch {Dock=DockStyle.Fill,Text=ui.Get("captureLocalOcr"),Checked=settings().LocalScreenshotOcr};
-            local.CheckedChanged+=(s,e)=>{
-                if(updating) return;
-                try {setOcr(local.Checked);}
-                catch(Exception ex) {
-                    updating=true;
-                    try {local.Checked=settings().LocalScreenshotOcr;}
-                    finally {updating=false;}
-                    ShowError(ex);
-                }
+
+        ButtonIn(listen,1,ui.Get("listenSettings"),openListening);
+        ToggleIn(listen,2,Word("Cinematic subtitles","电影式字幕"),s=>s.VrConversationHud,(s,v)=>s.VrConversationHud=v,save);
+        ChoiceIn(listen,3,Word("Subtitle content","字幕内容"),ListenPreferences.DisplayKeys.Select(key=>ui.Get(key)).ToArray(),
+            s=>ListenPreferences.DisplayIndex(s.ListenDisplay),(s,i)=>s.ListenDisplay=ListenPreferences.Displays[i],save);
+        var seconds=new[]{3,5,8};
+        ChoiceIn(listen,4,Word("Subtitle display time","字幕停留"),seconds.Select(t=>t+Word(" s"," 秒")).ToArray(),
+            s=>Math.Max(0,Array.IndexOf(seconds,s.VrCaptionHold)),(s,i)=>s.VrCaptionHold=seconds[i],save);
+        ButtonIn(listen,5,Word("Calibrate subtitles in VR","在 VR 中校准字幕"),()=>OpenInHeadset(()=>panel.OpenWorkspaceCalibration(false)));
+        ButtonIn(capture,1,Word("Calibrate viewfinder in VR","在 VR 中校准取景框"),()=>OpenInHeadset(()=>panel.OpenWorkspaceCalibration(true)));
+        ToggleIn(capture,2,Word("Show screenshot in view","在视野内显示截图"),s=>s.VrCaptureInView,(s,v)=>s.VrCaptureInView=v,save);
+        var counts=new[]{0,1,3};
+        ChoiceIn(capture,3,Word("Full screenshot countdown","全屏截图倒计时"),new[]{Word("Immediately","立即截图"),
+            "1"+Word(" s"," 秒"),"3"+Word(" s"," 秒")},
+            s=>Array.IndexOf(counts,VrWorkspaceRules.Countdown(s.VrScreenshotCountdown)),(s,i)=>s.VrScreenshotCountdown=counts[i],save);
+        ButtonIn(keys,1,ui.Get("ovrShortcutTitle"),()=>EditWorkspaceShortcuts(ui,panel,this));
+        var summary=Style.Label("",10,Style.Muted);
+        summary.AutoSize=false;summary.Dock=DockStyle.Fill;keys.Controls.Add(summary,0,2);
+        Action update=()=>summary.Text=Word("Confirm","确认发送")+"  "+panel.WorkspaceBindingLabel("confirm")+"    "+
+            Word("Speak again","重说")+"  "+panel.WorkspaceBindingLabel("redo")+"    "+
+            ui.Get("cancel")+"  "+panel.WorkspaceBindingLabel("cancel");
+        update();connectionTimer.Tick+=(s,e)=>update();
+        ButtonIn(keys,3,"OVR Advanced Settings",openOvrAdvanced);
+        ChoiceIn(appearance,1,ui.Get("appearance"),DesktopTheme.Choices.Select(key=>ui.Get("theme."+key)).ToArray(),
+            s=>Math.Max(0,Array.IndexOf(DesktopTheme.Choices,s.DesktopAppearance)),(s,i)=>s.DesktopAppearance=DesktopTheme.Choices[i],save);
+    }
+    TableLayoutPanel SettingsPage(string title,params int[] rows) {
+        var page=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,Padding=new Padding(14,0,7,7),RowCount=rows.Length,Text=title};
+        foreach(int row in rows) page.RowStyles.Add(new RowStyle(SizeType.Absolute,row));
+        page.Controls.Add(Style.Label(title,18,Style.Text),0,0);
+        return page;
+    }
+    void ButtonIn(TableLayoutPanel page,int row,string title,Action action) {
+        var button=PairUi.Action(title,action);
+        button.Dock=DockStyle.Fill;
+        page.Controls.Add(button,0,row);
+    }
+    void OpenInHeadset(Action action) {
+        if(!panel.Connected) {
+            MessageBox.Show(this,Word("Open SteamVR and enable the overlay to continue.","请先打开 SteamVR 并启用覆盖层。"),Text);
+            return;
+        }
+        if(panel.Suspended) panel.Suspend(false);
+        action();
+        Close();
+    }
+    void ToggleIn(TableLayoutPanel page,int row,string title,Func<Settings,bool> read,Action<Settings,bool> write,
+        Func<Action<Settings>,bool> save) {
+        var toggle=new ThemeSwitch {Dock=DockStyle.Fill,Text=title,Checked=read(settings())};
+        toggle.CheckedChanged+=(s,e)=>{
+            if(updating)return;
+            if(save(next=>write(next,toggle.Checked)))return;
+            updating=true;try {toggle.Checked=read(settings());} finally {updating=false;}
+        };
+        page.Controls.Add(toggle,0,row);
+    }
+    void ChoiceIn(TableLayoutPanel page,int row,string title,string[] choices,Func<Settings,int> read,Action<Settings,int> write,
+        Func<Action<Settings>,bool> save) {
+        var picker=new MotionPicker {Dock=DockStyle.Fill,AccessibleName=title};
+        picker.SetChoices(choices,read(settings()));
+        picker.SelectedIndexChanged+=(s,e)=>{
+            if(updating||picker.SelectedIndex<0)return;
+            if(save(next=>write(next,picker.SelectedIndex)))return;
+            updating=true;try {picker.SelectedIndex=read(settings());} finally {updating=false;}
+        };
+        var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,52));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));
+        var label=Style.Label(title,10,Style.Text);
+        label.AutoSize=false;label.Dock=DockStyle.Fill;label.TextAlign=ContentAlignment.MiddleLeft;
+        layout.Controls.Add(label,0,0);layout.Controls.Add(picker,1,0);
+        page.Controls.Add(layout,0,row);
+    }
+    internal static void EditWorkspaceShortcuts(InterfaceText ui,VrPanel panel,IWin32Window owner) {
+        using(var dialog=new Form()) {
+            PairUi.StyleForm(dialog);
+            dialog.Text=ui.Get("ovrShortcutTitle");dialog.ShowInTaskbar=false;
+            dialog.StartPosition=FormStartPosition.CenterParent;dialog.ClientSize=new Size(630,405);
+            dialog.MinimumSize=new Size(600,460);dialog.MaximizeBox=dialog.MinimizeBox=false;
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=7,Padding=new Padding(17)};
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,162));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            foreach(int height in new[]{45,45,45,84,41,52,46}) layout.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
+            dialog.Controls.Add(layout);
+            var action=new MotionPicker {Dock=DockStyle.Fill,AccessibleName=TextFor(ui,"Feature","功能")};
+            var key=new MotionPicker {Dock=DockStyle.Fill,AccessibleName=ui.Get("ovrButton")};
+            var gesture=new MotionPicker {Dock=DockStyle.Fill,AccessibleName=ui.Get("ovrGesture")};
+            var labels=new[]{action.AccessibleName,key.AccessibleName,gesture.AccessibleName};
+            var selectors=new[]{action,key,gesture};
+            for(int i=0;i<selectors.Length;i++) {
+                var label=Style.Label(labels[i],11,Style.Text);label.Anchor=AnchorStyles.Left;
+                layout.Controls.Add(label,0,i);layout.Controls.Add(selectors[i],1,i);
+            }
+            var partners=new ThemeSwitch[10];
+            var chord=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=5,RowCount=2};
+            for(int i=0;i<5;i++) chord.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
+            for(int i=0;i<2;i++) chord.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+            for(int i=0;i<partners.Length;i++) {
+                partners[i]=new ThemeSwitch {Dock=DockStyle.Fill,Text=panel.WorkspaceKeyName(i)};
+                chord.Controls.Add(partners[i],i%5,i/5);
+            }
+            layout.Controls.Add(chord,0,3);layout.SetColumnSpan(chord,2);
+            var threshold=new MotionPicker {Dock=DockStyle.Fill,AccessibleName=ui.Get("ovrPressure")};
+            threshold.SetChoices(Enumerable.Range(5,15).Select(i=>i*5+"%").ToArray(),8);
+            var pressure=Style.Label(threshold.AccessibleName,11,Style.Text);
+            layout.Controls.Add(pressure,0,4);layout.Controls.Add(threshold,1,4);
+            var notice=Style.Label("",10,Style.Muted);
+            notice.AutoSize=false;notice.Dock=DockStyle.Fill;
+            layout.Controls.Add(notice,0,5);layout.SetColumnSpan(notice,2);
+            int[] choices=new int[0];
+            Action updateGesture=()=>{
+                int selected=gesture.SelectedIndex;
+                int current=selected>=0&&selected<choices.Length?choices[selected]:-1;
+                chord.Visible=current==13;
+                threshold.Visible=pressure.Visible=current==7;
+                for(int i=0;i<partners.Length;i++) partners[i].Enabled=i!=key.SelectedIndex;
             };
-            layout.Controls.Add(local,0,8);
+            Action<int> loadGestures=prior=>{
+                choices=Enumerable.Range(0,VrWorkspaceRules.Gestures.Length)
+                    .Where(i=>OvrRecordingBinding.SupportsGesture(key.SelectedIndex,VrWorkspaceRules.Gestures[i])).ToArray();
+                gesture.SetChoices(choices.Select(i=>ui.Get("ovrGesture_"+VrWorkspaceRules.Gestures[i])).ToArray(),
+                    Math.Max(0,Array.IndexOf(choices,prior)));
+                updateGesture();
+            };
+            Action load=()=>{
+                string name=VrWorkspaceRules.Actions[action.SelectedIndex];
+                var saved=panel.GetWorkspaceBinding(name);
+                key.SelectedIndex=saved==null?0:saved.Key;
+                var selectedPartners=saved==null||saved.Partners==null?new int[0]:saved.Partners;
+                for(int i=0;i<partners.Length;i++) partners[i].Checked=selectedPartners.Contains(i);
+                threshold.SelectedIndex=saved==null?8:(VrCaptionProfile.Clamp(saved.Threshold,25,95)-25)/5;
+                loadGestures(saved==null?1:saved.Gesture);
+                notice.Text=panel.WorkspaceBindingLabel(name);
+            };
+            var buttons=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
+            var close=PairUi.Action(ui.Get("done"),dialog.Close);
+            Action<VrBinding> save=value=>{
+                string result=panel.StoreWorkspaceBinding(VrWorkspaceRules.Actions[action.SelectedIndex],value);
+                if(result.Length==0) load();else notice.Text=result;
+            };
+            var commit=PairUi.Action(ui.Get("save"),()=>{
+                if(gesture.SelectedIndex<0)return;
+                save(new VrBinding {Key=key.SelectedIndex,Gesture=choices[gesture.SelectedIndex],
+                    Partners=Enumerable.Range(0,partners.Length).Where(i=>i!=key.SelectedIndex&&partners[i].Checked).ToArray(),
+                    Threshold=25+threshold.SelectedIndex*5});
+            });
+            buttons.Controls.AddRange(new Control[]{close,commit,PairUi.Action(TextFor(ui,"Clear binding","清除绑定"),()=>save(null))});
+            layout.Controls.Add(buttons,0,6);layout.SetColumnSpan(buttons,2);
+            dialog.CancelButton=close;
+            action.SetChoices(VrWorkspaceRules.Actions.Select(panel.WorkspaceActionName).ToArray(),0);
+            key.SetChoices(Enumerable.Range(0,OvrRecordingBinding.Buttons.Length).Select(panel.WorkspaceKeyName).ToArray(),0);
+            action.SelectedIndexChanged+=(s,e)=>{if(action.SelectedIndex>=0) load();};
+            key.SelectedIndexChanged+=(s,e)=>loadGestures(gesture.SelectedIndex>=0&&gesture.SelectedIndex<choices.Length?choices[gesture.SelectedIndex]:1);
+            gesture.SelectedIndexChanged+=(s,e)=>updateGesture();
+            load();dialog.ShowDialog(owner);
         }
-        var close=PairUi.Action(Word("Close","关闭"),Close);
-        close.Anchor=AnchorStyles.Right|AnchorStyles.Bottom;
-        layout.Controls.Add(close,0,10);
-        CancelButton=close;
     }
     void ApplySize() {
         scaleTimer.Stop();

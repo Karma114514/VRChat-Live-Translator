@@ -468,7 +468,7 @@ conditionSent	Preferences for the model · {0}	将交给模型的偏好 · {0} �
 
 desktopRecent	Recent translations	最近翻译	最近翻譯	最近の翻訳	최근 번역	Traducciones recientes	Traduções recentes	Последние переводы	Letzte Übersetzungen	Traductions récentes
 desktopTranslatePage	Two-way translation	双向翻译	雙向翻譯	双方向翻訳	양방향 번역	Traducción bidireccional	Tradução bidirecional	Двусторонний перевод	Übersetzung in beide Richtungen	Traduction bidirectionnelle
-desktopReduceMotion	Reduce motion	减少动画	減少動畫	アニメーションを減らす	애니메이션 줄이기	Reducir animaciones	Reduzir animações	Уменьшить анимацию	Animationen reduzieren	Réduire les animations
+done	Done	完成	完成	完了	완료	Listo	Concluir	Готово	Fertig	Terminé
 
 pronunciationSelectionCopy	Copy selected text	复制选中文字	複製選取的文字	選択テキストをコピー	선택한 텍스트 복사	Copiar selección	Copiar seleção	Копировать выделенное	Auswahl kopieren	Copier la sélection
 pronunciationEdit	Edit text	编辑正文	編輯正文	本文を編集	본문 편집	Editar texto	Editar texto	Изменить текст	Text bearbeiten	Modifier le texte
@@ -495,3 +495,26 @@ captureSaved	Saved original, translation and text to Pictures › VRC Translate.
 captureShowScene	In view	视野显示	視野顯示	視界に表示	시야에 표시	En la vista	Na visão	В поле зрения	Im Sichtfeld	Dans la vue
 captureHideScene	Hide in view	收起视野译文	收起視野譯文	視界から消す	시야에서 숨기기	Ocultar	Ocultar	Скрыть	Ausblenden	Masquer
 captureLocalOcr	Try local screenshot OCR first (experimental)	优先使用本地截图识字（试验）	優先使用本機截圖辨識（實驗）	ローカル画像文字認識を優先（試験）	로컬 화면 OCR 우선 (실험)	Preferir OCR local (experimental)	Priorizar OCR local (experimental)	Сначала локальное OCR (эксперимент)	Zuerst lokale OCR (experimentell)	OCR local en priorité (expérimental)
+vrMyReply	My reply	我的回复	我的回覆	自分の返信	내 답장	Mi respuesta	Minha resposta	Мой ответ	Meine Antwort	Ma réponse
+vrReplyCancel	Cancel reply	取消回复	取消回覆	返信を取消	답장 취소	Cancelar respuesta	Cancelar resposta	Отменить ответ	Antwort abbrechen	Annuler la réponse
+vrReplyRetry	Retranslate	重译	重譯	再翻訳	다시 번역	Volver a traducir	Traduzir de novo	Перевести снова	Neu übersetzen	Retraduire
+vrConversationHud	Conversation in view	视野内对话	視野內對話	視界内の会話表示	시야 내 대화	Conversación en vista	Conversa no campo de visão	Диалог в поле зрения	Gespräch im Sichtfeld	Conversation dans le champ de vision
+vrReplyDirect	Direct conversation · send automatically	直接对话 · 自动发送	直接對話 · 自動傳送	直接会話 · 自動送信	직접 대화 · 자동 전송	Conversación directa · envío automático	Conversa direta · envio automático	Прямой разговор · автоотправка	Direktes Gespräch · auto. senden	Conversation directe · envoi auto
+vrReplyOutput	Send replies as	回复发送方式	回覆傳送方式	返信の送信方法	답장 전송 방식	Enviar respuestas como	Enviar respostas como	Способ отправки ответа	Antworten senden als	Envoyer les réponses en
+vrReplyOutput_text	Chatbox	聊天框	聊天框	チャットボックス	채팅창	Chat	Chat	Чат	Chatbox	Chat
+vrReplyOutput_voice	Voice	语音	語音	音声	음성	Voz	Voz	Голос	Sprache	Voix
+vrReplyOutput_both	Chatbox and voice	聊天框和语音	聊天框和語音	チャットと音声	채팅과 음성	Chat y voz	Chat e voz	Чат и голос	Chat und Sprache	Chat et voix
+vrReplyConfirm	Record shortcut to send · {0}	再按录音快捷键发送 · {0}	再按錄音快捷鍵傳送 · {0}	録音キーでもう一度押して送信 · {0}	녹음 단축키로 보내기 · {0}	Atajo de grabar para enviar · {0}	Atalho de gravar para enviar · {0}	Клавиша записи — отправить · {0}	Aufnahmetaste zum Senden · {0}	Raccourci d’enregistrement pour envoyer · {0}
+vrReplyReview	Automatic send paused	自动发送已暂停	自動傳送已暫停	自動送信を一時停止	자동 전송 일시 중지	Envío automático en pausa	Envio automático pausado	Автоотправка приостановлена	Automatischer Versand pausiert	Envoi automatique en pause
+vrReplyResend	Retry send	重试发送	重試傳送	再送信	다시 보내기	Reintentar envío	Tentar enviar	Повторить отправку	Erneut senden	Renvoyer
+vrReplyShorten	Shorten	缩短	縮短	短くする	줄이기	Acortar	Encurtar	Сократить	Kürzen	Raccourcir
+vrReplyTooLong	Too long for chat · speak again or edit	超过聊天框上限 · 请重说或缩短译文	超過聊天框上限 · 請重說或縮短譯文	チャット上限 · 言い直すか訳文を短く	채팅 한도 초과 · 다시 말하거나 줄이기	Muy largo · repite o acorta	Muito longo · repita ou encurte	Слишком длинно · повторите или сократите	Zu lang · erneut sprechen oder kürzen	Trop long · répéter ou raccourcir
+vrReplyRevise	Edit by voice	语音修改译文	語音修改譯文	音声で訳文を編集	음성으로 번역 수정	Editar por voz	Editar por voz	Правка голосом	Per Stimme ändern	Modifier à la voix
+vrReplyReviseSpeak	Say how to change the translation	说出你希望怎么修改译文	說出你希望怎麼修改譯文	訳文の直し方を話してください	번역을 어떻게 수정할지 말하세요	Di cómo cambiar la traducción	Diga como mudar a tradução	Скажите, как изменить перевод	Sag, wie die Übersetzung geändert werden soll	Dites comment modifier la traduction
+vrCaptionAlign	Align both subtitle rows	调整上下两条字幕	調整上下兩條字幕	上下の字幕を調整	위아래 자막 조정	Ajustar ambas líneas	Ajustar as duas linhas	Настройка двух строк	Beide Untertitel ausrichten	Aligner les deux lignes
+vrCaptionSampleHelp	Both sample rows stay visible while you adjust them.	调节时，视野中会一直显示上下两条示例字幕。	調整時，視野中會一直顯示上下兩條範例字幕。	調整中は上下の字幕サンプルが表示されます。	조정하는 동안 두 자막 예시가 계속 표시됩니다.	Los dos ejemplos quedan visibles durante el ajuste.	Os dois exemplos ficam visíveis durante o ajuste.	Оба примера остаются видны во время настройки.	Beide Muster bleiben beim Ausrichten sichtbar.	Les deux exemples restent visibles pendant le réglage.
+vrSetupFeatureUnavailable	This feature is unavailable until configured.	完成配置后，这项功能才可使用。	完成設定後，這項功能才可使用。	この機能は設定後に使えます。	설정을 완료해야 사용할 수 있습니다.	Esta función requiere configuración.	Este recurso precisa de configuração.	Для этой функции нужна настройка.	Diese Funktion muss zuerst eingerichtet werden.	Cette fonction doit d’abord être configurée.
+vrDirectionPrompt	Choose the language you spoke	选择刚才说的语言	選擇剛才說的語言	話した言語を選択	말한 언어를 선택하세요	Elige el idioma que hablaste	Escolha o idioma que você falou	Выберите язык речи	Gesprochene Sprache wählen	Choisissez la langue parlée
+vrDrawerEmpty	No options available	没有可用选项	沒有可用選項	選択できる項目がありません	사용 가능한 항목 없음	No hay opciones disponibles	Nenhuma opção disponível	Нет доступных вариантов	Keine Optionen verfügbar	Aucune option disponible
+vrDrawerPrevious	Previous page	上一页	上一頁	前のページ	이전 페이지	Página anterior	Página anterior	Предыдущая страница	Vorherige Seite	Page précédente
+vrDrawerNext	Next page	下一页	下一頁	次のページ	다음 페이지	Página siguiente	Próxima página	Следующая страница	Nächste Seite	Page suivante

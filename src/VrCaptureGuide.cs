@@ -258,9 +258,16 @@ internal sealed class VrCaptureGuide : IDisposable {
         visible=show;
     }
     internal void Show() {
+        if(calibrationPreview) UpdateCalibrationFrame();
+        else runtime.SetPanelAlpha(handle,VrCaptionProfile.Clamp(profile.GuideOpacity<=0?100:profile.GuideOpacity,20,100)/100f);
         Paint();
         SetInteractive(!full&&!calibrationPreview);
         SetVisible(true);
+    }
+    internal void UpdateCalibrationFrame() {
+        runtime.SetPanelAlpha(handle,VrCaptionProfile.Clamp(profile.GuideOpacity<=0?100:profile.GuideOpacity,20,100)/100f);
+        dirty=true;
+        Paint();
     }
     internal void SetInteractive(bool ready) {
         if(interactive==ready) return;
@@ -274,6 +281,13 @@ internal sealed class VrCaptureGuide : IDisposable {
             g.PageUnit=GraphicsUnit.Pixel;
             g.SmoothingMode=SmoothingMode.AntiAlias;
             Rectangle outline=calibrationPreview?SelectionArea:full||!holding||box.IsEmpty?workArea:box;
+            if(calibrationPreview) {
+                try {
+                    var area=Eye.FrontBounds(Selection().Pixels,MirrorSize);
+                    outline=Rectangle.Round(new RectangleF(Width*.5f+area.X/metersPerPixel,height*.5f-area.Bottom/metersPerPixel,
+                        area.Width/metersPerPixel,area.Height/metersPerPixel));
+                } catch(InvalidOperationException) {}
+            }
             if(outline.Width>0&&outline.Height>0) {
                 outline.Inflate(6,6);
                 using(var shadow=new Pen(Color.FromArgb(174,Color.Black),5))

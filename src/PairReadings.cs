@@ -253,6 +253,8 @@ internal sealed partial class PairWindow {
             text=>CopyClipboardText(text,"copied","clipboardBusy"),ui) {
             Dock=DockStyle.Fill,Visible=false
         };
+        layer.Enter+=(s,e)=>FocusEditor(side);
+        layer.MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left) FocusEditor(side);};
         scroll.Controls.Add(layer);
         layer.BringToFront();
     }
@@ -316,7 +318,11 @@ internal sealed partial class PairWindow {
             var values=await api.ReadPronunciations(settings,request,ui,cancellation.Token);
             if(resourcesDisposed||requestedReadings!=key||cancellation.IsCancellationRequested) return;
             Array.Clear(readings,0,readings.Length);
-            foreach(var value in values) readings[value.Key]=value.Value;
+            foreach(var value in values) {
+                readings[value.Key]=value.Value;
+                CacheHistoryReading(value.Value);
+            }
+            if(historyWindow!=null&&!historyWindow.IsDisposed) historyWindow.ScheduleReadingRefresh();
             readingRevision++;
             ShowReadings();
         } catch(Exception) {} // Reading aids are optional and must not replace the translation.
@@ -336,7 +342,7 @@ internal sealed partial class PairWindow {
         readonly ContextMenuStrip menu=new ContextMenuStrip {ShowImageMargin=false};
         readonly ToolStripMenuItem copyItem=new ToolStripMenuItem(),editItem=new ToolStripMenuItem();
         readonly ToolTip tip=new ToolTip();
-        readonly Font body=new Font("Microsoft YaHei UI",16);
+        readonly Font body;
         readonly Font ruby=new Font("Microsoft YaHei UI",8);
         readonly Font roman=new Font("Microsoft YaHei UI",11);
         string copyName;
@@ -355,6 +361,7 @@ internal sealed partial class PairWindow {
             internal int Start,Length;
         }
         internal RubyLayer(InputBox editor,Action copy,Action<string> copySelection,InterfaceText ui) {
+            body=(Font)editor.Font.Clone();
             this.editor=editor;this.copy=copy;this.copySelection=copySelection;
             DoubleBuffered=true;TabStop=false;
             SetStyle(ControlStyles.UserPaint|ControlStyles.ResizeRedraw|ControlStyles.Selectable,true);

@@ -1,23 +1,31 @@
 # VRChat Live Translator
 
-Read translated conversations on a **SteamVR wrist panel**, reply through **VRChat Chatbox or synthesized speech**, and **translate signs and menus** without leaving VR.
+**Follow VRChat conversations in your headset and reply in your own language.** Read bilingual subtitles in your field of view, check a reply before sending it, or turn on hands-free Chatbox replies. A built-in SteamVR wrist panel keeps recent conversations and screenshot translation within reach.
 
 **[Download for Windows](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** · [Setup](#get-started) · [日本語](#日本語) · [简体中文](#简体中文) · [Contributors](#contributors)
 
 > **One DeepSeek API key. A few minutes to set up.**
 > Translation requires a working API. With a DeepSeek key and some credit, paste the key and click **Test**. The app fills in the rest. The same key covers text translation, speech recognition, screenshot OCR, and Stella playback in supported languages.
 
-![VRChat Live Translator SteamVR wrist panel with a sample English–Japanese conversation and bilingual captions](docs/vrchat-live-translator.png)
+![Cinematic VR subtitles with a Japanese reply awaiting confirmation above the incoming bilingual conversation](docs/vrchat-live-translator.png)
+
+*v0.4.72 UI preview with an example conversation. Your reply sits above the incoming subtitles.*
+
+<details>
+<summary>Desktop workspace and SteamVR wrist panel</summary>
+
+![Desktop translation workspace in the Ivory theme with English and Japanese side by side](docs/desktop-workspace.png)
+
+![SteamVR wrist panel showing bilingual listening history with the Chinese interface](docs/steamvr-wrist-panel.png)
+
+</details>
 
 ## What you can do
 
-1. **Translate text both ways.** Pick two languages and type or paste on either side. You can let the app detect the language on one side, swap directions, or turn on automatic translation and copying.
-2. **Translate what you say.** Record from the desktop or with a controller shortcut. Check the transcript and translation before sharing it.
-3. **Follow conversations.** Listen to VRChat, another program, or an audio device. Read the original and translation together. A local audio check helps you tell whether the app is picking up sound. Speaker labels help when people take turns.
-4. **Translate screenshots.** On desktop, select a region of the screen. In VR, capture the full view after a three-second countdown or hold the trigger to select an area and release it to capture. See translated text over the original image, switch between images, or read the full result as text. You can save the images or display the translation directly in your VR view.
-5. **Choose how things are translated.** Edit the VRChat glossary, review AI-suggested terms, save rules for different languages, set a temporary tone, or ask for a single line to sound more polite.
-6. **Read, listen, or send.** Show Japanese readings and copy romaji separately. Play supported languages with Stella, copy a result, send it to the VRChat Chatbox, or send synthesized speech through a virtual microphone, with optional automatic sending.
-7. **Use the wrist panel and history.** The app has its own SteamVR wrist panel. You can record, capture, copy, and review earlier results in VR, and also browse history on desktop and customize supported shortcuts.
+1. **Cinematic subtitles and wrist history.** Follow incoming speech from VRChat, another program, or a playback device. Choose bilingual subtitles, original text, or translation, and calibrate their position, size, and opacity in the headset. The subtitles face you as you move them. Use the wrist panel to reread incoming conversation and open separate reply and screenshot histories.
+2. **Controller replies and hands-free conversation.** Record and preview the translated reply in VR. Use customizable controller shortcuts to confirm, speak again, cancel, or revise a pending reply by voice. Enable **Conversation mode** to send translated Chatbox replies after each spoken turn, with optional synthesized voice output through a virtual audio cable.
+3. **Screenshot translation.** Select an area on desktop or capture a full view or region in VR. Switch between the original and the image with translated text over it, read longer results as text, or save the images. You can also show the translated image in your VR view.
+4. **Two-way translation on desktop.** Pick two languages and type or paste on either side. The focused pane expands, and history opens next to the window. Use optional automatic language detection, automatic copying, Japanese readings with copyable romaji, Stella playback, glossaries, and custom translation rules.
 
 ## Supported languages
 
@@ -37,8 +45,8 @@ The first two rows are the ten choices for text translation and listening output
 | --- | --- |
 | Text translation with Flash | **$0.15–$0.30** per million uncached input tokens. **$0.60–$1.20** per million output tokens. |
 | Screenshot OCR | About **$0.023 per 100 images**, if each counts as one page. Translation is billed separately. |
-| Speech recognition | **$0.116 per hour** of submitted audio. **$0.058** at the current limited-time rate. |
-| Voice playback or sending | **$0.045 per 1,000 billable characters**. About **$0.023** at the current limited-time rate. |
+| Speech recognition | **$0.116 per hour** of submitted audio. **$0.058** at the limited-time rate when checked. |
+| Voice playback or sending | **$0.045 per 1,000 billable characters**. About **$0.023** at the limited-time rate when checked. |
 
 Prices checked November 29, 2026. The weekly example uses the November 27 exchange rate. [DeepSeek prices](https://api-docs.deepseek.com/quick_start/pricing/) · [Exchange rates](https://www.chinamoney.com.cn/english/bmkcpr/index.html?tab=2)
 
@@ -48,7 +56,7 @@ Prices checked November 29, 2026. The weekly example uses the November 27 exchan
 2. Choose your language. Get a key from the [DeepSeek Platform](https://platform.deepseek.com/api_keys), paste it on the API page, and click **Test**.
 3. Choose two translation languages and try a short sentence. Pick a microphone or listening source when you need one.
 
-**For VR**, start SteamVR and enable **VR Overlay**. Follow the in-headset calibration the first time you use VR screenshots. Enable OSC in VRChat for Chatbox sending, or set up a dedicated virtual cable for voice sending.
+**For VR**, start SteamVR and enable **VR Overlay**. The in-headset setup has separate calibration for subtitles and the screenshot viewfinder. Enable OSC in VRChat to send to Chatbox. For synthesized voice output, configure a dedicated virtual audio cable. Close any older copy of the app before opening this version.
 
 **Windows and privacy.** The app needs Windows x64 and .NET Framework 4.8. On older Windows builds, listening uses a playback device and may pick up other apps on the same device. The app keeps your key locally and sends the text, audio, or image being processed to your configured provider. Custom APIs are under **Settings → Custom APIs**. [Windows audio capture](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-CABLE by VB-Audio](https://www.vb-cable.com/)
 
@@ -58,7 +66,7 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 
 # 日本語
 
-SteamVR の手首パネルで VRChat の会話を字幕で読み、チャットボックスや合成音声で返事ができます。VR に入ったまま看板やメニューも翻訳できます。
+**VRChat の会話を視界内の字幕で読み、自分の言葉で返事を。** 訳文を確認してから送信する方法と、話すたびに送信する会話モードを選べます。SteamVR の手首パネルから、聞き取った会話の履歴やスクリーンショット翻訳を開けます。
 
 [English](#vrchat-live-translator) · **日本語** · [简体中文](#简体中文) · [開発協力](#contributors)
 
@@ -67,13 +75,10 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 
 ## できること
 
-1. **テキスト翻訳。** 2つの言語を選び、どちら側にも入力や貼り付けができます。片側の言語を自動検出したり、翻訳方向を入れ替えたり、自動翻訳や訳文の自動コピーを設定したりできます。
-2. **自分の声を翻訳。** デスクトップやコントローラーから録音し、認識された文と訳文を確認してから共有できます。
-3. **相手の会話を翻訳。** VRChat、ほかのアプリ、または再生デバイスの音声を聞き取り、原文と訳文を並べて表示します。音量チェックと話者ラベルも使えます。
-4. **スクリーンショット翻訳。** デスクトップでは画面の一部を選びます。VR では3秒後に全画面を撮るか、トリガーで範囲を囲んで離すと撮影できます。元の画像に訳文を重ねて表示し、原画像と翻訳画像を切り替えたり、結果をテキストで読んだりできます。画像の保存や、VR の視界内への表示もできます。
-5. **訳し方を調整。** VRChat 用語集を編集したり、AI が提案した用語を確認したりできます。言語別のルールを保存したり、その場で口調を指定したり、訳した一文を丁寧に言い換えたりできます。
-6. **ふりがな、読み上げ、送信。** 日本語のふりがなを表示し、ローマ字だけをコピーできます。Stella で読み上げたり、VRChat のチャットボックスや仮想マイクに訳文を送ったりできます。音声の自動送信も選べます。
-7. **手首パネルと履歴。** 内蔵の SteamVR パネルから録音、撮影、コピーができ、VR とデスクトップの両方で履歴を確認でき、対応するショートカットも変更できます。
+1. **視界内字幕と手首パネル。** VRChat、ほかのアプリ、または再生デバイスから会話を聞き取ります。原文と訳文、原文のみ、訳文のみを選べます。字幕の位置・大きさ・不透明度はヘッドセット内で調整でき、位置を変えると字幕がこちらを向きます。聞き取った会話、自分の返事、撮影結果は手首パネルから見返せます。
+2. **コントローラーで返信。** 録音して訳文を確認し、設定したショートカットで送信、言い直し、取り消し、音声での修正ができます。会話モードをオンにすると、発話ごとに訳文をチャットボックスへ送信します。仮想オーディオケーブルを設定すれば合成音声も送れます。
+3. **スクリーンショット翻訳。** デスクトップの範囲撮影に加え、VR の全画面・範囲撮影にも対応します。原画像と訳文を重ねた画像の切り替え、テキスト表示、画像保存、VR の視界内への表示ができます。
+4. **デスクトップの双方向翻訳。** どちらの欄にも入力や貼り付けができ、使っている欄が広がります。履歴はウィンドウの横に開きます。自動言語検出、訳文の自動コピー、ふりがな、ローマ字のコピー、Stella 読み上げ、用語集と翻訳ルールも使えます。
 
 ## 対応言語
 
@@ -104,7 +109,7 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 2. 表示言語を選び、[DeepSeek Platform](https://platform.deepseek.com/api_keys) で発行したキーを API の画面に貼り付けてテストします。
 3. 2つの言語を選び、短い文を翻訳してみます。マイクや聞き取りの音源は必要に応じて設定できます。
 
-**VR で使う場合**は、SteamVR の起動中に VR オーバーレイを有効にします。VR のスクリーンショットは初回にヘッドセット内で調整します。チャットボックス送信には VRChat の OSC、音声送信には専用の仮想オーディオケーブルが必要です。
+**VR で使う場合**は、SteamVR の起動中に VR オーバーレイを有効にします。ヘッドセット内で字幕と撮影範囲を個別に調整できます。チャットボックスへの送信には VRChat の OSC、音声送信には専用の仮想オーディオケーブルが必要です。更新時は旧版を終了してから新版を起動します。
 
 **動作環境とプライバシー。** Windows x64 と .NET Framework 4.8 が必要です。古い Windows では再生デバイス経由で聞き取るため、同じデバイスを使うほかのアプリの音が入る場合があります。キーは端末に保存され、処理する文章・音声・画像は設定したサービスに送信されます。設定から別の互換 API も使えます。[Windows の音声キャプチャ](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio の VB-CABLE](https://www.vb-cable.com/)
 
@@ -114,7 +119,7 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 
 # 简体中文
 
-在 SteamVR 手腕面板上看 VRChat 对话的双语字幕，可以用游戏聊天框或合成语音回复。看到看不懂的路牌、菜单，也可以直接在 VR 里截图翻译。
+**戴着头显就能看懂 VRChat 对话，也能用自己的语言回复。** 双语字幕直接出现在视野里，回复可以看完再发，也可以开启对话模式，说完一句就自动发送。手腕面板随时可以翻看刚才的聊天、回复或截图结果。
 
 [English](#vrchat-live-translator) · [日本語](#日本語) · **简体中文** · [贡献者](#contributors)
 
@@ -123,13 +128,10 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 
 ## 能做什么
 
-1. **双向文字翻译。** 选好两种语言，两边都能输入或粘贴。也可以让一侧自动识别语言、交换翻译方向，或开启自动翻译和自动复制。
-2. **翻译自己说的话。** 用桌面按钮、键盘或手柄开始录音。先看识别出的原话和译文，再决定怎么发。
-3. **听译其他玩家。** 可以只听 VRChat、指定程序或某个播放设备。原文和译文一起显示，可检查有没有声音，也能看说话人标签。
-4. **截图翻译。** 桌面上可以框选屏幕。VR 里可以倒计时 3 秒后截全屏，也可以按住扳机框选、松手截图，识字后翻译。译文会显示在原图对应区域。可以切换原图和译图、查看文字版、保存图片，或在 VR 视野内显示译图。
-5. **指定怎么翻。** 可以编辑 VRChat 术语库、查看 AI 建议、保存不同语言的翻译习惯、临时调整口气，或者把刚翻好的一句改得更礼貌。
-6. **朗读和发送。** 日语可看假名、单独复制罗马字。支持的语言可以点喇叭朗读。译文可复制粘贴、发送到游戏聊天框，也能通过虚拟麦克风发送合成语音，可选自动发送。
-7. **手腕面板和历史。** 通过内置 SteamVR 面板录音、截图和复制。桌面和 VR 都可以查看之前的结果，也支持更改快捷键。
+1. **视野内字幕和手腕记录。** 可以听译 VRChat、指定程序或某个播放设备。字幕可选双语、原文或译文，位置、大小和不透明度都能在头显内校准，移动后会转向你。手腕面板可回看听译，并分别查看自己的回复和截图记录。
+2. **手柄回复和对话模式。** 用手柄录音，在视野内看译文。确认发送、重说、取消，以及用语音修改当前译文，都能绑定快捷键。开启对话模式后，说完一句就自动发到 VRChat 聊天框。配置虚拟声卡后，也可以选用合成语音发送。
+3. **截图翻译。** 桌面可以框选，VR 可以截全屏或按住扳机框选。可以查看叠在原图上的译文、切换原图和译图、看完整文字、保存图片，或在 VR 视野内显示译图。
+4. **桌面双向翻译。** 两侧都能输入或粘贴，聚焦的一侧会展开，历史从窗口旁边打开。支持自动识别语言、自动复制、日语假名和罗马字、Stella 朗读、术语库和自定义翻译条件。
 
 ## 支持哪些语言
 
@@ -160,7 +162,7 @@ SteamVR の手首パネルで VRChat の会話を字幕で読み、チャット�
 2. 选好界面语言，在 API 页粘贴从 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) 申请的密钥，点「测试」。
 3. 选两种语言，先翻一句短句。麦克风和听译来源可以用到时再设置。
 
-**在 VR 里用**要先开 SteamVR，再启用「VR 覆盖层」。第一次在头显里截图翻译时，跟着面板校准。在游戏里开启 OSC 才能直接发到聊天框。要把译文当作语音发送，还需配置专用虚拟声卡。
+**在 VR 里用**要先开 SteamVR，再启用「VR 覆盖层」。字幕和截图取景框在头显内分别校准。直接发到聊天框需要在 VRChat 开启 OSC，发送合成语音需要配置专用虚拟声卡。升级时先退出旧版，再打开新版。
 
 **系统和隐私。** 需要 Windows x64 和 .NET Framework 4.8。较旧的 Windows 版本可按播放设备听译，同一个设备上的其他应用声音也可能被采集。密钥保存在本机，需要翻译的文字、音频或截图会发给你配置的服务。其他兼容 API 可在「设置 → 自定义接口」中配置。[Windows 音频捕获](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio 的 VB-CABLE](https://www.vb-cable.com/)
 

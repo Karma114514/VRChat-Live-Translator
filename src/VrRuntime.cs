@@ -74,6 +74,7 @@ internal sealed class VrRuntime : IDisposable {
     VrMirrorTexture mirror;
     bool initialized;
     ulong gripSet,gripAction,gripClickAction,handPoseAction,captureSet,captureStick,captureStickPosition;
+    readonly ulong[] workspaceActions=new ulong[11];
     public string GripDetail {get;private set;}
     readonly ulong[] handSources=new ulong[2];
     readonly VrActionSet[] activeGripSet=new VrActionSet[1];
@@ -222,6 +223,9 @@ internal sealed class VrRuntime : IDisposable {
         Slot<InputSource>(input,1)("/actions/capture",out captureSet);
         Slot<InputSource>(input,2)("/actions/capture/in/stick",out captureStick);
         Slot<InputSource>(input,2)("/actions/capture/in/stick_position",out captureStickPosition);
+        string[] names={"stick_touch","face_first","face_first_touch","face_second","face_second_touch",
+            "trigger_pull","trigger_click","trigger_touch","grip_pull","grip_button","thumbrest"};
+        for(int i=0;i<names.Length;i++) Slot<InputSource>(input,2)("/actions/capture/in/"+names[i],out workspaceActions[i]);
     }
     static string BundledActionManifest() {
         var assembly=typeof(VrRuntime).Assembly;
@@ -293,6 +297,7 @@ internal sealed class VrRuntime : IDisposable {
     [StructLayout(LayoutKind.Explicit,Size=64)]
     struct ControllerState {
         [FieldOffset(8)] public ulong Pressed;
+        [FieldOffset(16)] public ulong Touched;
         [FieldOffset(32)] public float Axis1X;
         [FieldOffset(40)] public float Axis2X;
         [FieldOffset(24)] VrAxis stick0;
@@ -597,6 +602,49 @@ internal sealed class VrRuntime : IDisposable {
         if(!captureSetActive||monitorLocomotion) return;
         Slot<ActivateHand>(input,4)(null,32,0);
         captureSetActive=false;
+    }
+    internal bool ReadWorkspaceControls(VrWorkspaceSample[] samples) {
+        bool actionReady=UpdateCaptureActions();
+        bool available=false;
+        var legacy=Slot<GetControllerState>(system,34);
+        for(int hand=0;hand<2;hand++) {
+            uint device=Device(hand+1);
+            ControllerState state=default(ControllerState);
+            bool legacyReady=device!=NoDevice&&legacy(device,out state,64);
+            ulong source=actionReady?handSources[hand]:0;
+            bool first=WorkspaceDigital(workspaceActions[1],source,(state.Pressed&(1UL<<7))!=0,ref available);
+            bool second=WorkspaceDigital(workspaceActions[3],source,(state.Pressed&(1UL<<1))!=0,ref available);
+            bool stick=WorkspaceDigital(captureStick,source,(state.Pressed&(1UL<<32))!=0,ref available);
+            bool trigger=WorkspaceDigital(workspaceActions[6],source,(state.Pressed&(1UL<<33))!=0,ref available);
+            bool grip=WorkspaceDigital(workspaceActions[9],source,(state.Pressed&(1UL<<2|1UL<<34))!=0,ref available);
+            float stickY;
+            var axis=state.Axis(0);
+            float stickX=WorkspaceAnalog(captureStickPosition,source,axis.X,axis.Y,out stickY);
+            float unused;
+            float pull=WorkspaceAnalog(workspaceActions[5],source,state.Axis1X,0,out unused);
+            float squeeze=WorkspaceAnalog(workspaceActions[8],source,state.Axis2X,0,out unused);
+            samples[hand*2]=new VrWorkspaceSample {Click=first,Touch=WorkspaceDigital(workspaceActions[2],source,(state.Touched&(1UL<<7))!=0,ref available)};
+            samples[hand*2+1]=new VrWorkspaceSample {Click=second,Touch=WorkspaceDigital(workspaceActions[4],source,(state.Touched&(1UL<<1))!=0,ref available)};
+            samples[4+hand]=new VrWorkspaceSample {Click=stick,X=stickX,Y=stickY,Touch=WorkspaceDigital(workspaceActions[0],source,(state.Touched&(1UL<<32))!=0,ref available)};
+            samples[6+hand]=new VrWorkspaceSample {Click=trigger,Level=pull,Touch=WorkspaceDigital(workspaceActions[7],source,(state.Touched&(1UL<<33))!=0,ref available)};
+            samples[8+hand]=new VrWorkspaceSample {Click=grip||squeeze>.65f,Level=squeeze,Touch=squeeze>.05f};
+            samples[10+hand]=new VrWorkspaceSample {Touch=WorkspaceDigital(workspaceActions[10],source,false,ref available)};
+            available|=legacyReady;
+        }
+        return available;
+    }
+    bool WorkspaceDigital(ulong action,ulong source,bool fallback,ref bool available) {
+        DigitalState value;
+        if(action==0||source==0||Slot<DigitalAction>(input,5)(action,out value,24,source)!=0||value.Active==0) return fallback;
+        available=true;
+        return value.State!=0;
+    }
+    float WorkspaceAnalog(ulong action,ulong source,float x,float y,out float resultY) {
+        AnalogState value;
+        if(action!=0&&source!=0&&Slot<AnalogAction>(input,6)(action,out value,48,source)==0&&value.Active!=0) {
+            resultY=value.Y;return value.Value;
+        }
+        resultY=y;return x;
     }
     bool UpdateCaptureActions() {
         if(captureSet==0) return false;

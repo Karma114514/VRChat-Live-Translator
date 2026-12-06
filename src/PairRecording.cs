@@ -31,6 +31,10 @@ internal sealed partial class PairWindow {
         public Recorder Capture;
         internal ReplyChange Change;
         internal bool Situation;
+        internal VrReplyDraft Conversation;
+        internal bool HandsFree;
+        internal bool RevisionInstruction;
+        internal HandsFreeTurn Turn;
         internal int SendArm=-1;
         public bool CanStop { get { return !End.Task.IsCompleted&&!Cancel.IsCancellationRequested; } }
     }
@@ -67,7 +71,7 @@ internal sealed partial class PairWindow {
             if(record.Visible&&record.RecordingWave&&MotionTween.Enabled) record.Invalidate();
             var session=voice;
             if(session==null||session.Capture==null||!session.CanStop) return;
-            if(Recorder.ShouldFinish(session.Clock.Elapsed.TotalSeconds,session.Capture.Finished)) {
+            if(session.HandsFree?HandsFreeSilence(session):Recorder.ShouldFinish(session.Clock.Elapsed.TotalSeconds,session.Capture.Finished)) {
                 FinishRecording(session);
                 return;
             }
@@ -127,8 +131,24 @@ internal sealed partial class PairWindow {
         UpdateRecordCaption();
     }
     void UpdateRecordCaption() {
-        string label=ui.Get(voice!=null&&voice.CanStop?"recordStopShort":"recordTool");
-        record.SetCaption(label,FooterShortcut(record,DesktopShortcutAction.Record,label));
+        record.SetCaption("","");
+    }
+    void MoveRecordIcon(int side) {
+        var host=paneContents[side];
+        if(record.Parent==host) return;
+        var previous=record.Parent;
+        if(previous!=null) previous.SuspendLayout();
+        host.SuspendLayout();
+        try {
+            if(previous!=null) previous.Controls.Remove(record);
+            recordColumns[side].Width=42;
+            recordColumns[1-side].Width=0;
+            record.Dock=DockStyle.Fill;
+            host.Controls.Add(record,9,1);
+        } finally {
+            host.ResumeLayout(true);
+            if(previous!=null) previous.ResumeLayout(true);
+        }
     }
     void ShowVoiceChoices(string transcript,bool fromScreenshot=false) {
         if(transcript==null||fromScreenshot) pendingDirectionVoiceArm=-1;
@@ -162,6 +182,10 @@ internal sealed partial class PairWindow {
     }
     void FinishRecording(RecordingSession session) {
         if(!session.CanStop) return;
+        if(IsCurrentVrReply(session.Conversation)) {
+            session.Conversation.Stage=VrReplyStage.Working;
+            session.Conversation.StoppedAt=Stopwatch.GetTimestamp();
+        }
         voiceTick.Stop();
         status.Text=ui.Get("recognizing");
         session.End.TrySetResult(true);
@@ -188,8 +212,10 @@ internal sealed partial class PairWindow {
         }
         return true;
     }
-    void StartRecording(ReplyChange change,bool situation=false) {
-        var session=new RecordingSession {Change=change,Situation=situation,SendArm=ArmAtRecording(change==null&&!situation)};
+    void StartRecording(ReplyChange change,bool situation=false,VrReplyDraft conversation=null,bool handsFree=false,bool revisionInstruction=false) {
+        var session=new RecordingSession {Change=change,Situation=situation,Conversation=conversation,HandsFree=handsFree,
+            RevisionInstruction=revisionInstruction,Turn=handsFree?new HandsFreeTurn(listeningReference):null,
+            SendArm=ArmAtRecording(change==null&&!situation&&conversation==null)};
         voice=session;
         status.Text=ui.Get("openingMicrophone");
         UpdateActions();
@@ -198,7 +224,7 @@ internal sealed partial class PairWindow {
     async void RunRecording(RecordingSession session,Settings snapshot,PairLanguage first,PairLanguage second) {
         Recorder capture=null;
         try {
-            capture=await Task.Run(()=>OpenCapture(snapshot,session.Cancel.Token));
+            capture=await Task.Run(()=>OpenCapture(snapshot,session.Cancel.Token,session.Turn));
             if(!VoiceActive(session)) return;
             if(capture==null) { status.Text=ui.Get("microphoneUnavailable"); return; }
             session.Capture=capture;
@@ -211,6 +237,7 @@ internal sealed partial class PairWindow {
             // Device I/O and driver cleanup stay off the window's message thread.
             byte[] wave=await Task.Run(()=>{ using(ending) return ending.Stop(); });
             if(!VoiceActive(session)) return;
+            if(session.Turn!=null) wave=session.Turn.Wave();
             if(wave.Length<44+12000) { status.Text=ui.Get("recordingTooShort"); return; }
             if(ending.Peak<0.0001) { status.Text=ui.Get("recordingSilent"); return; }
             await ProcessRecordedWave(session,snapshot,wave,first,second);
@@ -230,14 +257,16 @@ internal sealed partial class PairWindow {
         session.Cancel.Dispose();
         if(resourcesDisposed||IsDisposed||Disposing) return;
         voiceTick.Stop();
+        if(IsCurrentVrReply(session.Conversation)) CompleteConversationRecording(session.Conversation);
         UpdateActions();
     }
-    static Recorder OpenCapture(Settings saved,CancellationToken token) {
+    static Recorder OpenCapture(Settings saved,CancellationToken token,HandsFreeTurn turn) {
         var device=Recorder.FindDevice(Recorder.Devices(),saved.DeviceId,saved.DeviceName);
         if(device==null) return null;
         token.ThrowIfCancellationRequested();
         var capture=new Recorder();
         try {
+            if(turn!=null) capture.Block=turn.Observe;
             capture.Start(device.Id);
             return capture;
         } catch {
@@ -276,13 +305,27 @@ internal sealed partial class PairWindow {
             return;
         }
         if(!VoiceActive(session)) return;
-        if(session.Situation) {
+        if(session.RevisionInstruction) {
+            var draft=session.Conversation;
+            if(!IsCurrentVrReply(draft)||draft.Side<0)return;
+            using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
+                timeout.CancelAfter(TimeSpan.FromSeconds(18));
+                string edited=await api.RevisePair(snapshot,draft.Original,draft.Translation,transcript,
+                    draft.Side==0?second:first,ui,timeout.Token,draft.Side==0?first:second,true);
+                if(!VoiceActive(session)||!IsCurrentVrReply(draft)||timeout.IsCancellationRequested)return;
+                ApplyDetectedText(draft.Side,draft.Original,edited,fromVoice:true);
+                draft.HistoryId=replyHistoryId;
+                draft.SetTranslation(draft.Side,edited);
+                draft.TextSubmitted=false;draft.VoiceStarted=false;
+            }
+        } else if(session.Situation) {
             SetSituation(transcript,true);
             status.Text=ui.Get("situationActive");
         } else if(session.Change==null) await ProcessTranscript(session,snapshot,transcript,first,second);
         else await ReviseReply(session.Change,transcript,session.Cancel.Token);
     }
     async Task ProcessTranscript(RecordingSession session,Settings snapshot,string transcript,PairLanguage first,PairLanguage second) {
+        if(session.Conversation!=null) session.Conversation.Original=transcript;
         status.Text=ui.Get("translating");
         string pendingStatus=ui.Get("voiceChooseDirection");
         try {
@@ -296,6 +339,10 @@ internal sealed partial class PairWindow {
             if(result.Source==null) {pendingDirectionVoiceArm=session.SendArm;ShowVoiceChoices(transcript);return;}
             int side=result.Source==first?0:1;
             ApplyDetectedText(side,transcript,result.Text,fromVoice:true);
+            if(session.Conversation!=null) {
+                session.Conversation.SetTranslation(side,result.Text);
+                session.Conversation.HistoryId=replyHistoryId;
+            }
             OfferAutomaticVoice(1-side,session.SendArm);
             return;
         } catch(InvalidOperationException ex) {
@@ -314,6 +361,10 @@ internal sealed partial class PairWindow {
         var transcript=pendingVoiceText;
         if(transcript==null||IsComposing()) return;
         if(AutoSourceSide>=0) side=AutoSourceSide;
+        if(vrReply!=null&&IsCurrentVrReply(vrReply)&&vrReply.Stage==VrReplyStage.Direction) {
+            if(languages[side]!=PairLanguage.Auto) TranslateVrReplyAgain(vrReply,side,vrReply.Direct);
+            return;
+        }
         bool fromScreenshot=pendingDirectionFromScreenshot;
         int autoVoiceArm=pendingDirectionVoiceArm;
         InvalidatePending();

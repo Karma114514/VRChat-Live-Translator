@@ -74,7 +74,6 @@ public class Settings {
     public string Premise = "";
     public string InterfaceLanguage = "";
     public string DesktopAppearance = "midnight";
-    public bool ReduceDesktopMotion;
     public string MyLanguage = "";
     public string OtherLanguage = "";
     public bool PairSwapped = false;
@@ -89,6 +88,14 @@ public class Settings {
     public int DesktopScreenshotShortcut = (int)System.Windows.Forms.Keys.F8;
     public int DesktopListenShortcut;
     public bool VrOverlayEnabled;
+    public bool VrWorkspaceConfigured;
+    public int VrCaptionHold=5;
+    public VrCaptionProfile VrCaptionPosition=new VrCaptionProfile();
+    public int VrScreenshotCountdown=3;
+    public Dictionary<string,VrBinding> VrBindings;
+    public bool VrConversationHud=true;
+    public bool VrReplyDirect;
+    public string VrReplyOutput="text";
     public bool VrCaptureShortcutDisabled;
     public bool VrShowCaptureTranslation;
     public bool VrCaptureInView;

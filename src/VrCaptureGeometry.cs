@@ -61,9 +61,12 @@ internal sealed class VrCaptureGeometry {
         var b=OnFront(crop.Right/(float)mirror.Width,crop.Bottom/(float)mirror.Height);
         return RectangleF.FromLTRB(a.X,b.Y,b.X,a.Y);
     }
-    bool Visible(float x,float y,bool optical) {
+    internal bool Visible(float x,float y,bool optical) {
+        return Visible(Front,x,y,optical);
+    }
+    internal bool Visible(VrTransform plane,float x,float y,bool optical) {
         float depth;
-        var p=Project(Front,x,y,out depth);
+        var p=Project(plane,x,y,out depth);
         if(!Whole.Contains(p)) return false;
         if(!optical||boundary==null) return true;
         bool inside=false;

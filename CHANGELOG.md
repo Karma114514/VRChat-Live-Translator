@@ -4,6 +4,20 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.72 · 视野内字幕与手柄回复 / Cinematic subtitles and controller replies
+
+本次公开版包含 v0.4.64 之后的本地更新。This release includes the changes made since the public v0.4.64 release.
+
+- **视野内字幕。** 来话显示在下方，待确认的回复显示在上方。双语、原文和译文的选择与手腕面板同步。字幕可以整组调整位置、大小和不透明度，移动后会转向头显。
+- **手柄回复。** 新增确认发送、重说、取消和可选的语音修改译文快捷键。同一个键可以分别绑定单击和双击。开启对话模式后可自动发聊天框，或同时发送合成语音。每次发言单独截取，并减少听译回漏误触发录音的情况。
+- **手腕面板与设置。** 来话、自身回复和截图结果分别回看。语言、麦克风等多选项控件使用带图标翻页的抽屉。字幕和截图取景框有各自的校准步骤。
+- **桌面工作区。** 聚焦的一侧展开，结果出来后自动聚焦译文。进程从主屏幕中心放大打开。修复了桌面手柄快捷键弹窗报错、聚焦切换时残留色块，以及头显里的字幕朝向问题。
+
+- **Cinematic subtitles.** Incoming speech appears below the pending reply. Bilingual, original, and translated views stay in sync with the wrist panel. Adjust the subtitle group’s position, size, and opacity. The panels face the headset as they move.
+- **Controller replies.** Customize confirmation, repeat, cancel, and optional voice revision shortcuts. A button can handle both single and double presses. Conversation mode can automatically send Chatbox replies and optionally send synthesized voice. Individual utterances are captured separately to reduce carryover and false triggers from playback.
+- **Wrist workspace and setup.** Find incoming conversations, your own replies, and screenshots in separate views. Language and microphone choices use drawers with icon paging. Subtitles and the screenshot viewfinder have separate calibration steps.
+- **Desktop workspace.** The focused pane expands, and new results move focus to the translation. The window opens with a centered zoom on the primary display. Fixed the controller shortcut dialog, leftover paint during focus changes, and VR subtitle orientation.
+
 ## v0.4.64 · 截图翻译与多语言界面 / Screenshot translation and localization
 
 - VR 全屏和局部截图保留原图，在文字区域内显示译文，支持原图与译图切换、转文本、保存和继续截图。

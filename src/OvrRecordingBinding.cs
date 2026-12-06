@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 namespace VrLanguage {
-internal enum OvrShortcutAction { Record, Listen, FullScreenshot, RegionScreenshot }
+internal enum OvrShortcutAction { Record, Listen, FullScreenshot, RegionScreenshot, CancelReply }
 
 internal sealed class OvrRecordingBinding {
     const string Section="keyboardShortcuts";
@@ -16,8 +16,9 @@ internal sealed class OvrRecordingBinding {
     const string SystemSet="/actions/system";
     static readonly string[] MacroSlots={"keyboardThree","keyboardTwo","keyboardOne"};
     static readonly string[] KeySlots={"keyPressMisc","keyPressSystem"};
-    static readonly string[] Sequences={"^*s","^*G3","^*G4","G9"};
-    internal static readonly string[] ActionLabels={"recordTool","listenTitle","vrCaptureFull","vrCapturePartial"};
+    static readonly string[] Sequences={"^*s","^*G3","^*G4","G9","G5"};
+    internal static readonly string[] ActionLabels={"recordTool","listenTitle","vrCaptureFull","vrCapturePartial","vrReplyCancel"};
+    static bool UsesKeySlot(OvrShortcutAction action) {return action>=OvrShortcutAction.RegionScreenshot;}
     static readonly Regex LibraryPath=new Regex("\"path\"\\s*\"([^\"]+)\"");
     public static readonly string[] Buttons={"X","Y","A","B","L3","R3",
         "ovrLeftTrigger","ovrRightTrigger","ovrLeftGrip","ovrRightGrip","ovrLeftThumb","ovrRightThumb"};
@@ -78,8 +79,8 @@ internal sealed class OvrRecordingBinding {
         var actions=Json.Obj(binding["bindings"]);
         if(actions==null) throw new InvalidOperationException("The binding has an invalid structure.");
         var ini=Decode(iniBytes);
-        var slots=target==OvrShortcutAction.RegionScreenshot?KeySlots:MacroSlots;
-        string placeholder=target==OvrShortcutAction.RegionScreenshot?"F9":"^>m";
+        var slots=UsesKeySlot(target)?KeySlots:MacroSlots;
+        string placeholder=UsesKeySlot(target)?"F9":"^>m";
         slot=slots.FirstOrDefault(name=>IniValue(ini,name)==sequence) ?? slots.FirstOrDefault(name=>{
             string value=IniValue(ini,name);
             return (String.IsNullOrEmpty(value)||value==placeholder)&&!UsesOutput(actions,Output(name));
@@ -251,6 +252,27 @@ internal sealed class OvrRecordingBinding {
         catch(ArgumentException) {return null;}
         catch(InvalidOperationException) {return null;}
     }
+    internal static string DescribeActiveRecordShortcut(string url,InterfaceText ui) {
+        try {
+            Uri uri;
+            if(!Uri.TryCreate(url,UriKind.Absolute,out uri)||!uri.IsFile||
+                !HasConfiguredHotkey(OvrShortcutAction.Record)||!File.Exists(uri.LocalPath)) return "";
+            var receipt=ProfileReceipt(BindingFolder,url,uri.LocalPath,File.ReadAllBytes(uri.LocalPath));
+            ShortcutRecord match;
+            if(!Records(receipt).TryGetValue(OvrShortcutAction.Record.ToString(),out match)||match==null) return "";
+            var paths=String.IsNullOrEmpty(match.Chord)?new[]{match.Path}:match.Chord.Split('|');
+            var indexes=paths.Select(ButtonIndex).ToArray();
+            if(indexes.Any(index=>index<0)) return "";
+            string buttons=String.Join(" + ",indexes.Select(index=>index<6?Buttons[index]:ui.Get(Buttons[index])));
+            if(match.Chord!=null) return buttons;
+            if(match.Variant=="double") return buttons+" ×2";
+            if(match.Variant=="click"||match.Variant=="single") return buttons;
+            return Gestures.Contains(match.Variant)?buttons+" · "+ui.Get("ovrGesture_"+match.Variant):buttons;
+        } catch(IOException) {return "";}
+        catch(UnauthorizedAccessException) {return "";}
+        catch(ArgumentException) {return "";}
+        catch(InvalidOperationException) {return "";}
+    }
     static Dictionary<string,ShortcutRecord> Records(RestoreRecord receipt) {
         if(receipt!=null&&receipt.Shortcuts!=null) return new Dictionary<string,ShortcutRecord>(receipt.Shortcuts);
         var records=new Dictionary<string,ShortcutRecord>();
@@ -269,7 +291,7 @@ internal sealed class OvrRecordingBinding {
         try {
             if(!File.Exists(OvrIniPath)) return false;
             string ini=Decode(File.ReadAllBytes(OvrIniPath));
-            return (action==OvrShortcutAction.RegionScreenshot?KeySlots:MacroSlots)
+            return (UsesKeySlot(action)?KeySlots:MacroSlots)
                 .Any(name=>IniValue(ini,name)==Sequences[(int)action]);
         } catch(IOException) {return false;}
         catch(UnauthorizedAccessException) {return false;}

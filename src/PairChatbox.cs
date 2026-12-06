@@ -52,6 +52,7 @@ internal sealed partial class PairWindow {
             case ChatboxResult.Submitted:
                 status.Text=ui.Get(chatboxSubmitted?"chatboxSubmitted":"chatboxFirstSubmit");
                 chatboxSubmitted=true;
+                vrHistory.MarkSent(replyHistoryId);
                 break;
             case ChatboxResult.Failed: status.Text=ui.Get("chatboxFailed");break;
             case ChatboxResult.TooLong: status.Text=ui.Get("chatboxLimit");break;

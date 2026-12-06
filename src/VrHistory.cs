@@ -5,34 +5,47 @@ using System.Linq;
 
 namespace VrLanguage {
 internal enum VrHistorySource { Reply, Listening, Screenshot }
+internal enum HistoryCopyPart { Original, Translation, OriginalRomaji, TranslationRomaji }
 
 internal sealed class VrHistoryEntry {
     internal readonly int Id;
     internal readonly VrHistorySource Source;
     internal readonly string Original,Translation;
+    internal readonly string OriginalLanguage,TranslationLanguage;
     internal readonly int ListenGeneration,ListenNumber;
     internal readonly ListenSession.LineState ListenState;
     internal readonly int Speaker;
     internal readonly string SpeakerAlias;
     internal readonly VrCaptureResult Screenshot;
     internal readonly bool Favorite;
+    internal readonly bool Sent;
     internal readonly string FavoriteFile;
 
     internal VrHistoryEntry(int id,VrHistorySource source,string original,string translation,
         int generation=0,int number=0,ListenSession.LineState state=ListenSession.LineState.Translated,int speaker=ListenSpeakers.Disabled,
-        string alias="",VrCaptureResult screenshot=null,bool favorite=false,string favoriteFile=null) {
+        string alias="",VrCaptureResult screenshot=null,bool favorite=false,string favoriteFile=null,
+        string originalLanguage="",string translationLanguage="",bool sent=false) {
         Id=id;Source=source;Original=original;Translation=translation;
         ListenGeneration=generation;ListenNumber=number;ListenState=state;Speaker=speaker;SpeakerAlias=alias;
-        Screenshot=screenshot;Favorite=favorite;FavoriteFile=favoriteFile;
+        OriginalLanguage=originalLanguage??"";
+        TranslationLanguage=translationLanguage??"";
+        Screenshot=screenshot;Favorite=favorite;FavoriteFile=favoriteFile;Sent=sent;
+    }
+    internal VrHistoryEntry AsSent() {
+        return new VrHistoryEntry(Id,Source,Original,Translation,originalLanguage:OriginalLanguage,
+            translationLanguage:TranslationLanguage,sent:true);
     }
     internal VrHistoryEntry WithScreenshot(VrCaptureResult screenshot,bool favorite,string favoriteFile=null) {
-        return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,Speaker,SpeakerAlias,screenshot,favorite,favoriteFile);
+        return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,
+            Speaker,SpeakerAlias,screenshot,favorite,favoriteFile,OriginalLanguage,TranslationLanguage);
     }
     internal VrHistoryEntry WithListeningResult(string translation,ListenSession.LineState state) {
-        return new VrHistoryEntry(Id,Source,Original,translation,ListenGeneration,ListenNumber,state,Speaker,SpeakerAlias);
+        return new VrHistoryEntry(Id,Source,Original,translation,ListenGeneration,ListenNumber,state,Speaker,SpeakerAlias,
+            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage);
     }
     internal VrHistoryEntry WithSpeaker(int speaker,string alias) {
-        return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,speaker,alias);
+        return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,speaker,alias,
+            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage);
     }
     internal string TranslationText(InterfaceText ui) {
         if(Source!=VrHistorySource.Listening||ListenState==ListenSession.LineState.Translated) return Translation;
@@ -43,6 +56,22 @@ internal sealed class VrHistoryEntry {
     internal string ClipboardText() {
         return (Source==VrHistorySource.Listening&&ListenState!=ListenSession.LineState.Translated)||
             String.IsNullOrWhiteSpace(Translation)?Original:Original+Environment.NewLine+Environment.NewLine+Translation;
+    }
+    internal string CopyBody(HistoryCopyPart part) {
+        if(part==HistoryCopyPart.Original||part==HistoryCopyPart.OriginalRomaji) return Original;
+        return Source==VrHistorySource.Listening&&ListenState!=ListenSession.LineState.Translated?"":Translation;
+    }
+    internal bool HasJapanese(bool original) {
+        string language=original?OriginalLanguage:TranslationLanguage;
+        string value=CopyBody(original?HistoryCopyPart.Original:HistoryCopyPart.Translation);
+        return Api.SupportsReading("ja",value)&&(language=="ja"||
+            (language.Length==0||language=="auto")&&System.Text.RegularExpressions.Regex.IsMatch(value,@"[ぁ-ゖァ-ヺㇰ-ㇿ]"));
+    }
+    internal HistoryCopyPart? RomajiPart {
+        get {
+            if(HasJapanese(false)) return HistoryCopyPart.TranslationRomaji;
+            return HasJapanese(true)?HistoryCopyPart.OriginalRomaji:(HistoryCopyPart?)null;
+        }
     }
     internal string Caption(InterfaceText ui) {
         if(Source==VrHistorySource.Listening&&Speaker!=ListenSpeakers.Disabled) return ListenSpeakers.Caption(Speaker,ui,SpeakerAlias);
@@ -63,14 +92,28 @@ internal sealed class VrHistory {
         LoadFavorites();
     }
 
-    internal int AddResult(string original,string translation,bool fromScreenshot) {
+    internal int AddResult(string original,string translation,bool fromScreenshot,string originalLanguage="",string translationLanguage="") {
         if(string.IsNullOrWhiteSpace(original)||string.IsNullOrWhiteSpace(translation)) return 0;
-        Add(new VrHistoryEntry(++nextId,fromScreenshot?VrHistorySource.Screenshot:VrHistorySource.Reply,original,translation));
+        Add(new VrHistoryEntry(++nextId,fromScreenshot?VrHistorySource.Screenshot:VrHistorySource.Reply,original,translation,
+            originalLanguage:originalLanguage,translationLanguage:translationLanguage));
         return nextId;
     }
-    internal int AddScreenshot(VrCaptureResult result) {
-        Add(new VrHistoryEntry(++nextId,VrHistorySource.Screenshot,result.Original,result.Translation,screenshot:result));
+    internal int AddScreenshot(VrCaptureResult result,string translationLanguage="") {
+        Add(new VrHistoryEntry(++nextId,VrHistorySource.Screenshot,result.Original,result.Translation,screenshot:result,
+            originalLanguage:result.Detected==null?result.Language:result.Detected.Code,
+            translationLanguage:result.Target==null?translationLanguage:result.Target.Code));
         return nextId;
+    }
+    internal int AddUntranslatedReply(string original) {
+        if(String.IsNullOrWhiteSpace(original))return 0;
+        Add(new VrHistoryEntry(++nextId,VrHistorySource.Reply,original,""));
+        return nextId;
+    }
+    internal void MarkSent(int id) {
+        int index=entries.FindIndex(entry=>entry.Id==id&&entry.Source==VrHistorySource.Reply&&!entry.Sent);
+        if(index<0)return;
+        entries[index]=entries[index].AsSent();
+        NotifyChanged();
     }
     internal bool IsFavorite(int id) {return entries.Exists(entry=>entry.Id==id&&entry.Favorite);}
     internal bool ToggleFavorite(int id) {
@@ -81,7 +124,7 @@ internal sealed class VrHistory {
         string file=null;
         if(favorites!=null) {
             if(item.Favorite) File.Delete(item.FavoriteFile);
-            else file=WriteFavorite(item.Screenshot);
+            else file=WriteFavorite(item);
         }
         entries.RemoveAt(index);
         int firstRecent=entries.FindIndex(entry=>!entry.Favorite);
@@ -91,7 +134,7 @@ internal sealed class VrHistory {
         return true;
     }
     sealed class FavoriteImage {
-        public string Image,Language,Other;
+        public string Image,Language,Other,OriginalLanguage,TranslationLanguage;
         public FavoriteRow[] Rows;
     }
     sealed class FavoriteRow {
@@ -99,11 +142,13 @@ internal sealed class VrHistory {
         public bool Other,Group;
         public int[] Box,InkBox;
     }
-    string WriteFavorite(VrCaptureResult result) {
+    string WriteFavorite(VrHistoryEntry entry) {
+        var result=entry.Screenshot;
         Directory.CreateDirectory(favorites);
         string file=Path.Combine(favorites,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff",System.Globalization.CultureInfo.InvariantCulture)+
             "-"+Guid.NewGuid().ToString("N")+".json");
         var snapshot=new FavoriteImage {Image=Convert.ToBase64String(result.Png),Language=result.Language,Other=result.OtherHeader,
+            OriginalLanguage=entry.OriginalLanguage,TranslationLanguage=entry.TranslationLanguage,
             Rows=result.Blocks.Select(block=>new FavoriteRow {Original=block.Original,Translation=block.Translation,Caption=block.Caption,
                 Box=block.Box,InkBox=block.InkBox,Other=block.StartsOther,Group=block.StartsGroup}).ToArray()};
         try {
@@ -129,7 +174,8 @@ internal sealed class VrHistory {
                     var rows=saved.Rows.Select(row=>new VrCaptureBlock(row.Original,row.Translation,row.Other,row.Group,row.Box,row.Caption,row.InkBox)).ToArray();
                     var result=new VrCaptureResult(rows,saved.Language,saved.Other??"",new VrCaptureInput(png,null));
                     entries.Add(new VrHistoryEntry(++nextId,VrHistorySource.Screenshot,result.Original,result.Translation,
-                        screenshot:result,favorite:true,favoriteFile:file));
+                        screenshot:result,favorite:true,favoriteFile:file,originalLanguage:saved.OriginalLanguage,
+                        translationLanguage:saved.TranslationLanguage));
                 } catch(Exception ex) {
                     if(!(ex is IOException||ex is UnauthorizedAccessException||ex is InvalidOperationException||
                         ex is ArgumentException||ex is FormatException)) throw;
@@ -144,7 +190,8 @@ internal sealed class VrHistory {
         int index=entries.FindIndex(item=>item.Id==id&&item.Source==VrHistorySource.Reply);
         if(index<0||entries[index].Translation==translation) return;
         var entry=entries[index];
-        entries[index]=new VrHistoryEntry(entry.Id,entry.Source,entry.Original,translation);
+        entries[index]=new VrHistoryEntry(entry.Id,entry.Source,entry.Original,translation,
+            originalLanguage:entry.OriginalLanguage,translationLanguage:entry.TranslationLanguage);
         NotifyChanged();
     }
     internal void UpdateListening(int generation,ListenSession.Line line) {
@@ -157,7 +204,7 @@ internal sealed class VrHistory {
             NotifyChanged();
         } else if(line.State==ListenSession.LineState.Pending&&!string.IsNullOrWhiteSpace(line.Original)) {
             Add(new VrHistoryEntry(++nextId,VrHistorySource.Listening,line.Original,line.Translation,generation,line.Number,line.State,
-                line.Speaker,line.SpeakerAlias));
+                line.Speaker,line.SpeakerAlias,originalLanguage:line.SourceLanguage,translationLanguage:line.Target==null?"":line.Target.Code));
         }
     }
     internal void UpdateListeningSpeaker(int generation,int number,int speaker,string alias) {

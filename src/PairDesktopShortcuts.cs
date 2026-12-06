@@ -101,7 +101,9 @@ internal sealed partial class PairWindow {
         if(registered.Value!=id||id<150||!desktopRoutes.TryGetValue(registered.Key,out action)) return false;
         if(settingsOpen||showingOvrShortcut||editingDesktopShortcuts||resourcesDisposed) return true;
         switch(action) {
-            case DesktopShortcutAction.Record: ToggleRecording();break;
+            case DesktopShortcutAction.Record:
+                if(registered.Key!=DesktopShortcutWindow.OvrRecord||!VrRecordingShortcut()) ToggleRecording();
+                break;
             case DesktopShortcutAction.Screenshot: BeginScreenshot();break;
             case DesktopShortcutAction.Listen:
                 if(listenSession==null&&(!IsListenSourceSaved()||!settings.Translation.IsConfigured||!HasVoiceProvider()))
@@ -172,7 +174,7 @@ internal sealed class DesktopShortcutWindow : Form {
         layout.Controls.Add(footer,0,6);layout.SetColumnSpan(footer,3);CancelButton=cancel;
     }
     static bool IsOvrReserved(Keys key) {
-        return key==(Keys.Control|Keys.Alt|Keys.F13)||key==(Keys.Control|Keys.Alt|Keys.F14)||key==Keys.F19;
+        return key==(Keys.Control|Keys.Alt|Keys.F13)||key==(Keys.Control|Keys.Alt|Keys.F14)||key==Keys.F19||key==Keys.F15;
     }
     internal static Keys[] Read(Settings settings) {
         return new[]{(Keys)settings.DesktopRecordShortcut,(Keys)settings.DesktopScreenshotShortcut,(Keys)settings.DesktopListenShortcut};

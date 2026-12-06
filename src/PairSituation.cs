@@ -15,7 +15,6 @@ internal sealed partial class PairWindow {
 
     void AddSituationControls(TableLayoutPanel content,int side) {
         var open=situationButtons[side];
-        open.Borderless=true;
         open.Click+=(s,e)=>{
             situationOpen=true;
             RefreshSituation();

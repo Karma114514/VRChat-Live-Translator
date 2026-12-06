@@ -120,6 +120,7 @@ internal sealed partial class PairWindow {
             ReportReadError(session,locale.Get("readFailed"));
         } finally {
             if(ReferenceEquals(reading,session)) {
+                workspaceOutputQuietAt=vrConversationClock.ElapsedMilliseconds+350;
                 reading=null;
                 RefreshReadAloudActions();
             }

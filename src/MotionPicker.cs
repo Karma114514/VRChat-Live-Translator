@@ -125,7 +125,7 @@ internal sealed class MotionPicker : MotionButton {
             else menu.Dispose();
         };
         popup=menu;
-        bool animate=MotionTween.Enabled;
+        bool animate=requestedPage<0&&MotionTween.Enabled;
         int offset=PickerPixels(above?9:-9);
         menu.Opacity=0;
         using(var shape=MotionCard.Rounded(new Rectangle(0,0,menu.Width,menu.Height),PickerPixels(9))) menu.Region=new Region(shape);
@@ -157,8 +157,9 @@ internal sealed class MotionPicker : MotionButton {
         return menu;
     }
     ToolStripMenuItem PageItem(ToolStripDropDown menu,int width,int row,int page,int direction,bool active) {
-        var item=new ToolStripMenuItem(direction<0?"↑":"↓") {AutoSize=false,Size=new Size(width,row),
-            Enabled=active,Margin=Padding.Empty,Padding=new Padding(8,0,22,0)};
+        var item=new ToolStripMenuItem(direction<0?"←":"→") {AutoSize=false,Size=new Size(width,row),
+            Enabled=active,Margin=Padding.Empty,Padding=new Padding(8,0,22,0),Tag=direction,
+            AccessibleName=direction<0?"Previous page":"Next page"};
         item.Click+=(s,e)=>MovePage(menu,page+direction);
         return item;
     }
@@ -218,6 +219,18 @@ internal sealed class MotionPicker : MotionButton {
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) { }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
             float scale=e.Graphics.DpiX/96f;
+            if(e.Item.Tag is int) {
+                var state=e.Graphics.Save();
+                try {
+                    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                    e.Graphics.TranslateTransform(e.Item.Width/2f,e.Item.Height/2f);
+                    e.Graphics.ScaleTransform(scale,scale);
+                    using(var pen=new Pen(e.Item.Enabled?Style.Text:DesktopTheme.Current.Disabled,1.7f)
+                        {StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
+                        UiGlyph.Draw(e.Graphics,pen,(int)e.Item.Tag<0?"optionsLeft":"optionsRight");
+                } finally {e.Graphics.Restore(state);}
+                return;
+            }
             int left=(int)Math.Ceiling(10*scale),right=(int)Math.Ceiling(28*scale);
             var bounds=new Rectangle(left,0,Math.Max(0,e.Item.Width-left-right),e.Item.Height);
             InterfaceCaption.Draw(e.Graphics,e.Text,e.TextFont,bounds,e.Item.Enabled?Style.Text:DesktopTheme.Current.Disabled);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Threading.Tasks;
 
 namespace VrLanguage {
 internal sealed partial class VrPanel {
@@ -8,12 +9,15 @@ internal sealed partial class VrPanel {
     static readonly Rectangle historyView=new Rectangle(20,80,804,456);
     static readonly Rectangle historyTrack=new Rectangle(842,80,18,456);
     static readonly Rectangle historyTrackHit=new Rectangle(828,80,48,456);
-    const int HistoryPadding=12,HistoryHeaderHeight=33,HistoryGap=8,HistoryCopy=35,HistoryCopyHeight=40;
+    const int HistoryPadding=12,HistoryHeaderHeight=33,HistoryGap=8,HistoryCopy=35,HistoryImageHeight=40;
     readonly List<HistoryRow> historyRows=new List<HistoryRow>(VrHistory.Limit);
     internal VrHistory History {get;set;}
     internal Func<VrHistoryEntry,bool> CopyHistoryClick;
+    internal Func<VrHistoryEntry,HistoryCopyPart,Task<string>> CopyHistoryPartClick;
     VrHistoryEntry pressedHistoryEntry;
-    bool historyOpen;
+    HistoryCopyPart pressedHistoryPart;
+    int historyCopyFeedback;
+    bool historyOpen,screenshotHistory;
     int historyRevision=-1,historyHeight,historyDragGrip,historyDragY,historyLabelWidth;
     string historyLanguage="";
     float historyScroll;
@@ -25,11 +29,14 @@ internal sealed partial class VrPanel {
         internal HistoryRow(VrHistoryEntry entry,string translation,int top,int originalHeight,int translationHeight) {
             Entry=entry;Translation=translation;Top=top;OriginalHeight=originalHeight;TranslationHeight=translationHeight;
         }
-        internal int Height {get {return HistoryHeaderHeight+OriginalHeight+HistoryGap+TranslationHeight+HistoryCopyHeight+HistoryPadding;}}
+        internal int Height {get {return HistoryHeaderHeight+OriginalHeight+HistoryGap+TranslationHeight+HistoryPadding+
+            (Entry.Screenshot==null?0:HistoryImageHeight);}}
     }
 
-    void SetHistoryOpen(bool open) {
+    void SetHistoryOpen(bool open) {SetHistoryView(open,false);}
+    void SetHistoryView(bool open,bool screenshots) {
         historyOpen=open;
+        screenshotHistory=open&&screenshots;
         historyScroll=0;
         historyRevision=-1;
         historyRows.Clear();
@@ -37,6 +44,7 @@ internal sealed partial class VrPanel {
         // Input from the previous view must not become a click on the view that replaces it.
         pressed=0;
         pressedHistoryEntry=null;
+        historyCopyFeedback++;
         hoveredAction=0;
         hint="";
         paintedChatboxTicket=-1;
@@ -46,7 +54,7 @@ internal sealed partial class VrPanel {
         updateNeeded=true;
     }
     int HistoryRange {get {return Math.Max(0,historyHeight-historyView.Height);}}
-    int HistoryTextWidth {get {return historyView.Width-HistoryPadding*2-historyLabelWidth;}}
+    int HistoryTextWidth {get {return historyView.Width-HistoryPadding*2-historyLabelWidth-110;}}
 
     void PrepareHistory(InterfaceText ui) {
         if(historyRevision==History.Revision&&historyLanguage==ui.Code) return;
@@ -60,6 +68,7 @@ internal sealed partial class VrPanel {
             historyLabelWidth=Math.Max(VrText.Measure(g,ui.Get("editorSource"),labelFont,300).Width,
                 VrText.Measure(g,ui.Get("editorTranslation"),labelFont,300).Width)+13;
             foreach(var entry in History.Entries) {
+                if(SaveWorkspace!=null&&entry.Source!=(screenshotHistory?VrHistorySource.Screenshot:VrHistorySource.Reply)) continue;
                 string translation=entry.TranslationText(ui);
                 var row=new HistoryRow(entry,translation,historyHeight,HistoryTextHeight(g,entry.Original),HistoryTextHeight(g,translation));
                 historyRows.Add(row);
@@ -74,7 +83,7 @@ internal sealed partial class VrPanel {
         historyScroll=Math.Max(0,Math.Min(HistoryRange,historyScroll));
     }
     int HistoryTextHeight(Graphics g,string text) {
-        return Math.Max(buttonFont.Height,VrText.Measure(g,text,buttonFont,HistoryTextWidth).Height);
+        return Math.Max(44,VrText.Measure(g,text,buttonFont,HistoryTextWidth).Height);
     }
     void ScrollHistory(float delta) {
         if(float.IsNaN(delta)||float.IsInfinity(delta)||delta==0) return;
@@ -104,18 +113,15 @@ internal sealed partial class VrPanel {
     }
     int HitHistory(Point point) {
         if(hideButton.Contains(point)) return HistoryClose;
-        if(HistoryEntryAtCopy(point)!=null) return HistoryCopy;
+        HistoryCopyPart part;
+        if(HistoryEntryAtCopy(point,out part)!=null) return HistoryCopy;
         if(HistoryEntryAtImage(point)!=null) return HistoryImage;
         if(HistoryRange<=0) return 0;
         if(historyTrackHit.Contains(point)) return HistoryTrack;
         return historyView.Contains(point)?HistoryContent:0;
     }
-    static Rectangle HistoryCopyArea(HistoryRow row,int y) {
-        return new Rectangle(historyView.Right-HistoryPadding-54,y+row.Height-HistoryCopyHeight-6,54,HistoryCopyHeight);
-    }
     static Rectangle HistoryImageArea(HistoryRow row,int y) {
-        var copy=HistoryCopyArea(row,y);
-        return new Rectangle(copy.Left-150,copy.Top,140,copy.Height);
+        return new Rectangle(historyView.Right-HistoryPadding-140,y+row.Height-HistoryImageHeight-6,140,HistoryImageHeight);
     }
     VrHistoryEntry HistoryEntryAtImage(Point point) {
         if(!historyView.Contains(point)) return null;
@@ -125,20 +131,49 @@ internal sealed partial class VrPanel {
         }
         return null;
     }
-    VrHistoryEntry HistoryEntryAtCopy(Point point) {
-        if(CopyHistoryClick==null||!historyView.Contains(point)) return null;
+    static Rectangle HistoryPartArea(HistoryRow row,int y,HistoryCopyPart part) {
+        bool original=part==HistoryCopyPart.Original||part==HistoryCopyPart.OriginalRomaji;
+        bool roman=part==HistoryCopyPart.OriginalRomaji||part==HistoryCopyPart.TranslationRomaji;
+        int top=y+HistoryHeaderHeight+(original?0:row.OriginalHeight+HistoryGap);
+        return new Rectangle(historyView.Right-HistoryPadding-(roman?106:54),top,50,40);
+    }
+    static readonly HistoryCopyPart[] historyParts={HistoryCopyPart.Original,HistoryCopyPart.Translation,
+        HistoryCopyPart.OriginalRomaji,HistoryCopyPart.TranslationRomaji};
+    static bool ShowHistoryPart(VrHistoryEntry entry,HistoryCopyPart part) {
+        if(part==HistoryCopyPart.OriginalRomaji||part==HistoryCopyPart.TranslationRomaji)
+            return entry.RomajiPart==part;
+        return !String.IsNullOrWhiteSpace(entry.CopyBody(part));
+    }
+    VrHistoryEntry HistoryEntryAtCopy(Point point,out HistoryCopyPart part) {
+        part=HistoryCopyPart.Original;
+        if(CopyHistoryPartClick==null||!historyView.Contains(point)) return null;
         foreach(var row in historyRows) {
             int y=historyView.Top+row.Top-(int)historyScroll;
-            if(HistoryCopyArea(row,y).Contains(point)) return row.Entry;
+            foreach(var type in historyParts)
+                if(HistoryPartArea(row,y,type).Contains(point)&&ShowHistoryPart(row.Entry,type)) {part=type;return row.Entry;}
         }
         return null;
+    }
+    static string HistoryCopyLabel(HistoryCopyPart part) {
+        return part==HistoryCopyPart.Original?"listenCopySource":
+            part==HistoryCopyPart.Translation?"listenCopyResult":"pronunciationCopy";
+    }
+    async void CopyVrHistory(VrHistoryEntry entry,HistoryCopyPart part) {
+        int ticket=++historyCopyFeedback;
+        var operation=CopyHistoryPartClick(entry,part);
+        if(!operation.IsCompleted) Hint(locale().Get("translating"));
+        string result=await operation;
+        if(historyOpen&&ticket==historyCopyFeedback&&result.Length>0) Hint(locale().Get(result));
     }
     void DrawHistory(Graphics g,DesktopTheme theme) {
         var ui=locale();
         PrepareHistory(ui);
-        Label(g,ui.Get("vrHistoryTitle"),titleFont,theme.Text,new Rectangle(20,12,407,54),false);
+        Label(g,screenshotHistory?Word("Screenshot history","截图历史"):ui.Get("vrHistoryTitle"),
+            titleFont,theme.Text,new Rectangle(20,12,407,54),false);
         Icon(g,hideButton,"clear",theme,borderless:true);
-        string feedback=hint.Length>0?hint:hoveredAction==HistoryCopy?ui.Get("historyCopy"):"";
+        HistoryCopyPart hoveredPart;
+        string feedback=hint.Length>0?hint:hoveredAction==HistoryCopy&&HistoryEntryAtCopy(lastPointer,out hoveredPart)!=null?
+            ui.Get(HistoryCopyLabel(hoveredPart)):"";
         Label(g,feedback,labelFont,theme.Muted,new Rectangle(435,12,335,54),false);
         if(historyRows.Count==0) {
             Surface(g,historyView,theme.Panel,theme.Border,12);
@@ -155,13 +190,19 @@ internal sealed partial class VrPanel {
             var entry=row.Entry;
             Surface(g,area,theme.Panel,theme.Border,12);
             int left=historyView.Left+HistoryPadding;
-            Label(g,(entry.Favorite?"★  ":"")+entry.Caption(ui),labelFont,theme.Text,
+            string caption=entry.Caption(ui);
+            if(SaveWorkspace!=null&&entry.Source==VrHistorySource.Reply)
+                caption+="  ·  "+(entry.Sent?Word("Sent","已发送"):Word("Unsent","未发送"));
+            Label(g,(entry.Favorite?"★  ":"")+caption,labelFont,theme.Text,
                 new Rectangle(left,y+4,area.Width-HistoryPadding*2,26),false);
             DrawHistoryText(g,ui.Get("editorSource"),entry.Original,left,y+HistoryHeaderHeight,row.OriginalHeight,theme,theme.Muted);
             bool translated=entry.Source!=VrHistorySource.Listening||entry.ListenState==ListenSession.LineState.Translated;
             DrawHistoryText(g,ui.Get("editorTranslation"),row.Translation,left,y+HistoryHeaderHeight+row.OriginalHeight+HistoryGap,
                 row.TranslationHeight,theme,translated?theme.Text:theme.Muted);
-            if(CopyHistoryClick!=null) Icon(g,HistoryCopyArea(row,y),"copy",theme);
+            if(CopyHistoryPartClick!=null)
+                foreach(var part in historyParts)
+                    if(ShowHistoryPart(entry,part)) Icon(g,HistoryPartArea(row,y,part),
+                        part==HistoryCopyPart.OriginalRomaji||part==HistoryCopyPart.TranslationRomaji?"romaji":"copy",theme);
             if(entry.Screenshot!=null) {
                 var button=HistoryImageArea(row,y);
                 Surface(g,button,theme.Button,theme.Border,9);

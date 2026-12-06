@@ -97,7 +97,7 @@ internal sealed partial class VrPanel {
     }
 
     void PollCaptureShortcut(VrOverlayFrame frame,bool dashboard,long now) {
-        if(!dashboard&&!settings().VrCaptureShortcutDisabled&&CanStartCapture(frame)) {
+        if(SaveWorkspace==null&&!dashboard&&!settings().VrWorkspaceConfigured&&!settings().VrCaptureShortcutDisabled&&CanStartCapture(frame)) {
             bool both;
             bool readable=runtime.CaptureSticksPressed(out both);
             if(captureHold.Read(readable,both,now)) BeginOverlayCapture(false);
@@ -107,7 +107,8 @@ internal sealed partial class VrPanel {
         }
     }
     internal void TriggerScreenshotShortcut(bool partial) {
-        if(runtime!=null&&!suspended&&settings().VrOverlayEnabled&&!runtime.DashboardVisible&&CanStartCapture(snapshot()))
+        if(runtime!=null&&!suspended&&settings().VrOverlayEnabled&&settings().VrWorkspaceConfigured&&!WorkspacePageOpen&&
+            !runtime.DashboardVisible&&CanStartCapture(snapshot()))
             BeginOverlayCapture(partial);
     }
 
@@ -137,8 +138,14 @@ internal sealed partial class VrPanel {
                 timer.Interval=12;
                 return;
             }
-            long deadline=clock.ElapsedMilliseconds+3000;
-            for(int second=3;second>0;second--) {
+            int seconds=VrWorkspaceRules.Countdown(settings().VrScreenshotCountdown);
+            long deadline=clock.ElapsedMilliseconds+seconds*1000;
+            if(seconds==0) {
+                HideWristForFrame(session);
+                guide.SetVisible(false);
+                await Task.Delay(70,token);
+            }
+            for(int second=seconds;second>0;second--) {
                 if(!CaptureCurrent(operation,session)) return;
                 if(session.DashboardVisible) {CloseCapture();return;}
                 captureCountdown=second;

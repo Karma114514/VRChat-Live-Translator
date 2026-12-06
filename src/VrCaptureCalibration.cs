@@ -1,12 +1,10 @@
 using System;
 using System.Drawing;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace VrLanguage {
 public sealed class VrCaptureProfile {
     public int Width,Height,FullX,FullY,LocalX,LocalY;
+    public int GuideOpacity=100;
     public bool Completed;
     internal Size Scale(Size automatic) {
         return new Size(Width==0?automatic.Width:Math.Max(50,Math.Min(100,Width)),
@@ -48,10 +46,7 @@ internal sealed partial class VrPanel {
     internal Action<string,VrCaptureProfile> SaveCaptureCalibration;
     VrCalibrationDraft calibrationDraft;
     VrCaptureGuide calibrationGuide;
-    CancellationTokenSource calibrationLifetime;
     bool calibrationRequired;
-    long calibrationPreviewAt;
-    VrCaptureGuide readingCalibration;
     Size calibrationDefaults=new Size(94,98);
 
     void OpenCalibration() {
@@ -65,11 +60,8 @@ internal sealed partial class VrPanel {
     }
 
     void CloseCalibrationGuide() {
-        var pending=calibrationLifetime;calibrationLifetime=null;
-        if(pending!=null) {pending.Cancel();pending.Dispose();}
         var guide=calibrationGuide;calibrationGuide=null;
         if(guide!=null) guide.Dispose();
-        readingCalibration=null;
     }
     void CloseCalibration() {
         CloseCalibrationGuide();
@@ -87,8 +79,6 @@ internal sealed partial class VrPanel {
                 clock.ElapsedMilliseconds,calibrationPreview:true);
             calibrationGuide.Show();
             calibrationDefaults=calibrationGuide.DefaultScale;
-            calibrationLifetime=new CancellationTokenSource();
-            calibrationPreviewAt=clock.ElapsedMilliseconds;
         } catch(InvalidOperationException) {
             CloseCalibrationGuide();
             ShowCapturePage(locale().Get("vrCaptureNoFrame"));
@@ -98,34 +88,10 @@ internal sealed partial class VrPanel {
         if(calibrationGuide==null) return;
         if(dashboard||!canUsePanel) {calibrationGuide.SetVisible(false);return;}
         calibrationGuide.SetVisible(true);
-        if(calibrationGuide!=readingCalibration&&now>=calibrationPreviewAt) {
-            calibrationPreviewAt=now+750;
-            ReadCalibrationPreview(runtime,calibrationGuide,calibrationLifetime.Token);
-        }
-    }
-    async void ReadCalibrationPreview(VrRuntime session,VrCaptureGuide guide,CancellationToken token) {
-        readingCalibration=guide;
-        try {
-            var crop=guide.Selection();
-            using(var frame=await session.CaptureEye(crop.Pixels,token)) {
-                if(calibrationGuide!=guide||calibrationLifetime==null||runtime!=session||token.IsCancellationRequested) return;
-                var image=await Task.Run(()=>crop.Rectify(frame,token),token);
-                try {
-                    if(calibrationGuide!=guide||token.IsCancellationRequested) return;
-                    SetCaptureThumbnail(image);
-                    updateNeeded=true;
-                } finally {if(!ReferenceEquals(image,frame)) image.Dispose();}
-            }
-        } catch(OperationCanceledException) {}
-        catch(InvalidOperationException) {}
-        catch(System.Runtime.InteropServices.ExternalException) {}
-        catch(TimeoutException) {}
-        finally {if(readingCalibration==guide) readingCalibration=null;}
     }
     static Rectangle CalibrationMinus(int row) {return new Rectangle(27,177+row*70,62,55);}
     static Rectangle CalibrationPlus(int row) {return new Rectangle(361,177+row*70,62,55);}
     int CalibrationHit(Point point) {
-        if(SaveCaptureInView!=null&&captureSceneSwitch.Contains(point)) return CaptureScene;
         if(calibrationRequired) return calibrationPrompt.Contains(point)?CalibrationOpen:0;
         var step=calibrationDraft.Step;
         if(calibrationNext.Contains(point)&&(step>=VrCalibrationDraft.Page.Review||calibrationGuide!=null)) return CalibrationNext;
@@ -134,6 +100,8 @@ internal sealed partial class VrPanel {
         if(step>=VrCalibrationDraft.Page.Review) return 0;
         if(calibrationReset.Contains(point)) return CalibrationReset;
         int rows=step==VrCalibrationDraft.Page.Full?4:2;
+        if(GuideOpacityMinus.Contains(point))return CalibrationAdjust+8;
+        if(GuideOpacityPlus.Contains(point))return CalibrationAdjust+9;
         for(int i=0;i<rows;i++) {
             if(CalibrationMinus(i).Contains(point)) return CalibrationAdjust+2*i;
             if(CalibrationPlus(i).Contains(point)) return CalibrationAdjust+2*i+1;
@@ -166,10 +134,12 @@ internal sealed partial class VrPanel {
         if(action==CalibrationReset) {
             if(full) profile.Width=profile.Height=profile.FullX=profile.FullY=0;
             else profile.LocalX=profile.LocalY=0;
+            profile.GuideOpacity=100;
         } else {
             int index=(action-CalibrationAdjust)/2,delta=(action-CalibrationAdjust)%2==0?-1:1;
             var size=profile.Scale(calibrationDefaults);
-            if(full) {
+            if(index==4) profile.GuideOpacity=VrCaptionProfile.Clamp(profile.GuideOpacity+10*delta,20,100);
+            else if(full) {
                 switch(index) {
                     case 0: profile.Width=Math.Max(50,Math.Min(100,size.Width+2*delta));break;
                     case 1: profile.Height=Math.Max(50,Math.Min(100,size.Height+2*delta));break;
@@ -183,14 +153,14 @@ internal sealed partial class VrPanel {
             calibrationGuide.SetScale(profile.Scale(calibrationDefaults));
             calibrationGuide.Paint();
         }
-        calibrationPreviewAt=clock.ElapsedMilliseconds+100;
+        calibrationGuide.UpdateCalibrationFrame();
         updateNeeded=true;
     }
     static int Shift(int previous,int delta) {return Math.Max(-20,Math.Min(20,previous+delta));}
+    static readonly Rectangle GuideOpacityMinus=new Rectangle(466,238,59,52),GuideOpacityPlus=new Rectangle(779,238,59,52);
     void DrawCalibration(Graphics g,DesktopTheme theme) {
         var ui=locale();
         Label(g,ui.Get("vrCalibrationTitle"),titleFont,theme.Text,new Rectangle(21,12,530,54),false);
-        if(SaveCaptureInView!=null) SwitchButton(g,captureSceneSwitch,ui.Get("captureShowScene"),settings().VrCaptureInView,theme,compact:true);
         Icon(g,hideButton,"clear",theme,borderless:true);
         if(calibrationRequired||calibrationDraft==null) {
             CalibrationMessage(g,capturePanelText??ui.Get("vrCalibrationRequired"),new Rectangle(63,153,754,133),theme);
@@ -213,9 +183,10 @@ internal sealed partial class VrPanel {
         Label(g,ui.Get("vrCalibrationGuide"),labelFont,theme.Muted,new Rectangle(26,120,827,44),false);
         var preview=new Rectangle(448,173,408,281);
         Surface(g,preview,theme.Panel,theme.Border,12);
-        if(captureThumbnail!=null)
-            g.DrawImage(captureThumbnail,VrCaptureGeometry.FitImage(Rectangle.Inflate(preview,-10,-10),captureThumbnail.Size));
-        else CalibrationMessage(g,capturePanelText.Length>0?capturePanelText:ui.Get("vrCaptureStarting"),preview,theme);
+        Label(g,Word("Viewfinder opacity","取景框不透明度"),labelFont,theme.Text,new Rectangle(466,192,372,36),true);
+        Button(g,GuideOpacityMinus,"−",false,theme);Button(g,GuideOpacityPlus,"+",false,theme);
+        Label(g,draft.Profile.GuideOpacity+"%",buttonFont,theme.Muted,new Rectangle(530,238,244,52),true);
+        if(calibrationGuide==null) CalibrationMessage(g,capturePanelText,new Rectangle(460,307,382,112),theme);
         var p=draft.Profile;
         var size=p.Scale(calibrationDefaults);
         string[] fields=full?new[]{"vrCaptureWidth","vrCaptureHeight","vrCalibrationFullX","vrCalibrationFullY"}:

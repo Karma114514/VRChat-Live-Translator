@@ -60,6 +60,13 @@ internal static class ProtocolTests {
         await CheckScreenshotRecovery();
         CheckOvrShortcutPreservation();
         CheckIndependentOvrShortcuts();
+        CheckVrConversation();
+        CheckVrWorkspace();
+        CheckVrWorkspaceDrawers();
+        CheckVrCaptionFacing();
+        CheckHandsFreeTurns();
+        CheckVrWorkspaceCaptions();
+        CheckVrWorkspaceLongText();
         await CheckReplyConditions();
         await CheckGlossary();
         await CheckTemporaryConditionsAndRuby();
@@ -1166,7 +1173,7 @@ internal static class ProtocolTests {
             click.Invoke(panel,new object[]{action});
             Check(!settings.VrCaptureInView,"Turning off in-view display persists immediately");
             typeof(VrPanel).GetField("calibrationRequired",fields).SetValue(panel,true);
-            Check((int)hit.Invoke(panel,new object[]{point})==action,"Calibration exposes the same in-view preference");
+            Check((int)hit.Invoke(panel,new object[]{point})!=action,"Viewfinder calibration does not change in-view result preferences");
             typeof(VrPanel).GetField("calibrationRequired",fields).SetValue(panel,false);
             var area=(Rectangle)buttonRect.Invoke(panel,new object[]{1});
             foreach(bool original in new[]{true,false}) {
@@ -1662,6 +1669,13 @@ internal static class ProtocolTests {
                 .Replace("keyPressMisc=F9","keyPressMisc=G9")&&File.ReadAllText(original)==profile&&
                 chosen.Contains("keyboardthree")&&chosen.Contains("keyboardtwo")&&chosen.Contains("keyboardone")&&chosen.Contains("keypressmisc"),
                 "Recording, listening and both capture actions coexist in distinct OVR slots without touching other settings");
+            var cancel=new OvrRecordingBinding(ini,folder,active,new Uri(active).LocalPath,5,"long",65,null,OvrShortcutAction.CancelReply);
+            cancel.Apply(()=>active,url=>active=url,()=>false);
+            Check(File.ReadAllText(ini)==written.Replace("keyPressSystem=F9","keyPressSystem=G5")&&
+                File.ReadAllText(new Uri(active).LocalPath).Contains("keyPressSystem".ToLowerInvariant()),
+                "VR reply cancellation uses its own F15 slot and preserves the four existing shortcuts");
+            OvrRecordingBinding.Restore(ini,folder,()=>active,url=>active=url,()=>false);
+            Check(active==targets[3]&&File.ReadAllText(ini)==written,"Removing the cancel binding restores the previous settings");
             var collision=new OvrRecordingBinding(ini,folder,active,new Uri(active).LocalPath,3,"double",65,null,OvrShortcutAction.Listen);
             Check(collision.ConflictDescription.Contains("keypressmisc"),"A shortcut cannot take another feature's gesture");
             var rebind=new OvrRecordingBinding(ini,folder,active,new Uri(active).LocalPath,2,"long",65,null,OvrShortcutAction.Listen);
@@ -1683,6 +1697,398 @@ internal static class ProtocolTests {
         } finally {
             foreach(string item in Directory.GetFiles(folder)) File.Delete(item);
             Directory.Delete(folder);
+        }
+    }
+    static void CheckVrConversation() {
+        var draft=new VrReplyDraft(3,false,"both");
+        Check(!draft.CanSubmit(-1,1000)&&draft.SendsText&&draft.SendsVoice,
+            "A new turn cannot submit while its recording is active");
+        draft.Original="好，我跟着你。";
+        draft.SetTranslation(0,"うん、ついていくよ。");
+        draft.Ready(12,1000);
+        Check(!draft.CanSubmit(11,1100)&&draft.CanSubmit(12,1100)&&!draft.CanSubmit(12,31001),
+            "Only the visible current draft is confirmable before its expiry");
+        draft.Stage=VrReplyStage.Working;
+        Check(!draft.CanSubmit(12,1100),"Retranslating removes the previous confirmation target immediately");
+        Check(!VrPanel.ReplyEventAfterPaint(86,87)&&!VrPanel.ReplyEventAfterPaint(87,87)&&
+            VrPanel.ReplyEventAfterPaint(Int32.MinValue,Int32.MaxValue),
+            "A hotkey queued before the draft appeared cannot send it even across tick wraparound");
+        foreach(string code in InterfaceText.Supported) {
+            var language=new InterfaceText(code);
+            using(var image=VrConversationLayer.Draw(181,language.Get("vrMyReply"),draft.Translation,draft.Original,
+                language.Get("vrReplyConfirm",language.Get("vrReplyOutput_both")),true)) {
+                Check(image.GetPixel(0,0).A==0&&image.GetPixel(10,90).A>240&&image.GetPixel(600,149).A>230,
+                    "VR conversation card renders a readable panel over a transparent texture in "+code);
+            }
+        }
+    }
+    static void CheckVrWorkspace() {
+        var bindings=VrWorkspaceRules.Defaults();
+        Check(VrWorkspaceRules.Ready(bindings)&&bindings["record"].Key==bindings["confirm"].Key&&
+            VrWorkspaceRules.Conflict(bindings,"confirm",bindings["confirm"])==null,
+            "The default L3 double press is shared only by mutually exclusive record and confirm states");
+        Check(VrWorkspaceRules.Conflict(bindings,"listen",new VrBinding{Key=5,Gesture=13,Partners=new[]{1}})=="cancel",
+            "A combination that shares the cancel button is rejected");
+        var input=new VrWorkspaceInput();
+        var state=new VrWorkspaceSample[12];
+        Func<VrWorkspacePhase,int,bool,string> read=(stage,t,held)=>{
+            state[4].Click=held;
+            return input.Read(bindings,state,t,stage);
+        };
+        read(VrWorkspacePhase.Idle,10,false);
+        Check(read(VrWorkspacePhase.Idle,70,true)==null&&read(VrWorkspacePhase.Idle,115,false)==null&&
+            read(VrWorkspacePhase.Idle,205,true)=="record","Two fresh stick edges in the idle state start a recording");
+        Check(read(VrWorkspacePhase.Review,250,true)==null&&read(VrWorkspacePhase.Review,270,false)==null&&
+            read(VrWorkspacePhase.Review,340,true)==null&&read(VrWorkspacePhase.Review,400,false)==null&&
+            read(VrWorkspacePhase.Review,490,true)=="confirm","Transitioning to review requires a new double press before sending");
+        state[5].Click=true;
+        Check(input.Read(bindings,state,540,VrWorkspacePhase.Review)=="cancel","Pressing R3 cancels a pending reply");
+        var shared=new Dictionary<string,VrBinding> {{"listen",new VrBinding{Key=0,Gesture=2}},{"full",new VrBinding{Key=0,Gesture=0}}};
+        Check(VrWorkspaceRules.Conflict(shared,"listen",shared["listen"])==null&&
+            VrWorkspaceRules.Conflict(shared,"listen",new VrBinding{Key=0,Gesture=1})=="full",
+            "Single and double presses may share a key; immediate press still conflicts");
+        input.Reset();
+        Func<int,bool,string> press=(at,held)=>{state[0].Click=held;return input.Read(shared,state,at,VrWorkspacePhase.Idle);};
+        press(0,false);press(10,true);press(65,false);
+        Check(press(329,false)==null&&press(330,false)=="listen"&&press(350,false)==null,
+            "A single press waits until the double-press window closes and fires once");
+        press(400,true);press(470,false);
+        Check(press(620,true)=="full"&&press(680,false)==null&&press(750,false)==null,
+            "A double press suppresses the paired single press, even after release");
+        var config=new Settings {VrBindings=bindings,VrScreenshotCountdown=1};
+        var loaded=config.Clone();
+        Check(!loaded.VrWorkspaceConfigured&&VrWorkspaceRules.Ready(loaded.VrBindings)&&
+            VrWorkspaceRules.Countdown(loaded.VrScreenshotCountdown)==1&&!loaded.VrCaptureInView,
+            "A one-second countdown and the shortcut assignments survive the settings round trip; view display defaults off");
+        var locale=new InterfaceText("zh-Hans");
+        var frame=new VrOverlayFrame {HasJapanese=true,ListenDisplay="双语",ListenCaption="听译"};
+        var oldTheme=DesktopTheme.Current;
+        string folder=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
+        Action<Bitmap,string> render=(image,name)=>{
+            if(String.IsNullOrWhiteSpace(folder))return;
+            Directory.CreateDirectory(folder);
+            image.Save(Path.Combine(folder,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+        };
+        try {
+            DesktopTheme.Current=DesktopTheme.FromId("ivory");
+            using(var panel=new VrPanel(()=>config,()=>locale,()=>frame,(s,b)=>{},()=>{},()=>{},i=>{},(i,t)=>{})) {
+                panel.SaveWorkspace=change=>{change(config);return true;};
+                panel.WorkspaceVoiceAvailable=entry=>false;
+                panel.WorkspaceSend=(entry,voice)=>entry.Translation;
+                panel.History=new VrHistory();
+                render(panel.DrawFrame(frame),"首次配置");
+                Check(panel.WorkspacePageOpen,"First use opens the native single-page overlay configuration");
+                Point next=new Point(745,510);
+                for(int i=0;i<7;i++) {
+                    Check(panel.WorkspaceTestClick(next),"Overlay setup advances through page "+(i+1));
+                    panel.DrawFrame(frame);
+                }
+                render(panel.DrawFrame(frame),"首次配置快捷键");
+                Check(panel.WorkspaceTestClick(next)&&config.VrWorkspaceConfigured,
+                    "Finishing the single-page overlay setup persists the completion flag");
+                int reply=panel.History.AddResult("晚点见","またあとで",false,"zh-Hans","ja");
+                panel.History.MarkSent(reply);
+                Check(panel.History.Entries[0].Sent,"Only an actual submission marks a reply as sent");
+                int draft=panel.History.AddResult("一起去看海吧","一緒に海を見に行こう",false,"zh-Hans","ja");
+                Check(!panel.History.Entries[0].Sent&&draft!=reply,"An unsent draft is independently retained");
+                AddWorkspaceHeard(panel.History,1,"晚上好","こんばんは");
+                int first=panel.History.Entries[0].Id;
+                AddWorkspaceHeard(panel.History,2,"好久不见","久しぶり");
+                int second=panel.History.Entries[0].Id;
+                panel.DrawFrame(frame);
+                panel.WorkspaceTestSettle();
+                render(panel.DrawFrame(frame),"腕上面板");
+                Check(panel.WorkspaceTestFocus==second,"The native wrist view initially focuses the most recent message");
+                Check(panel.WorkspaceTestClick(new Point(620,42)),"The VR toolbar opens the shared caption display drawer");
+                panel.DrawFrame(frame);
+                var drawer=panel.WorkspaceTestDrawer;
+                Check(panel.WorkspaceTestClick(new Point(drawer.X+35,drawer.Y+69))&&config.ListenDisplay=="translation",
+                    "The VR toolbar drawer applies the chosen caption display mode");
+                config.ListenDisplay="both";
+                panel.DrawFrame(frame);
+                Check(!panel.WorkspaceTestClick(new Point(759,174))&&
+                    panel.WorkspaceTestTool(new Point(759,174))==locale.Get("voiceSendNoRoute"),
+                    "Skipped virtual microphone setup shows an unavailable voice control with a reason");
+                panel.WorkspaceTestSelect(first);
+                AddWorkspaceHeard(panel.History,3,"回头见","またね");
+                render(panel.DrawFrame(frame),"历史聚焦");
+                Check(panel.WorkspaceTestFocus==first,"A new arrival does not steal the native focus from the selected history item");
+                panel.WorkspaceTestIdle();
+                panel.DrawFrame(frame);
+                Check(panel.WorkspaceTestFocus==panel.History.Entries[0].Id,"The native focus returns to the latest entry after inactivity");
+                Check(panel.WorkspaceTestClick(new Point(62,504)),"The native wrist toolbar opens settings");
+                render(panel.DrawFrame(frame),"设置通用");
+                Check(panel.WorkspaceTestClick(new Point(835,38))&&!panel.WorkspacePageOpen,
+                    "The sidebar settings close control returns to the existing wrist view");
+                panel.DrawFrame(frame);
+                Check(panel.WorkspaceTestClick(new Point(777,38)),"The wrist toolbar opens the personal reply history");
+                render(panel.DrawFrame(frame),"我的回复历史");
+                panel.OpenWorkspaceCalibration(false);
+                int direction=-1;
+                using(var ambiguity=new VrPanel(()=>config,()=>locale,()=>frame,(s,b)=>{},()=>{},()=>{},i=>direction=i,(i,t)=>{})) {
+                    ambiguity.SaveWorkspace=change=>{change(config);return true;};
+                    ambiguity.History=panel.History;
+                    frame.CanChooseDirection=true;frame.TopLabel="简体中文";frame.BottomLabel="繁體中文";frame.Top="今晚一起玩吗？";
+                    ambiguity.DrawFrame(frame);
+                    Check(ambiguity.WorkspaceTestClick(new Point(700,500))&&direction==1,
+                        "A Simplified/Traditional ambiguity resolves inside the current workspace");
+                }
+            }
+        } finally {DesktopTheme.Current=oldTheme;}
+    }
+    static void AddWorkspaceHeard(VrHistory history,int number,string original,string translation,string from="zh-Hans",string to="ja") {
+        history.UpdateListening(1,new ListenSession.Line(number,DateTime.Now,original,0,PairLanguage.Get(to),sourceLanguage:from));
+        history.UpdateListening(1,new ListenSession.Line(number,DateTime.Now,original,0,PairLanguage.Get(to),translation,
+            state:ListenSession.LineState.Translated,sourceLanguage:from));
+    }
+    static void CheckVrWorkspaceDrawers() {
+        var config=new Settings {VrWorkspaceConfigured=true,MyLanguage="en",OtherLanguage="ja",DeviceId=3,DeviceName="Old microphone",VrPanelGazeFade=false};
+        var ui=new InterfaceText("en");
+        var frame=new VrOverlayFrame {ListenDisplay="Bilingual",HasJapanese=true};
+        var microphones=Enumerable.Range(10,12).Select(i=>new InputDevice {Id=i,Name="Headset mic "+i}).ToList();
+        int selectedSide=-1;
+        PairLanguage chosen=null;
+        using(var panel=new VrPanel(()=>config,()=>ui,()=>frame,(i,b)=>{},()=>{},()=>{},i=>{},(i,t)=>{})) {
+            panel.SaveWorkspace=change=>{change(config);return true;};
+            panel.WorkspaceLanguage=(side,language)=>{selectedSide=side;chosen=language;};
+            panel.WorkspaceMicrophones=()=>microphones;
+            panel.History=new VrHistory();
+            Func<int,int,bool> click=(x,y)=>panel.WorkspaceTestClick(new Point(x,y));
+            Action draw=()=>panel.DrawFrame(frame);
+            draw();
+            click(60,505);draw();
+            Check(click(275,132),"The source-language field opens a drawer below its anchor");
+            draw();
+            Rectangle list=panel.WorkspaceTestDrawer;
+            Check(list.Top>=157&&list.Left<300,"The source-language drawer stays attached to its own control");
+            Check(!click(list.Left+32,list.Bottom-25)&&click(list.Right-32,list.Bottom-25),
+                "Only the available next arrow works on the first page");
+            draw();
+            Check(click(list.Left+26,list.Bottom-25),"The left arrow returns to the preceding page");
+            draw();
+            Check(click(list.Left+22,list.Top+22)&&selectedSide==0&&chosen==PairLanguage.Auto,
+                "Selecting Automatic from the source drawer reports the intended side");
+            draw();
+            click(730,132);draw();
+            Check(click(834,36),"A click outside the second language drawer is consumed");
+            draw();
+            Check(panel.WorkspacePageOpen&&panel.WorkspaceTestDrawer.IsEmpty,
+                "Dismissing the drawer does not also close the settings view");
+            Check(click(748,299),"The saved microphone opens a drawer in General");
+            draw();list=panel.WorkspaceTestDrawer;
+            string folder=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
+            if(!String.IsNullOrWhiteSpace(folder)) {
+                Directory.CreateDirectory(folder);
+                panel.DrawFrame(frame).Save(Path.Combine(folder,"麦克风抽屉.png"),System.Drawing.Imaging.ImageFormat.Png);
+            }
+            Check(list.Width>0&&click(list.Right-30,list.Bottom-25),"A long microphone list is paginated");
+            draw();
+            int pageStart=(list.Height-18-42)/43;
+            Check(click(list.Left+22,list.Top+22)&&config.DeviceId==10+pageStart,
+                "Selecting from a later microphone page changes the device");
+            draw();click(748,299);draw();list=panel.WorkspaceTestDrawer;
+            microphones.Clear();
+            int saved=config.DeviceId;
+            click(list.Left+22,list.Top+22);
+            Check(config.DeviceId==saved,"Unplugging a microphone before selection preserves the previous setting");
+            draw();click(748,299);draw();
+            Check(!panel.WorkspaceTestDrawer.IsEmpty&&click(60,503),"An empty device drawer remains dismissible");
+            draw();
+            Check(click(83,157),"The listening settings can reopen after an empty drawer");
+            draw();
+            Check(click(764,218)&&config.VrConversationHud==false,"The cinematic subtitles switch still updates the shared setting");
+            draw();
+            Check(click(750,164),"Recognition language opens against its own setting row");
+            draw();list=panel.WorkspaceTestDrawer;
+            Check(click(list.Left+25,list.Top+65)&&config.ListenSourceLanguage!="",
+                "Picking a recognition language updates the preferences");
+            draw();
+            Check(click(752,275),"The listening page opens a caption mode drawer instead of cycling blindly");
+            draw();list=panel.WorkspaceTestDrawer;
+            Check(click(list.Left+25,list.Top+108)&&config.ListenDisplay=="original",
+                "The direct original-text option updates the shared listen display");
+            draw();
+            Check(click(81,208),"The screenshot options tab remains reachable");
+            draw();
+            Check(click(760,164),"The screenshot countdown uses its own drawer");
+            draw();list=panel.WorkspaceTestDrawer;
+            Check(click(list.Left+25,list.Top+65)&&config.VrScreenshotCountdown==1,"Selecting a one-second countdown saves one second");
+            draw();
+            Check(click(765,220)&&config.VrCaptureInView,"The screenshot view toggle applies without creating a drawer");
+            draw();
+            Check(!config.VrPanelGazeFade&&click(83,318),"The appearance page opens with the saved toggle state");
+            draw();
+            Check(click(768,221)&&config.VrPanelGazeFade,"The appearance switch works after switching pages");
+            draw();
+            Check(click(770,165),"The wrist panel size opens a drawer");
+            draw();list=panel.WorkspaceTestDrawer;
+            Check(click(list.Left+25,list.Top+108)&&config.VrPanelScale==125,"Changing the wrist panel size persists its percentage");
+        }
+        var symmetric=new VrCaptureGeometry(VrTransform.At(0,0,0),-1,1,-.8f,1);
+        var profile=new VrCaptionProfile();
+        int low,high;
+        profile.VerticalLimits(symmetric,symmetric,out low,out high);
+        Check(low<=-70&&high>=55,"A headset with wide optics can lower the whole subtitle group far beyond the old 20 cm limit");
+        var limited=new VrCaptureGeometry(VrTransform.At(0,0,0),-1,1,-.8f,.62f);
+        profile.VerticalLimits(limited,limited,out low,out high);
+        profile.Vertical=low;
+        var lower=profile.Pose(VrCaptionProfile.LowerLane);
+        float halfHeight=VrCaptionProfile.PanelWidth*VrCaptionProfile.LowerHeight/(2*VrCaptionProfile.TextureWidth);
+        Check(low<-20&&limited.Visible(lower,-VrCaptionProfile.PanelWidth/2,-halfHeight,true)&&
+            limited.Visible(lower,VrCaptionProfile.PanelWidth/2,-halfHeight,true),
+            "The lower text stays visible on a headset with a tighter lower edge");
+    }
+    static void CheckVrCaptionFacing() {
+        var leftEye=new VrCaptureGeometry(VrTransform.At(-.032f,0,0),-1.05f,.91f,-.82f,.73f);
+        var rightEye=new VrCaptureGeometry(VrTransform.At(.032f,0,0),-.91f,1.05f,-.82f,.73f);
+        foreach(int horizontal in new[]{-25,0,25})
+            foreach(int scale in new[]{65,100,135}) {
+                var profile=new VrCaptionProfile {Horizontal=horizontal,Scale=scale};
+                int low,high;
+                profile.VerticalLimits(leftEye,rightEye,out low,out high);
+                foreach(int vertical in new[]{low,0,high}) {
+                    profile.Vertical=vertical;
+                    foreach(bool upper in new[]{false,true}) {
+                        var pose=profile.Pose(upper?VrCaptionProfile.UpperLane:VrCaptionProfile.LowerLane);
+                        float distance=(float)Math.Sqrt(pose.X*pose.X+pose.Y*pose.Y+pose.Z*pose.Z);
+                        float alignment=-(pose.X*pose.XZ+pose.Y*pose.YZ+pose.Z*pose.ZZ)/distance;
+                        Check(pose.IsValid()&&alignment>.9999f&&pose.YX==0&&pose.YY>0,
+                            "Both repositioned captions face the headset with level text");
+                        float halfWidth=VrCaptionProfile.PanelWidth*profile.SizeMultiplier/2;
+                        float halfHeight=halfWidth*(upper?VrCaptionProfile.UpperHeight:VrCaptionProfile.LowerHeight)/VrCaptionProfile.TextureWidth;
+                        Check(new[]{-halfWidth,halfWidth}.All(x=>new[]{-halfHeight,halfHeight}.All(y=>
+                            leftEye.Visible(pose,x,y,true)&&rightEye.Visible(pose,x,y,true))),
+                            "The facing caption's real corners remain in both eyes at the calibration limit");
+                    }
+                }
+            }
+    }
+    static void CheckHandsFreeTurns() {
+        var reference=new ListeningReference();
+        var silence=new byte[4800];
+        var playback=new float[2400];
+        var mic=new float[2400];
+        var noise=new Random(28);
+        for(int i=0;i<playback.Length;i++) {
+            playback[i]=(float)(.12*Math.Sin(i*.151)+.09*Math.Sin(i*.047)+.05*(noise.NextDouble()-.5));
+            mic[i]=(float)(.17*Math.Sin(i*.101)+.1*Math.Sin(i*.025)+.07*(noise.NextDouble()-.5));
+        }
+        Func<float[],byte[]> pcm=samples=>{
+            var data=new byte[4800];
+            for(int i=0;i<samples.Length;i++) {
+                var value=(short)Math.Round(samples[i]*32767);
+                data[i*2]=(byte)value;data[i*2+1]=(byte)(value>>8);
+            }
+            return data;
+        };
+        var echo=pcm(playback);var spoken=pcm(mic);
+        reference.Observe(playback,playback.Length,24000);
+        var turn=new HandsFreeTurn(reference);
+        turn.Observe(echo);turn.Observe(echo);
+        Check(!turn.HasSpeech&&turn.Wave().Length==44,"Incoming playback alone does not open a hands-free reply");
+        var overlaid=pcm(playback.Zip(mic,(a,b)=>a+b).ToArray());
+        turn.Observe(overlaid);turn.Observe(overlaid);
+        Check(turn.HasSpeech,"A real mic signal over the remote audio is retained");
+        for(int i=0;i<7;i++)turn.Observe(silence);
+        var wave=turn.Wave();
+        turn.Observe(spoken);
+        Check(turn.Complete&&wave.SequenceEqual(turn.Wave()),"Samples after the pause cannot extend or reopen a submitted turn");
+        reference.Reset();
+        var next=new HandsFreeTurn(reference);
+        next.Observe(silence);next.Observe(spoken);next.Observe(spoken);
+        var second=next.Wave();
+        Check(second.Skip(44+4800).SequenceEqual(spoken.Concat(spoken)),
+            "The next request contains only its own microphone PCM, regardless of earlier speech");
+        var settings=new Settings {VrCaptionPosition=new VrCaptionProfile{Horizontal=13,Vertical=-8,Scale=85,Opacity=55,Completed=true}};
+        var saved=settings.Clone().VrCaptionPosition;
+        var upper=saved.Pose(-.146f);var lower=saved.Pose(-.301f);
+        Check(saved.Completed&&saved.OpacityMultiplier==.55f&&Math.Abs((upper.Y-lower.Y)-.155f*.85f)<.0001f,
+            "Subtitle setup saves group adjustments and scales the distance between the two rows");
+    }
+    static void CheckVrWorkspaceCaptions() {
+        var problems=new List<string>();
+        const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
+        Action<VrPanel,string,object> set=(panel,name,value)=>typeof(VrPanel).GetField(name,privateFields).SetValue(panel,value);
+        foreach(string code in InterfaceText.Supported) {
+            var locale=new InterfaceText(code);
+            var config=new Settings {MyLanguage="pt-BR",OtherLanguage="zh-Hant",DeviceName="Microphone (Virtual Desktop Audio)",
+                VrBindings=VrWorkspaceRules.Defaults()};
+            config.VrBindings["conversation"]=new VrBinding {Key=0,Gesture=13,Partners=new[]{1,2,3,4,5,6,7,8,9}};
+            var frame=new VrOverlayFrame {HasJapanese=true,ListenDisplay=locale.Get("editorTranslation"),
+                ListenCaption=locale.Get("listenStop"),Status=locale.Get("configureProvider")};
+            using(var panel=new VrPanel(()=>config,()=>locale,()=>frame,(i,b)=>{},()=>{},()=>{},i=>{},(i,t)=>{})) {
+                panel.SaveWorkspace=change=>{change(config);return true;};
+                panel.History=new VrHistory();
+                string view="";
+                var screen=new Rectangle(0,0,VrPanel.Width,VrPanel.Height);
+                VrText.CaptionTest=(text,area,complete)=>{
+                    if(!complete)problems.Add(code+"/"+view+" "+area+" «"+text+"»");
+                    if(!screen.Contains(area))problems.Add(code+"/"+view+" outside panel "+area+" «"+text+"»");
+                };
+                try {
+                    for(int step=0;step<8;step++){
+                        view="setup-"+step;set(panel,"workspaceStep",step);panel.DrawFrame(frame);
+                    }
+                    config.VrWorkspaceConfigured=true;
+                    set(panel,"workspaceSettings",true);
+                    for(int tab=0;tab<5;tab++){
+                        view="settings-"+tab;set(panel,"workspaceTab",tab);panel.DrawFrame(frame);
+                    }
+                    set(panel,"workspaceSettings",false);
+                    view="main";panel.DrawFrame(frame);
+                    set(panel,"copyDrawer",true);
+                    view="copy options";panel.DrawFrame(frame);
+                    set(panel,"copyDrawer",false);set(panel,"conversationDrawer",true);
+                    view="conversation options";panel.DrawFrame(frame);
+                    frame.HasJapanese=false;
+                    view="no Japanese";panel.DrawFrame(frame);
+                    typeof(VrPanel).GetField("workspaceCaptionDraft",privateFields).SetValue(panel,new VrCaptionProfile());
+                    view="subtitle calibration";panel.DrawFrame(frame);
+                    if(code=="zh-Hans") {
+                        string artifacts=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
+                        if(!String.IsNullOrWhiteSpace(artifacts))
+                            panel.DrawFrame(frame).Save(Path.Combine(artifacts,"字幕校准面板.png"),System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                } finally {VrText.CaptionTest=null;}
+            }
+        }
+        Check(problems.Count==0,problems.Count==0?"Ten locales render all VR workspace pages without truncating control labels":
+            "VR workspace caption overflow: "+String.Join(" | ",problems.Take(35)));
+    }
+    static void CheckVrWorkspaceLongText() {
+        var locale=new InterfaceText("zh-Hans");
+        string exactDevice=String.Join(" ",Enumerable.Repeat("Microphone / Périphérique audio виртуальный вход マイク",24))+" NATIVE DEVICE END";
+        string original=String.Join("\r\n",Enumerable.Range(1,65).Select(line=>"第 "+line+" 行　花火を見ながら話しているテスト 🌸"))+"\r\n原文末尾";
+        string translation=String.Join("\r\n",Enumerable.Range(1,65).Select(line=>
+            line+" · Übersetzung mit Umlauten, accents et espaces : "+new string('W',86)))+"\r\nTRANSLATION END";
+        var config=new Settings {DeviceName=exactDevice};
+        var frame=new VrOverlayFrame {HasJapanese=true,ListenDisplay="双语"};
+        using(var panel=new VrPanel(()=>config,()=>locale,()=>frame,(i,b)=>{},()=>{},()=>{},i=>{},(i,t)=>{})) {
+            panel.SaveWorkspace=change=>{change(config);return true;};
+            panel.History=new VrHistory();
+            panel.DrawFrame(frame);
+            Check(panel.WorkspaceTestClick(new Point(808,121))&&panel.WorkspaceTestDetail==exactDevice,
+                "An oversized microphone name opens in full rather than losing its suffix");
+            panel.DrawFrame(frame);
+            panel.WorkspaceTestScrollToEnd();
+            Check(panel.WorkspaceTestScroll>0,"A long device name is scrollable in the native details viewer");
+            Check(panel.WorkspaceTestClick(new Point(835,38)),"Closing full-name view returns to microphone setup");
+            config.VrWorkspaceConfigured=true;
+            AddWorkspaceHeard(panel.History,1,original,translation,"ja","de");
+            panel.DrawFrame(frame);
+            panel.WorkspaceTestSettle();
+            panel.DrawFrame(frame);
+            Check(panel.WorkspaceTestClick(new Point(625,195))&&panel.WorkspaceTestDetail.Contains(translation)&&
+                panel.WorkspaceTestDetail.EndsWith(original,StringComparison.Ordinal),
+                "Long mixed-script replies can open as exact original and translation, preserving all lines");
+            panel.DrawFrame(frame);
+            panel.WorkspaceTestScrollToEnd();
+            Check(panel.WorkspaceTestScroll>1100,"The native full-message viewer scrolls far past the original card height");
+            string folder=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
+            if(!String.IsNullOrWhiteSpace(folder)) {
+                Directory.CreateDirectory(folder);
+                panel.DrawFrame(frame).Save(Path.Combine(folder,"长文本滚动到底.png"),System.Drawing.Imaging.ImageFormat.Png);
+            }
         }
     }
     static async Task CheckReplyConditions() {

@@ -46,6 +46,7 @@ internal sealed class ListenSession {
     internal enum LineState { Pending, Translated, NoTranslation, Failed, Interrupted }
     internal sealed class Line {
         internal readonly string Original,Translation;
+        internal readonly string SourceLanguage;
         internal readonly double DecodeSeconds,TotalSeconds;
         internal readonly PairLanguage Target;
         internal readonly int Number;
@@ -54,15 +55,16 @@ internal sealed class ListenSession {
         internal readonly DateTime ReceivedAt;
         internal readonly LineState State;
         internal Line(int number,DateTime receivedAt,string original,double decode,PairLanguage target,
-            string translation="",double total=0,LineState state=LineState.Pending,int speaker=ListenSpeakers.Disabled,string alias="") {
+            string translation="",double total=0,LineState state=LineState.Pending,int speaker=ListenSpeakers.Disabled,string alias="",string sourceLanguage="") {
             Number=number;ReceivedAt=receivedAt;Original=original;Translation=translation;DecodeSeconds=decode;
             TotalSeconds=total;Target=target;State=state;Speaker=speaker;SpeakerAlias=alias;
+            SourceLanguage=sourceLanguage;
         }
         internal Line WithResult(string translation,double total,LineState state) {
-            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,translation,total,state,Speaker,SpeakerAlias);
+            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,translation,total,state,Speaker,SpeakerAlias,SourceLanguage);
         }
         internal Line WithSpeaker(int speaker,string alias="") {
-            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,Translation,TotalSeconds,State,speaker,alias);
+            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,Translation,TotalSeconds,State,speaker,alias,SourceLanguage);
         }
     }
     sealed class Clip {
@@ -83,6 +85,7 @@ internal sealed class ListenSession {
     readonly Action<Line> display;
     readonly Action<int,string,double> measure;
     readonly Action<int,int> identify;
+    readonly ListenCapture.Samples reference;
     ListenSpeakers speakerModel;
     bool speakerFailed;
     Task<int> lastSpeaker=Task.FromResult(ListenSpeakers.Unknown);
@@ -102,9 +105,10 @@ internal sealed class ListenSession {
     bool disposed;
     int nextClip;
     internal ListenSession(Settings settings,PairLanguage target,InterfaceText ui,Api api,Action<string> state,Action<Line> display,
-        Action<int,string,double> measure=null,Action<int,int> identify=null) {
+        Action<int,string,double> measure=null,Action<int,int> identify=null,ListenCapture.Samples reference=null) {
         this.settings=settings;this.target=target;source=PairLanguage.ListenSource(settings.ListenSourceLanguage);
         this.ui=ui;this.api=api;this.state=state;this.display=display;this.measure=measure;this.identify=identify;
+        this.reference=reference;
         translationConditions=PairCondition.Read(settings);
         glossaries=settings.ActiveGlossaries;
     }
@@ -188,6 +192,7 @@ internal sealed class ListenSession {
         FollowSource(settings,Signal,(pid,device,ct)=>CaptureSamples(
             (samples,end)=>ListenCapture.Run(pid,device,(buffer,frames,rate)=>{
                 Signal.Observe(buffer,frames);
+                if(reference!=null)reference(buffer,frames,rate);
                 samples(buffer,frames,rate);
             },()=>Signal.Reset(ListenSignalPhase.Connected),end),ct),token);
     }
@@ -240,7 +245,7 @@ internal sealed class ListenSession {
                     prior=original;previous=clip.Number;
                     if(String.IsNullOrWhiteSpace(original)) continue;
                     token.ThrowIfCancellationRequested();
-                    var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,target);
+                    var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,target,sourceLanguage:source==null?"":source.Code);
                     var speaker=StartSpeakerAnalysis(clip,token);
                     if(source==null) line=PublishOriginal(line,speaker,token);
                     var job=new TranslationJob(clip,line,speaker);

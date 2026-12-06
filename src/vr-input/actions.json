@@ -8,7 +8,18 @@
     {"name":"/actions/placement/in/grip_click","type":"boolean","requirement":"optional"},
     {"name":"/actions/placement/in/hand_pose","type":"pose","requirement":"optional"},
     {"name":"/actions/capture/in/stick","type":"boolean","requirement":"optional"},
-    {"name":"/actions/capture/in/stick_position","type":"vector2","requirement":"optional"}
+    {"name":"/actions/capture/in/stick_position","type":"vector2","requirement":"optional"},
+    {"name":"/actions/capture/in/stick_touch","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/face_first","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/face_first_touch","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/face_second","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/face_second_touch","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/trigger_pull","type":"vector1","requirement":"optional"},
+    {"name":"/actions/capture/in/trigger_click","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/trigger_touch","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/grip_pull","type":"vector1","requirement":"optional"},
+    {"name":"/actions/capture/in/grip_button","type":"boolean","requirement":"optional"},
+    {"name":"/actions/capture/in/thumbrest","type":"boolean","requirement":"optional"}
   ],
   "default_bindings": [
     {"controller_type":"oculus_touch","binding_url":"touch-grip.json"},

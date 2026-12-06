@@ -27,7 +27,12 @@ internal sealed partial class PairWindow : Form {
     readonly MotionCard[] panes=new MotionCard[2];
     readonly Control[] paneTitleRows=new Control[2];
     readonly TableLayoutPanel[] paneContents=new PaintLayout[2];
-    readonly TableLayoutPanel split=new PaintLayout { Dock=DockStyle.Fill,Margin=Padding.Empty };
+    readonly EditorSplit split=new EditorSplit { Dock=DockStyle.Fill,Margin=Padding.Empty };
+    readonly MotionTween editorFocusMotion=new MotionTween();
+    readonly ColumnStyle[] recordColumns={new ColumnStyle(SizeType.Absolute,0),new ColumnStyle(SizeType.Absolute,0)};
+    int focusedEditor=-1;
+    bool editorFocusAnimating;
+    float editorShare=47;
     readonly Button swap=new IconButton("swap");
     readonly IconButton toolsButton=new IconButton("drawer");
     readonly IconButton settingsButton=new IconButton("settings");
@@ -68,7 +73,6 @@ internal sealed partial class PairWindow : Form {
         if(settings.PairSwapped) Array.Reverse(languages);
         SetStyle(ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
         PairUi.StyleForm(this);
-        MotionTween.Reduced=initial.ReduceDesktopMotion;
         ClientSize=new Size(1150,638);
         MinimumSize=new Size(423,465);
         workspaceMinimum=MinimumSize;
@@ -150,7 +154,7 @@ internal sealed partial class PairWindow : Form {
         status.AccessibleRole=AccessibleRole.StatusBar;
         footerFeedback.Controls.Add(status);
         footerFeedback.Controls.Add(configureHost);
-        foreach(var action in new[]{record,captureButton,listenButton,translationOptionsButton,translate}) {
+        foreach(var action in new[]{captureButton,listenButton,translationOptionsButton,translate}) {
             action.Dock=DockStyle.None;
             footer.Controls.Add(action);
         }
@@ -185,7 +189,7 @@ internal sealed partial class PairWindow : Form {
         InitializeVoice();
         InitializeScreenshot();
         UpdateActions();
-        Shown+=(s,e)=>{if(settings.VrOverlayEnabled) GetVrPanel().Start();};
+        Shown+=(s,e)=>{if(settings.VrOverlayEnabled) GetVrPanel().StartAfterLaunch();};
     }
     void ArrangeRail() {
         CloseToolsDrawer();
@@ -260,39 +264,34 @@ internal sealed partial class PairWindow : Form {
         footer.SuspendLayout();
         try {
             int available=footer.ClientSize.Width;
-            string recordKey=DesktopShortcutText(DesktopShortcutAction.Record);
             string captureKey=DesktopShortcutText(DesktopShortcutAction.Screenshot);
             string listenKey=DesktopShortcutText(DesktopShortcutAction.Listen);
             string listen=ui.Get("listenTitle");
-            int rec=Math.Max(record.CaptionWidth(ui.Get("recordTool"),recordKey,true),record.CaptionWidth(ui.Get("recordStopShort"),recordKey,true));
             int shot=captureButton.CaptionWidth(ui.Get("screenshotTranslate"),captureKey,true);
             int hear=listenButton.CaptionWidth(listen,listenKey,true);
-            footerTextOnly=rec+shot+hear>available;
+            footerTextOnly=shot+hear>available;
             if(footerTextOnly) {
-                rec=Math.Max(record.CaptionWidth(ui.Get("recordTool"),recordKey,false),record.CaptionWidth(ui.Get("recordStopShort"),recordKey,false));
                 shot=captureButton.CaptionWidth(ui.Get("screenshotButtonShort"),captureKey,false);
                 hear=listenButton.CaptionWidth(listen,listenKey,false);
-                if(rec+shot+hear>available) {
+                if(shot+hear>available) {
                     // Keep the complete captions at minimum size. Longer shortcuts stay in the tooltips.
-                    rec=Math.Max(record.CaptionWidth(ui.Get("recordTool"),"",false),record.CaptionWidth(ui.Get("recordStopShort"),"",false));
                     shot=captureButton.CaptionWidth(ui.Get("screenshotButtonShort"),"",false);
                     hear=listenButton.CaptionWidth(listen,"",false);
                 }
             }
-            bool wrapTools=rec+shot+hear>available;
+            bool wrapTools=shot+hear>available;
             int options=translationOptionsButton.CaptionWidth(ui.Get("translationOptionsShort"),"",true);
             int wideTranslate=InterfaceCaption.Width(ui.Get("translate")+"  ·  Ctrl+Enter",translate.Font)+26;
-            footerWrapped=stacked||available<rec+shot+hear+options+wideTranslate+170;
+            footerWrapped=stacked||available<shot+hear+options+wideTranslate+170;
             int shortTranslate=InterfaceCaption.Width(ui.Get("translate"),translate.Font)+26;
             bool optionsTextOnly=options+shortTranslate>available;
             if(optionsTextOnly) options=translationOptionsButton.CaptionWidth(ui.Get("translationOptionsShort"),"",false);
             translationOptionsButton.TextOnly=optionsTextOnly;
             int translateWidth=footerWrapped?shortTranslate:wideTranslate;
             int rowHeight=Math.Max(54*DeviceDpi/96, record.Font.Height+26);
-            PlaceActionButton(record,0,0,rec,rowHeight);
-            PlaceActionButton(captureButton,rec,0,shot,rowHeight);
-            PlaceActionButton(listenButton,wrapTools?0:rec+shot,wrapTools?rowHeight:0,hear,rowHeight);
-            int x=footerWrapped?0:rec+shot+hear;
+            PlaceActionButton(captureButton,0,0,shot,rowHeight);
+            PlaceActionButton(listenButton,wrapTools?0:shot,wrapTools?rowHeight:0,hear,rowHeight);
+            int x=footerWrapped?0:shot+hear;
             int y=footerWrapped?rowHeight*(wrapTools?2:1):0;
             int reservedFeedbackWidth=status.Padding.Horizontal+(configureHost.Visible?configureHost.Width:0);
             int inlineWidth=available-x-options-translateWidth;
@@ -311,8 +310,7 @@ internal sealed partial class PairWindow : Form {
                 footerHeight.Height=footerNeeded;
                 QueueWorkspaceRefresh();
             }
-            record.TextOnly=captureButton.TextOnly=listenButton.TextOnly=footerTextOnly;
-            UpdateRecordCaption();
+            captureButton.TextOnly=listenButton.TextOnly=footerTextOnly;
             UpdateCaptureCaption();
             RefreshListenButton();
             RefreshTranslationOptionsButton();
@@ -351,9 +349,9 @@ internal sealed partial class PairWindow : Form {
     }
 
     MotionCard MakePane(int side) {
-        var panel=new MotionCard { Dock=DockStyle.Fill,BackColor=Style.Panel,Padding=new Padding(11,6,7,11) };
+        var panel=new MotionCard {BackColor=Style.Panel,Padding=new Padding(11,6,7,11) };
         const int headingHeight=51;
-        var content=new PaintLayout { Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=9,RowCount=3 };
+        var content=new PaintLayout { Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=10,RowCount=3 };
         paneContents[side]=content;
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         content.ColumnStyles.Add(speechColumns[side]);
@@ -364,13 +362,10 @@ internal sealed partial class PairWindow : Form {
         content.ColumnStyles.Add(situationColumns[side]);
         content.ColumnStyles.Add(clearColumns[side]);
         content.ColumnStyles.Add(voiceSendColumns[side]);
+        content.ColumnStyles.Add(recordColumns[side]);
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,headingHeight));
         content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         content.RowStyles.Add(situationRows[side]);
-        content.Paint+=(s,e)=>{
-            using(var line=new Pen(Color.FromArgb(140,DesktopTheme.Current.Border)))
-                e.Graphics.DrawLine(line,6,0,content.Width-6,0);
-        };
         panel.Controls.Add(content);
         headings[side].AutoSize=false;
         headings[side].Dock=DockStyle.Fill;
@@ -385,11 +380,13 @@ internal sealed partial class PairWindow : Form {
         var editor=editors[side];
         editor.AcceptsTab=false;
         editor.Margin=new Padding(6,12,0,2);
-        editor.Enter+=(s,e)=>panel.Pulse();
+        editor.Enter+=(s,e)=>FocusEditor(side);
+        editor.MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left) FocusEditor(side);};
+        panel.MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left) editor.Focus();};
         var scroll=Style.Scrollable(editor);
         AddReadingLayer(scroll,side);
         content.Controls.Add(scroll,0,1);
-        content.SetColumnSpan(scroll,9);
+        content.SetColumnSpan(scroll,content.ColumnCount);
         AddSituationControls(content,side);
         foreach(Control action in content.Controls) if(action!=scroll&&action!=headings[side]&&action!=clearSource[side]&&content.GetRow(action)==0) content.SetRow(action,1);
         content.Controls.Remove(headings[side]);
@@ -400,7 +397,7 @@ internal sealed partial class PairWindow : Form {
         titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,34));
         titleRow.Controls.Add(headings[side],0,0);titleRow.Controls.Add(clearSource[side],1,0);
         panel.Controls.Add(titleRow);paneTitleRows[side]=titleRow;
-        titleRow.SizeChanged+=(s,e)=>FitPaneHeading(side);
+        titleRow.SizeChanged+=(s,e)=>{if(!editorFocusAnimating)FitPaneHeading(side);};
         content.SetRow(scroll,0);
         content.RowStyles[0].SizeType=SizeType.Percent;content.RowStyles[0].Height=100;
         content.RowStyles[1].SizeType=SizeType.Absolute;content.RowStyles[1].Height=42;
@@ -409,7 +406,12 @@ internal sealed partial class PairWindow : Form {
 
     void Arrange() {
         bool narrow=ClientSize.Width<850;
-        if(layoutReady&&stacked==narrow) return;
+        if(layoutReady&&stacked==narrow) {
+            ApplyEditorShare(editorFocusAnimating?editorShare:EditorShare());
+            return;
+        }
+        editorFocusMotion.Stop();
+        editorFocusAnimating=false;
         layoutReady=true;
         stacked=narrow;
         for(int i=0;i<2;i++) {
@@ -418,30 +420,56 @@ internal sealed partial class PairWindow : Form {
             panes[i].Padding=narrow?new Padding(7,2,5,2):new Padding(11,6,7,11);
             editors[i].Parent.Margin=narrow?new Padding(4,4,0,2):new Padding(6,12,0,2);
         }
-        split.SuspendLayout();
-        try {
-            split.Controls.Clear();
-            split.RowStyles.Clear();
-            split.ColumnStyles.Clear();
-            split.RowCount=narrow?2:1;
-            split.ColumnCount=narrow?1:2;
-            for(int i=0;i<split.RowCount;i++) split.RowStyles.Add(new RowStyle(SizeType.Percent,100f/split.RowCount));
-            for(int i=0;i<split.ColumnCount;i++) split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,narrow?100:(i==0?47:53)));
-            panes[0].Margin=narrow?new Padding(0,2,0,2):new Padding(0,6,5,0);
-            panes[1].Margin=narrow?new Padding(0,2,0,0):new Padding(5,6,0,0);
-            split.Controls.Add(panes[0],0,0);
-            split.Controls.Add(panes[1],narrow?0:1,narrow?1:0);
-        } finally { split.ResumeLayout(); }
+        if(split.Controls.Count==0) split.Controls.AddRange(panes);
+        UpdateCardAppearance();
+        ApplyEditorShare(EditorShare());
         RefreshChatboxActions();
         RefreshReplyActions();
         ArrangeFooter();
     }
 
-    void FitPaneHeading(int side) {
+    float EditorShare() {
+        if(focusedEditor<0) return stacked?50:47;
+        if(stacked) {
+            // Keep both a text area and its toolbar visible when the workspace is short.
+            if(split.Height<300*DeviceDpi/96) return 50;
+            return focusedEditor==0?56:44;
+        }
+        return focusedEditor==0?58:42;
+    }
+
+    void FocusEditor(int side) {
+        if(focusedEditor==side) return;
+        focusedEditor=side;
+        if(!layoutReady||resourcesDisposed) return;
+        float target=EditorShare();
+        UpdateCardAppearance();
+        editorFocusAnimating=Visible&&MotionTween.Enabled&&Math.Abs(editorShare-target)>.001f;
+        if(editorFocusAnimating&&!stacked) {
+            for(int i=0;i<panes.Length;i++) {
+                int width=Math.Min(split.PaneBounds(i,false,editorShare).Width,split.PaneBounds(i,false,target).Width);
+                FitPaneHeading(i,width-panes[i].Padding.Horizontal);
+            }
+        }
+        editorFocusMotion.Run(editorShare,target,235,value=>{
+            ApplyEditorShare(value);
+            if(value==target&&editorFocusAnimating) {
+                editorFocusAnimating=false;
+                for(int i=0;i<panes.Length;i++) FitPaneHeading(i);
+            }
+        },editorFocusAnimating,frameHost:split);
+    }
+
+    void ApplyEditorShare(float value) {
+        editorShare=value;
+        split.Apply(panes[0],panes[1],stacked,value);
+    }
+
+    void FitPaneHeading(int side,int width=0) {
         var row=paneTitleRows[side];
         if(row==null||row.Width<=0) return;
         var label=headings[side];
-        int textWidth=Math.Max(1,row.Width-34-label.Margin.Horizontal);
+        int textWidth=Math.Max(1,(width>0?width:row.Width)-34-label.Margin.Horizontal);
         int textHeight=InterfaceCaption.WrappedHeight(label.Text,label.Font,textWidth)+label.Margin.Vertical;
         int height=Math.Max(stacked?31:43,textHeight+3);
         if(row.Height!=height) row.Height=height;
@@ -532,6 +560,7 @@ internal sealed partial class PairWindow : Form {
     int AutoSourceSide {get {return languages[0]==PairLanguage.Auto?0:languages[1]==PairLanguage.Auto?1:-1;}}
     bool IsComposing() { return editors[0].Composing||editors[1].Composing; }
     void InvalidatePending() {
+        DropVrReply(true);
         resultReveal.Stop();
         ++revision;
         InvalidateVoiceSendTicket();
@@ -547,9 +576,11 @@ internal sealed partial class PairWindow : Form {
     }
     void Edited(int side) {
         if(updating) return;
+        if(editors[side].Focused) FocusEditor(side);
         InvalidatePending();
         source=side;
         sourceFromScreenshot=false;
+        screenshotSourceLanguage=null;
         sourceFromVoice=false;
         currentResult=false;
         if(translatedSide==side) translatedSide=-1;
@@ -557,7 +588,10 @@ internal sealed partial class PairWindow : Form {
             SetTexts(side==1?"":null,side==0?"":null);
             translatedSide=-1;
         }
-        Queue();
+        if(String.IsNullOrWhiteSpace(editors[side].Text)) {
+            source=String.IsNullOrWhiteSpace(editors[1-side].Text)?-1:1-side;
+            Queue(false);
+        } else Queue();
     }
     void Queue(bool startAutomatically=true) {
         debounce.Stop();
@@ -599,19 +633,32 @@ internal sealed partial class PairWindow : Form {
         var theme=DesktopTheme.Current;
         int output=ResultSide;
         for(int i=0;i<2;i++) {
-            Color fill=i==output?theme.Result:theme.Panel;
             var editor=editors[i];
             headings[i].Text=ui.Get(i==output?"editorTranslation":"editorSource")+"  ·  "+EditorLanguage(i).Name(ui);
             FitPaneHeading(i);
             editor.ForeColor=theme.Text;
-            selectors[i].BackColor=fill;
             selectors[i].ForeColor=theme.Text;
             selectors[i].FlatAppearance.BorderColor=theme.Border;
             selectors[i].CornerRadius=8;
+            selectors[i].BackColor=i==output?theme.Result:theme.Background;
+        }
+        UpdateCardAppearance();
+        MoveRecordIcon(1-output);
+    }
+    void UpdateCardAppearance() {
+        var theme=DesktopTheme.Current;
+        int selected=focusedEditor>=0?focusedEditor:ResultSide;
+        split.BackColor=theme.Background;
+        for(int i=0;i<2;i++) {
+            var editor=editors[i];
+            bool open=i!=selected;
+            var fill=open?theme.Background:theme.Result;
+            if(panes[i].OpenEdge==open&&panes[i].BackColor==fill) continue;
+            panes[i].OpenEdge=open;
             panes[i].BackColor=editor.BackColor=editor.Parent.BackColor=fill;
             foreach(Control region in panes[i].Controls) region.BackColor=fill;
-            headings[i].BackColor=fill;
             foreach(Control child in editor.Parent.Controls) child.BackColor=fill;
+            headings[i].BackColor=fill;
         }
     }
     void UpdateQuickCopy() {
@@ -651,9 +698,12 @@ internal sealed partial class PairWindow : Form {
         RememberLanguages();
     }
     void Swap() {
+        SwapLanguages(true);
+    }
+    void SwapLanguages(bool preservePrimary) {
         CancelVoiceSend(false);
         InvalidatePending();
-        settings.PairSwapped=!settings.PairSwapped;
+        if(preservePrimary) settings.PairSwapped=!settings.PairSwapped;
         var first=languages[0];
         languages[0]=languages[1];
         languages[1]=first;
@@ -677,14 +727,20 @@ internal sealed partial class PairWindow : Form {
         currentResult=false;
         source=translatedSide=-1;
         sourceFromScreenshot=false;
+        screenshotSourceLanguage=null;
         sourceFromVoice=false;
         SetTexts("","");
         ShowIdle();
         UpdateActions();
-        if(ContainsFocus) editors[Math.Max(0,AutoSourceSide)].Focus();
+        if(ContainsFocus) {
+            int input=1-ResultSide;
+            FocusEditor(input);
+            editors[input].Focus();
+        }
     }
     void Copy(int side) {
         if(!copies[side].Enabled) return;
+        CancelHistoryCopy();
         romajiCopyTicket=-1;
         try {
             writeClipboard(editors[side].Text);
@@ -709,10 +765,20 @@ internal sealed partial class PairWindow : Form {
         screenshotSourceLanguage=detectedScreenshotSource;
         sourceFromVoice=fromVoice;
         chatboxRevision=fromScreenshot?-1:revision;
-        replyHistoryId=screenshot==null?vrHistory.AddResult(editors[side].Text,editors[translatedSide].Text,fromScreenshot):
-            vrHistory.AddScreenshot(screenshot);
+        replyHistoryId=screenshot==null?vrHistory.AddResult(editors[side].Text,editors[translatedSide].Text,fromScreenshot,
+            EditorLanguage(side).Code,EditorLanguage(translatedSide).Code):vrHistory.AddScreenshot(screenshot,EditorLanguage(translatedSide).Code);
         ShowIdle();
         CopyResultAutomatically(translated);
+        if(!String.IsNullOrWhiteSpace(translated)) {
+            int output=translatedSide;
+            FocusEditor(output);
+            if(ContainsFocus&&!IsComposing()&&(editors[side].Focused||editors[output].Focused||translate.Focused||record.Focused)) {
+                if(!editors[output].Focused&&editors[output].Focus()) {
+                    editors[output].Select(0,0);
+                    editors[output].ScrollToCaret();
+                }
+            }
+        }
         if(Visible&&!String.IsNullOrEmpty(translated)) {
             int result=translatedSide;
             resultReveal.Run(0,1,210,v=>{
@@ -737,6 +803,7 @@ internal sealed partial class PairWindow : Form {
         CopyClipboardText(translated,success,"autoCopyBusy");
     }
     bool CopyClipboardText(string text,string success,string failure) {
+        CancelHistoryCopy();
         try {
             writeClipboard(text);
             status.Text=ui.Get(success);
@@ -762,6 +829,7 @@ internal sealed partial class PairWindow : Form {
         if(keyData==Keys.Escape&&!IsComposing()&&screenshotOperation!=null) {
             CancelScreenshotFromWindow();return true;
         }
+        if(keyData==Keys.Escape&&!IsComposing()&&IsCurrentVrReply(vrReply)) {CancelVrReply();return true;}
         if(keyData==Keys.Escape&&!IsComposing()&&(voice!=null||pendingVoiceText!=null)) {
             CancelVoiceFromWindow();
             return true;
@@ -810,9 +878,12 @@ internal sealed partial class PairWindow : Form {
     }
     bool Current(int ticket) { return !IsDisposed&&!Disposing&&revision==ticket; }
     VrPanel GetVrPanel() {
-        if(vrPanel==null) vrPanel=new VrPanel(()=>settings,()=>ui,SnapshotVr,
-            (side,speak)=>{if(speak) ToggleReadAloud(VrEditSide(side));else Copy(VrEditSide(side));},
-            ToggleRecording,DisableVrOverlay,ChooseVoiceDirection,SaveVrPlacement);
+        if(vrPanel==null) {
+            vrPanel=new VrPanel(()=>settings,()=>ui,SnapshotVr,
+                (side,speak)=>{if(speak) ToggleReadAloud(VrEditSide(side));else Copy(VrEditSide(side));},
+                ToggleVrConversationRecord,DisableVrOverlay,ChooseVoiceDirection,SaveVrPlacement);
+            BindWorkspace(vrPanel);
+        }
         vrPanel.ListenClick=ToggleVrListening;
         vrPanel.ListenDisplayClick=CycleListenDisplay;
         vrPanel.SendClick=ticket=>SendChatbox(VrEditSide(1),ticket,false);
@@ -842,6 +913,7 @@ internal sealed partial class PairWindow : Form {
         vrPanel.CopyRomajiClick=side=>CopyRomanization(VrEditSide(side));
         vrPanel.History=vrHistory;
         vrPanel.CopyHistoryClick=CopyHistoryEntry;
+        vrPanel.CopyHistoryPartClick=CopyHistoryPart;
         return vrPanel;
     }
     int VrEditSide(int card) {
@@ -857,17 +929,18 @@ internal sealed partial class PairWindow : Form {
         int displayMode=ListenPreferences.DisplayIndex(settings.ListenDisplay);
         var heard=SelectVrListeningLine(incoming,displayMode,DateTime.Now);
         var hasHeard=listenSession!=null&&heard!=null;
-        return new VrOverlayFrame {
+        var draft=DisplayVrReply();
+        var frame=new VrOverlayFrame {
             TopLabel=needsDirection?languages[0].Name(ui):ui.Get("editorSource")+" · "+languages[top].Name(ui),
             BottomLabel=needsDirection?languages[1].Name(ui):ui.Get("editorTranslation")+" · "+languages[bottom].Name(ui),
             Top=needsDirection?pendingVoiceText:editors[top].Text,Bottom=needsDirection?"":editors[bottom].Text,
             CanCopyTop=!needsDirection&&copies[top].Enabled,CanCopyBottom=!needsDirection&&copies[bottom].Enabled,
             CanReadTop=!needsDirection&&speakers[top].Visible&&speakers[top].Enabled,
             CanReadBottom=!needsDirection&&speakers[bottom].Visible&&speakers[bottom].Enabled,
-            ChatboxTicket=ChatboxTicket(bottom),
-            VoiceTicket=VoiceSendTicket(bottom),CanConfigureAutoVoice=HasVoiceOutput&&!VoiceSendConflict,
+            ChatboxTicket=draft==null?ChatboxTicket(bottom):-1,
+            VoiceTicket=draft==null?VoiceSendTicket(bottom):-1,CanConfigureAutoVoice=HasVoiceOutput&&!VoiceSendConflict,
             SendingVoice=sending!=null&&sending.Side==bottom,AutoVoice=autoVoiceSend,
-            ReviseTicket=recordingChange?voice.Change.Ticket:ChatboxTicket(bottom),
+            ReviseTicket=recordingChange?voice.Change.Ticket:draft==null?ChatboxTicket(bottom):-1,
             ReviseRecording=recordingChange,CanUndo=undoReplyText!=null&&ChatboxTicket(bottom)>=0,
             CanChooseDirection=needsDirection,Recording=recording,
             Status=situationVoice?ui.Get(recording?"vrSituationRecording":"vrSituationWorking"):
@@ -891,6 +964,8 @@ internal sealed partial class PairWindow : Form {
             BottomReading=!needsDirection&&languages[bottom].Code=="ja"?CurrentReading(bottom):null,
             ReadingRevision=readingRevision
         };
+        FillConversationFrame(frame,draft,hasHeard?heard:null,displayMode);
+        return frame;
     }
     void SaveVrPlacement(int hand,VrTransform offset) {
         var next=settings.Clone();
@@ -905,7 +980,7 @@ internal sealed partial class PairWindow : Form {
         next.Save();
         settings=next;
         if(enabled) GetVrPanel().Start();
-        else if(vrPanel!=null) vrPanel.Stop();
+        else if(vrPanel!=null) {CancelVrReply();vrPanel.Stop();}
         if(vrOptions!=null) vrOptions.SyncEnabled();
     }
     void DisableVrOverlay() {
@@ -921,10 +996,7 @@ internal sealed partial class PairWindow : Form {
             },SetVrPanelScale,enabled=>{
                 var next=settings.Clone();
                 next.VrPanelGazeFade=enabled;next.Save();settings=next;
-            },enabled=>{
-                var next=settings.Clone();
-                next.LocalScreenshotOcr=enabled;next.Save();settings=next;
-            })) {
+            },ApplyWorkspaceSettings,OpenListenSettings,()=>OpenVoiceOutput(false,true),OpenOvrAdvancedShortcuts)) {
                 vrOptions=dialog;
                 dialog.ShowDialog(this);
             }
@@ -1006,7 +1078,6 @@ internal sealed partial class PairWindow : Form {
                     }
                     if(languageChanged&&historyWindow!=null) historyWindow.Close();
                     settings=dialog.Result;
-                    MotionTween.Reduced=settings.ReduceDesktopMotion;
                     cachedReadAloud=null;
                     ui=new InterfaceText(settings.InterfaceLanguage);
                     ApplyAppearance(DesktopTheme.FromId(settings.DesktopAppearance));
@@ -1028,6 +1099,7 @@ internal sealed partial class PairWindow : Form {
     protected override void Dispose(bool disposing) {
         if(disposing&&!resourcesDisposed) {
             resourcesDisposed=true;
+            CancelHistoryCopy();
             sidePanels.Dispose();
             CancelVoiceSend(false);
             StopListening();
@@ -1037,6 +1109,7 @@ internal sealed partial class PairWindow : Form {
             InvalidatePending();
             debounce.Dispose();
             resultReveal.Dispose();
+            editorFocusMotion.Dispose();
             activation.Dispose();
             voiceTick.Dispose();
             if(readingWork!=null) readingWork.Cancel();
@@ -1141,6 +1214,17 @@ internal static class UiGlyph {
                     g.DrawRectangle(pen,-3,-4,10,11);
                     g.DrawLines(pen,new[]{new Point(-6,4),new Point(-6,-7),new Point(4,-7)});
                     break;
+                case "copySource":
+                case "copyTranslation":
+                    g.DrawLines(pen,new[]{new Point(-4,6),new Point(-7,6),new Point(-7,-7),new Point(5,-7),new Point(5,-5)});
+                    g.DrawRectangle(pen,-4,-4,12,12);
+                    if(icon=="copySource") {
+                        g.DrawLine(pen,-1,0,5,0);g.DrawLine(pen,-1,4,5,4);
+                    } else {
+                        g.DrawLine(pen,-1,2,5,2);
+                        g.DrawLines(pen,new[]{new Point(2,-1),new Point(5,2),new Point(2,5)});
+                    }
+                    break;
                 case "romaji":
                     g.DrawLines(pen,new[]{new Point(-8,5),new Point(-4,-6),new Point(0,5)});
                     g.DrawLine(pen,-6,1,-2,1);
@@ -1196,6 +1280,11 @@ internal static class UiGlyph {
                 case "optionsDown":
                     g.DrawLines(pen,icon=="optionsUp"?new[]{new Point(-6,2),new Point(0,-4),new Point(6,2)}:
                         new[]{new Point(-6,-2),new Point(0,4),new Point(6,-2)});
+                    break;
+                case "optionsLeft":
+                case "optionsRight":
+                    int direction=icon=="optionsLeft"?-1:1;
+                    g.DrawLines(pen,new[]{new Point(-direction*2,-6),new Point(direction*4,0),new Point(-direction*2,6)});
                     break;
                 case "drawerOpen":
                 case "drawer":

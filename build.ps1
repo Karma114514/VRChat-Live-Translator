@@ -38,7 +38,7 @@ $sources = @('AssemblyInfo.cs', 'Core.cs', 'Audio.cs', 'Screenshot.cs', 'Speech.
     'VrOverlay.cs', 'VrCaptureCalibration.cs', 'VrCaptureGuide.cs', 'VrCapturePanel.cs', 'VrCaptureReader.cs', 'VrCaptureCue.cs', 'VrScreenshotLayout.cs', 'VrHistory.cs', 'VrHistoryPanel.cs', 'VrOptions.cs',
     'OvrRecordingBinding.cs', 'OvrShortcutWindow.cs', 'PairControllerShortcuts.cs', 'PairDesktopShortcuts.cs', 'PairSituation.cs', 'PairReadings.cs', 'App.cs') |
     ForEach-Object { Join-Path $source $_ }
-$sources += @('PairWorkspace.cs','ListenSpeechEnhancer.cs','VrCaptureArtwork.cs','LocalScreenshotOcr.cs','ScreenshotTextRegions.cs','VrGameSceneWatch.cs') | ForEach-Object { Join-Path $source $_ }
+$sources += @('PairWorkspace.cs','ListenSpeechEnhancer.cs','VrCaptureArtwork.cs','LocalScreenshotOcr.cs','ScreenshotTextRegions.cs','VrGameSceneWatch.cs','VrConversation.cs','VrWorkspaceInput.cs','VrWorkspace.cs','VrWorkspaceActions.cs','HandsFreeTurn.cs') | ForEach-Object { Join-Path $source $_ }
 $references = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll',
     'System.Web.Extensions.dll', 'System.Security.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll')
 $references += @('System.Runtime.dll', 'System.Runtime.WindowsRuntime.dll', 'System.Runtime.InteropServices.WindowsRuntime.dll') |

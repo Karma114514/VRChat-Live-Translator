@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 using System.Windows.Forms;
 
@@ -9,12 +11,14 @@ namespace VrLanguage {
 internal sealed partial class PairWindow {
     readonly IconButton historyButton=new IconButton("history");
     DesktopHistoryWindow historyWindow;
+    readonly Dictionary<string,string> historyRomaji=new Dictionary<string,string>(StringComparer.Ordinal);
+    CancellationTokenSource historyCopyWork;
 
 
     void ToggleDesktopHistory() {
         if(historyWindow!=null) {historyWindow.Close();return;}
         CloseTranslationDrawer();
-        var panel=new DesktopHistoryWindow(ui,vrHistory,CopyHistoryEntry,
+        var panel=new DesktopHistoryWindow(ui,vrHistory,CopyHistoryPart,HistoryReading,
             entry=>ShowDesktopScreenshot(entry.Screenshot,entry.Id));
         historyWindow=panel;
         panel.FormClosed+=(s,e)=>{
@@ -32,12 +36,58 @@ internal sealed partial class PairWindow {
         romajiCopyTicket=-1;
         return CopyClipboardText(entry.ClipboardText(),"copied","clipboardBusy");
     }
+    void CancelHistoryCopy() {
+        var pending=historyCopyWork;
+        historyCopyWork=null;
+        if(pending!=null) pending.Cancel();
+    }
+    string HistoryReading(string text) {
+        string result;
+        return historyRomaji.TryGetValue(text,out result)?result:"";
+    }
+    void CacheHistoryReading(TextReading reading) {
+        if(!HasRomaji(reading)||reading.Language!="ja") return;
+        if(historyRomaji.Count>=VrHistory.Limit*2&&!historyRomaji.ContainsKey(reading.Text)) historyRomaji.Clear();
+        historyRomaji[reading.Text]=reading.Romanization;
+    }
+    async Task<string> CopyHistoryPart(VrHistoryEntry entry,HistoryCopyPart part) {
+        CancelHistoryCopy();
+        romajiCopyTicket=-1;
+        string value=entry.CopyBody(part);
+        if(part==HistoryCopyPart.OriginalRomaji||part==HistoryCopyPart.TranslationRomaji) {
+            if(!entry.HasJapanese(part==HistoryCopyPart.OriginalRomaji)) return "romajiCopyUnavailable";
+            var cached=readings.FirstOrDefault(item=>HasRomaji(item)&&item.Language=="ja"&&item.Text==value);
+            string romanization=cached==null?null:cached.Romanization;
+            if(romanization==null&&!historyRomaji.TryGetValue(value,out romanization)) {
+                if(!settings.Translation.IsConfigured) return "romajiCopyUnavailable";
+                var token=new CancellationTokenSource(TimeSpan.FromSeconds(18));
+                historyCopyWork=token;
+                try {
+                    var result=await api.ReadPronunciations(settings,new[]{new ReadingRequest {side=0,language="ja",text=value}},ui,token.Token);
+                    if(resourcesDisposed||token!=historyCopyWork) return "";
+                    TextReading reading;
+                    if(!result.TryGetValue(0,out reading)||!HasRomaji(reading)) return "romajiCopyUnavailable";
+                    romanization=reading.Romanization;
+                    CacheHistoryReading(reading);
+                    if(historyWindow!=null&&!historyWindow.IsDisposed) historyWindow.ScheduleReadingRefresh();
+                } catch(Exception) {
+                    return resourcesDisposed||token!=historyCopyWork?"":"romajiCopyUnavailable";
+                } finally {
+                    if(historyCopyWork==token) historyCopyWork=null;
+                    token.Dispose();
+                }
+            }
+            value=romanization;
+        }
+        return CopyClipboardText(value,"copied","clipboardBusy")?"copied":"clipboardBusy";
+    }
 
     sealed class DesktopHistoryWindow : Form {
         protected override bool ShowWithoutActivation {get {return true;}}
         readonly InterfaceText ui;
         readonly VrHistory history;
-        readonly Func<VrHistoryEntry,bool> copy;
+        readonly Func<VrHistoryEntry,HistoryCopyPart,Task<string>> copy;
+        readonly Func<string,string> reading;
         readonly Action<VrHistoryEntry> open;
         readonly Panel viewport=new Panel {Dock=DockStyle.Fill,TabStop=true,Padding=new Padding(3,2,3,2)};
         readonly FlowLayoutPanel feed=new FlowLayoutPanel {AutoSize=true,
@@ -47,11 +97,14 @@ internal sealed partial class PairWindow {
         readonly Dictionary<int,HistoryCard> cards=new Dictionary<int,HistoryCard>();
         readonly ToolTip tips=new ToolTip();
         bool fitting;
+        int copyRequest;
+        bool readingRefreshQueued;
         int scrollOffset;
         int ScrollRange {get {return Math.Max(0,feed.Height+viewport.Padding.Vertical-viewport.ClientSize.Height);}}
 
-        internal DesktopHistoryWindow(InterfaceText ui,VrHistory history,Func<VrHistoryEntry,bool> copy,Action<VrHistoryEntry> open) {
-            this.ui=ui;this.history=history;this.copy=copy;this.open=open;
+        internal DesktopHistoryWindow(InterfaceText ui,VrHistory history,Func<VrHistoryEntry,HistoryCopyPart,Task<string>> copy,
+            Func<string,string> reading,Action<VrHistoryEntry> open) {
+            this.ui=ui;this.history=history;this.copy=copy;this.reading=reading;this.open=open;
             FormBorderStyle=FormBorderStyle.None;
             PairUi.StyleForm(this);
             Text=ui.Get("vrHistoryTitle");ShowInTaskbar=false;
@@ -143,7 +196,7 @@ internal sealed partial class PairWindow {
                     if(!cards.TryGetValue(entry.Id,out card)) {
                         card=new HistoryCard(ui,CopyCard,open,ShowFocusedCard,tips);cards.Add(entry.Id,card);feed.Controls.Add(card);
                     }
-                    card.UpdateEntry(entry);
+                    card.UpdateEntry(entry,reading);
                     if(feed.Controls.GetChildIndex(card)!=i+1) feed.Controls.SetChildIndex(card,i+1);
                 }
                 empty.Visible=entries.Count==0;
@@ -152,6 +205,18 @@ internal sealed partial class PairWindow {
             viewport.PerformLayout();
             if(anchor!=null&&!anchor.IsDisposed) offset=anchor.Top+within;
             SetScroll(offset);
+        }
+        internal void ScheduleReadingRefresh() {
+            if(readingRefreshQueued||!IsHandleCreated||IsDisposed||Disposing) return;
+            readingRefreshQueued=true;
+            BeginInvoke((Action)(()=>{
+                readingRefreshQueued=false;
+                if(IsDisposed||Disposing) return;
+                feed.SuspendLayout();
+                try {foreach(var card in cards.Values) card.RefreshReadingLabels(reading);}
+                finally {feed.ResumeLayout(true);}
+                SetScroll(scrollOffset);
+            }));
         }
         void FitCards() {
             if(fitting) return;
@@ -165,8 +230,12 @@ internal sealed partial class PairWindow {
             }
             finally {fitting=false;feed.ResumeLayout(true);}
         }
-        void CopyCard(VrHistoryEntry entry) {
-            feedback.Text=ui.Get(copy(entry)?"copied":"clipboardBusy");
+        async void CopyCard(VrHistoryEntry entry,HistoryCopyPart part) {
+            int ticket=++copyRequest;
+            var operation=copy(entry,part);
+            if(!operation.IsCompleted) feedback.Text=ui.Get("translating");
+            string result=await operation;
+            if(!IsDisposed&&ticket==copyRequest) feedback.Text=result.Length==0?"":ui.Get(result);
         }
         protected override void Dispose(bool disposing) {
             if(disposing) {history.Changed-=RefreshCards;tips.Dispose();}
@@ -176,50 +245,72 @@ internal sealed partial class PairWindow {
         sealed class HistoryCard : Panel {
             readonly InterfaceText ui;
             readonly Label title=Style.Label("",10,Style.Muted),source=Style.Label("",12,Style.Muted),translation=Style.Label("",13,Style.Text);
-            readonly Button screenshot;
+            readonly Label romanization=Style.Label("",10,Style.Muted);
+            readonly Button screenshot,copyOriginal,copyTranslation,copyRomaji;
+            HistoryCopyPart romanPart;
             VrHistoryEntry entry;
-            internal HistoryCard(InterfaceText ui,Action<VrHistoryEntry> copy,Action<VrHistoryEntry> open,Action<HistoryCard> focus,ToolTip tips) {
+            internal HistoryCard(InterfaceText ui,Action<VrHistoryEntry,HistoryCopyPart> copy,Action<VrHistoryEntry> open,Action<HistoryCard> focus,ToolTip tips) {
                 this.ui=ui;
                 AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;Margin=new Padding(0,0,0,8);
                 var surface=new MotionCard {Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
                     BackColor=Style.Panel,Padding=new Padding(10,6,8,5)};
                 Controls.Add(surface);
                 var grid=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
-                    ColumnCount=2,RowCount=6,Margin=Padding.Empty};
+                    ColumnCount=2,RowCount=7,Margin=Padding.Empty};
                 grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                 grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,43));
-                for(int row=0;row<5;row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                grid.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
+                for(int row=0;row<7;row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 var labels=new[]{title,Style.Label(ui.Get("editorSource"),9,Style.Muted),source,
-                    Style.Label(ui.Get("editorTranslation"),9,Style.Muted),translation};
+                    Style.Label(ui.Get("editorTranslation"),9,Style.Muted),translation,romanization};
                 for(int row=0;row<labels.Length;row++) {
                     var label=labels[row];label.UseMnemonic=false;label.Margin=new Padding(4,3,4,3);
-                    grid.Controls.Add(label,0,row);grid.SetColumnSpan(label,2);
+                    grid.Controls.Add(label,0,row);
+                    if(row==0) grid.SetColumnSpan(label,2);
                 }
-                var button=new IconButton("copy") {AccessibleName=ui.Get("historyCopy")};
-                tips.SetToolTip(button,button.AccessibleName);
-                button.Click+=(s,e)=>{if(entry!=null) copy(entry);};
-                button.Enter+=(s,e)=>focus(this);
-                grid.Controls.Add(button,1,5);
+                copyOriginal=AddCopy(grid,2,ui.Get("listenCopySource"),()=>HistoryCopyPart.Original,copy,focus,tips);
+                copyTranslation=AddCopy(grid,4,ui.Get("listenCopyResult"),()=>HistoryCopyPart.Translation,copy,focus,tips);
+                copyRomaji=AddCopy(grid,5,ui.Get("pronunciationCopy"),()=>romanPart,copy,focus,tips);
                 screenshot=PairUi.Action(ui.Get("captureImage"),()=>{if(entry!=null&&entry.Screenshot!=null) open(entry);});
                 screenshot.Anchor=AnchorStyles.Right;
                 screenshot.Enter+=(s,e)=>focus(this);
-                grid.Controls.Add(screenshot,0,5);
+                grid.Controls.Add(screenshot,0,6);
                 surface.Controls.Add(grid);
             }
-            internal void UpdateEntry(VrHistoryEntry current) {
+            Button AddCopy(TableLayoutPanel grid,int row,string name,Func<HistoryCopyPart> part,
+                Action<VrHistoryEntry,HistoryCopyPart> copy,Action<HistoryCard> focus,ToolTip tips) {
+                var button=new IconButton("copy") {AccessibleName=name,MinimumSize=new Size(34,32)};
+                tips.SetToolTip(button,name);
+                button.Click+=(s,e)=>{if(entry!=null) copy(entry,part());};
+                button.Enter+=(s,e)=>focus(this);
+                grid.Controls.Add(button,1,row);
+                return button;
+            }
+            internal void UpdateEntry(VrHistoryEntry current,Func<string,string> reading) {
                 if(ReferenceEquals(entry,current)) return;
                 entry=current;
                 title.Text=(entry.Favorite?"★  ":"")+entry.Caption(ui);
                 screenshot.Visible=entry.Screenshot!=null;
                 source.Text=entry.Original;
                 translation.Text=entry.TranslationText(ui);
+                copyOriginal.Visible=!String.IsNullOrWhiteSpace(entry.Original);
+                copyTranslation.Visible=!String.IsNullOrWhiteSpace(entry.CopyBody(HistoryCopyPart.Translation));
+                RefreshReadingLabels(reading);
+            }
+            internal void RefreshReadingLabels(Func<string,string> reading) {
+                if(entry==null) return;
+                var part=entry.RomajiPart;
+                romanization.Visible=copyRomaji.Visible=part.HasValue;
+                if(!part.HasValue) return;
+                romanPart=part.Value;
+                string label=ui.Get("vrRomaji")+" · "+ui.Get(romanPart==HistoryCopyPart.OriginalRomaji?"editorSource":"editorTranslation");
+                string value=reading(entry.CopyBody(romanPart));
+                romanization.Text=value.Length==0?label:label+Environment.NewLine+value;
             }
             internal void Fit(int width) {
                 if(MinimumSize.Width==width) return;
                 MinimumSize=new Size(width,0);MaximumSize=new Size(width,0);
-                var limit=new Size(Math.Max(70,width-30),0);
-                source.MaximumSize=translation.MaximumSize=limit;
+                var limit=new Size(Math.Max(70,width-73),0);
+                source.MaximumSize=translation.MaximumSize=romanization.MaximumSize=limit;
             }
         }
     }
