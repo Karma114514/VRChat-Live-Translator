@@ -34,7 +34,9 @@ internal sealed partial class PairWindow {
         internal VrReplyDraft Conversation;
         internal bool HandsFree;
         internal bool RevisionInstruction;
+        internal string RevisionFailure;
         internal HandsFreeTurn Turn;
+        internal int VrSourceSide=-1;
         internal int SendArm=-1;
         public bool CanStop { get { return !End.Task.IsCompleted&&!Cancel.IsCancellationRequested; } }
     }
@@ -212,14 +214,21 @@ internal sealed partial class PairWindow {
         }
         return true;
     }
+    bool VrVoiceReady() {
+        if(PairLanguage.VrMicrophoneSide(settings.PairSwapped,languages[0],languages[1])>=0) return VoiceReady();
+        status.Text=ui.Get("vrMicrophoneChooseLanguages");
+        return false;
+    }
     void StartRecording(ReplyChange change,bool situation=false,VrReplyDraft conversation=null,bool handsFree=false,bool revisionInstruction=false) {
+        var snapshot=ReplySettings();
         var session=new RecordingSession {Change=change,Situation=situation,Conversation=conversation,HandsFree=handsFree,
             RevisionInstruction=revisionInstruction,Turn=handsFree?new HandsFreeTurn(listeningReference):null,
+            VrSourceSide=conversation==null?-1:PairLanguage.VrMicrophoneSide(snapshot.PairSwapped,languages[0],languages[1]),
             SendArm=ArmAtRecording(change==null&&!situation&&conversation==null)};
         voice=session;
         status.Text=ui.Get("openingMicrophone");
         UpdateActions();
-        RunRecording(session,ReplySettings(),languages[0],languages[1]);
+        RunRecording(session,snapshot,languages[0],languages[1]);
     }
     async void RunRecording(RecordingSession session,Settings snapshot,PairLanguage first,PairLanguage second) {
         Recorder capture=null;
@@ -257,7 +266,7 @@ internal sealed partial class PairWindow {
         session.Cancel.Dispose();
         if(resourcesDisposed||IsDisposed||Disposing) return;
         voiceTick.Stop();
-        if(IsCurrentVrReply(session.Conversation)) CompleteConversationRecording(session.Conversation);
+        if(IsCurrentVrReply(session.Conversation)) CompleteConversationRecording(session.Conversation,session.RevisionFailure);
         UpdateActions();
     }
     static Recorder OpenCapture(Settings saved,CancellationToken token,HandsFreeTurn turn) {
@@ -275,6 +284,12 @@ internal sealed partial class PairWindow {
         }
     }
     async Task ProcessRecordedWave(RecordingSession session,Settings snapshot,byte[] wave,PairLanguage first,PairLanguage second) {
+        int fixedSide=session.VrSourceSide;
+        if(session.Conversation!=null&&fixedSide<0) {
+            status.Text=ui.Get("vrMicrophoneChooseLanguages");
+            return;
+        }
+        var microphoneLanguage=fixedSide<0?null:fixedSide==0?first:second;
         string transcript;
         try {
             if(!snapshot.Recognition.IsConfigured) {
@@ -288,7 +303,7 @@ internal sealed partial class PairWindow {
             }
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                transcript=await api.Transcribe(snapshot,wave,ui,timeout.Token);
+                transcript=await api.Transcribe(snapshot,wave,ui,timeout.Token,microphoneLanguage);
                 timeout.Token.ThrowIfCancellationRequested();
             }
         } catch(OperationCanceledException) {
@@ -307,25 +322,53 @@ internal sealed partial class PairWindow {
         if(!VoiceActive(session)) return;
         if(session.RevisionInstruction) {
             var draft=session.Conversation;
-            if(!IsCurrentVrReply(draft)||draft.Side<0)return;
+            if(!IsCurrentVrReply(draft)||draft.Side!=fixedSide)return;
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
                 timeout.CancelAfter(TimeSpan.FromSeconds(18));
-                string edited=await api.RevisePair(snapshot,draft.Original,draft.Translation,transcript,
-                    draft.Side==0?second:first,ui,timeout.Token,draft.Side==0?first:second,true);
-                if(!VoiceActive(session)||!IsCurrentVrReply(draft)||timeout.IsCancellationRequested)return;
-                ApplyDetectedText(draft.Side,draft.Original,edited,fromVoice:true);
-                draft.HistoryId=replyHistoryId;
-                draft.SetTranslation(draft.Side,edited);
-                draft.TextSubmitted=false;draft.VoiceStarted=false;
+                try {
+                    string edited=await api.RevisePair(snapshot,draft.Original,draft.Translation,transcript,
+                        fixedSide==0?second:first,ui,timeout.Token,microphoneLanguage,true,microphoneLanguage,fixedVoiceTarget:true);
+                    if(!VoiceActive(session)||!IsCurrentVrReply(draft)||timeout.IsCancellationRequested)return;
+                    ApplyDetectedText(fixedSide,draft.Original,edited,fromVoice:true);
+                    draft.HistoryId=replyHistoryId;
+                    draft.SetTranslation(fixedSide,edited);
+                    draft.TextSubmitted=false;draft.VoiceStarted=false;
+                } catch(Exception ex) {
+                    if(VoiceActive(session)&&IsCurrentVrReply(draft)) status.Text=session.RevisionFailure=RecordingTranslationError(ex);
+                }
             }
         } else if(session.Situation) {
             SetSituation(transcript,true);
             status.Text=ui.Get("situationActive");
-        } else if(session.Change==null) await ProcessTranscript(session,snapshot,transcript,first,second);
+        } else if(fixedSide>=0) await ProcessVrTranscript(session,snapshot,transcript,microphoneLanguage,fixedSide==0?second:first);
+        else if(session.Change==null) await ProcessTranscript(session,snapshot,transcript,first,second);
         else await ReviseReply(session.Change,transcript,session.Cancel.Token);
     }
+    string RecordingTranslationError(Exception error) {
+        if(error is ApiResponseException||error is InvalidOperationException) return error.Message;
+        return ui.Get(error is OperationCanceledException?"translateTimeout":
+            error is HttpRequestException?"translateNetworkFailed":"translateFailed");
+    }
+    async Task ProcessVrTranscript(RecordingSession session,Settings snapshot,string transcript,PairLanguage from,PairLanguage to) {
+        var draft=session.Conversation;
+        if(!IsCurrentVrReply(draft)) return;
+        status.Text=ui.Get("translating");
+        try {
+            using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
+                timeout.CancelAfter(TimeSpan.FromSeconds(18));
+                string result=await api.TranslateVrMicrophone(snapshot,transcript,from,to,ui,timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+                if(!VoiceActive(session)||!IsCurrentVrReply(draft)) return;
+                draft.Original=transcript;
+                ApplyDetectedText(session.VrSourceSide,transcript,result,fromVoice:true);
+                draft.SetTranslation(session.VrSourceSide,result);
+                draft.HistoryId=replyHistoryId;
+            }
+        } catch(Exception ex) {
+            if(VoiceActive(session)&&IsCurrentVrReply(draft)) status.Text=RecordingTranslationError(ex);
+        }
+    }
     async Task ProcessTranscript(RecordingSession session,Settings snapshot,string transcript,PairLanguage first,PairLanguage second) {
-        if(session.Conversation!=null) session.Conversation.Original=transcript;
         status.Text=ui.Get("translating");
         string pendingStatus=ui.Get("voiceChooseDirection");
         try {
@@ -339,10 +382,6 @@ internal sealed partial class PairWindow {
             if(result.Source==null) {pendingDirectionVoiceArm=session.SendArm;ShowVoiceChoices(transcript);return;}
             int side=result.Source==first?0:1;
             ApplyDetectedText(side,transcript,result.Text,fromVoice:true);
-            if(session.Conversation!=null) {
-                session.Conversation.SetTranslation(side,result.Text);
-                session.Conversation.HistoryId=replyHistoryId;
-            }
             OfferAutomaticVoice(1-side,session.SendArm);
             return;
         } catch(InvalidOperationException ex) {

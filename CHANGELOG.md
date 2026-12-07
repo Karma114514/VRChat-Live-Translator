@@ -4,6 +4,16 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.73 · 输入焦点与 VR 语音语言 / Typing focus and VR speech languages
+
+- 自动译文出现时保留当前输入框的焦点、光标和选区。
+- VR 麦克风使用「主语言」，回复使用「翻译语言」。听译的语种设置仅用于传入的音频。语种不符或无法确认时，软件会提示重说。
+- 修复交换桌面语言栏后，VR 设置显示主语言和翻译语言对调的问题。
+
+- Automatic results preserve the active editor, its caret, and its text selection.
+- VR microphone replies use the selected primary language and translate only into the selected target. The listening language applies to incoming audio. If the spoken language cannot be confirmed, the app asks you to try again.
+- Fixed swapped primary and target labels in VR settings after swapping the desktop panes.
+
 ## v0.4.72 · 视野内字幕与手柄回复 / Cinematic subtitles and controller replies
 
 本次公开版包含 v0.4.64 之后的本地更新。This release includes the changes made since the public v0.4.64 release.

@@ -163,7 +163,7 @@ internal sealed partial class PairWindow : Form {
         configureHost.VisibleChanged+=(s,e)=>ArrangeFooter();
         status.TextChanged+=(s,e)=>ArrangeFooter();
 
-        debounce.Tick+=(s,e)=>{ debounce.Stop(); if(source>=0) BeginTranslation(); };
+        debounce.Tick+=(s,e)=>{ debounce.Stop(); if(source>=0) BeginTranslation(automatic:true); };
         activation.Tick+=(s,e)=>{
             if(this.show!=null&&this.show.WaitOne(0)) {
                 if(screenshotOverlay!=null) CancelScreenshotFromWindow();
@@ -754,7 +754,7 @@ internal sealed partial class PairWindow : Form {
         return side==source&&sourceFromScreenshot&&screenshotSourceLanguage!=null?screenshotSourceLanguage:languages[side];
     }
     void ApplyDetectedText(int side,string original,string translated,bool fromScreenshot=false,bool fromVoice=false,
-        PairLanguage detectedScreenshotSource=null,VrCaptureResult screenshot=null) {
+        PairLanguage detectedScreenshotSource=null,VrCaptureResult screenshot=null,bool focusResult=true) {
         InvalidateVoiceSendTicket();
         SetTexts(side==0?original:translated,side==1?original:translated);
         source=side;
@@ -769,7 +769,7 @@ internal sealed partial class PairWindow : Form {
             EditorLanguage(side).Code,EditorLanguage(translatedSide).Code):vrHistory.AddScreenshot(screenshot,EditorLanguage(translatedSide).Code);
         ShowIdle();
         CopyResultAutomatically(translated);
-        if(!String.IsNullOrWhiteSpace(translated)) {
+        if(focusResult&&!String.IsNullOrWhiteSpace(translated)) {
             int output=translatedSide;
             FocusEditor(output);
             if(ContainsFocus&&!IsComposing()&&(editors[side].Focused||editors[output].Focused||translate.Focused||record.Focused)) {
@@ -837,7 +837,7 @@ internal sealed partial class PairWindow : Form {
         if(keyData==(Keys.Control|Keys.Enter)&&historyWindow==null) { TranslateNow(); return true; }
         return base.ProcessCmdKey(ref msg,keyData);
     }
-    async void BeginTranslation(int autoVoiceArm=-1) {
+    async void BeginTranslation(int autoVoiceArm=-1,bool automatic=false) {
         if(!CanTranslateSource()||!settings.Translation.IsConfigured||IsComposing()) return;
         var token=new CancellationTokenSource(TimeSpan.FromSeconds(18));
         int ticket=revision, input=source;
@@ -858,7 +858,7 @@ internal sealed partial class PairWindow : Form {
                 await api.TranslatePair(snapshot,text,from,target,ui,token.Token,fromVoice);
             if(!Current(ticket)||request!=token||from!=languages[input]||target!=languages[1-input]) return;
             token.Token.ThrowIfCancellationRequested();
-            ApplyDetectedText(input,null,result,fromScreenshot,fromVoice,detectedScreenshotSource);
+            ApplyDetectedText(input,null,result,fromScreenshot,fromVoice,detectedScreenshotSource,focusResult:!automatic);
             if(fromVoice) OfferAutomaticVoice(1-input,autoVoiceArm);
         } catch(OperationCanceledException) {
             if(Current(ticket)) status.Text=ui.Get("translateTimeout");

@@ -58,6 +58,8 @@ Prices checked November 29, 2026. The weekly example uses the November 27 exchan
 
 **For VR**, start SteamVR and enable **VR Overlay**. The in-headset setup has separate calibration for subtitles and the screenshot viewfinder. Enable OSC in VRChat to send to Chatbox. For synthesized voice output, configure a dedicated virtual audio cable. Close any older copy of the app before opening this version.
 
+In **VR Settings → General**, choose the language you speak and the language your replies should be translated into. If the app cannot confirm your spoken language, it asks you to try again. The recognition language under **Listening** applies only to incoming audio.
+
 **Windows and privacy.** The app needs Windows x64 and .NET Framework 4.8. On older Windows builds, listening uses a playback device and may pick up other apps on the same device. The app keeps your key locally and sends the text, audio, or image being processed to your configured provider. Custom APIs are under **Settings → Custom APIs**. [Windows audio capture](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-CABLE by VB-Audio](https://www.vb-cable.com/)
 
 Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)
@@ -111,6 +113,8 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 
 **VR で使う場合**は、SteamVR の起動中に VR オーバーレイを有効にします。ヘッドセット内で字幕と撮影範囲を個別に調整できます。チャットボックスへの送信には VRChat の OSC、音声送信には専用の仮想オーディオケーブルが必要です。更新時は旧版を終了してから新版を起動します。
 
+**VR 設定の「一般」**で、自分が話す言語と返信の翻訳先を選びます。話した言語を確認できなかった場合は、もう一度話してください。「聞き取り」の認識言語は相手の音声にだけ適用されます。
+
 **動作環境とプライバシー。** Windows x64 と .NET Framework 4.8 が必要です。古い Windows では再生デバイス経由で聞き取るため、同じデバイスを使うほかのアプリの音が入る場合があります。キーは端末に保存され、処理する文章・音声・画像は設定したサービスに送信されます。設定から別の互換 API も使えます。[Windows の音声キャプチャ](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio の VB-CABLE](https://www.vb-cable.com/)
 
 独立プロジェクト、MIT ライセンス。[更新履歴](CHANGELOG.md) · [サードパーティーの表記](THIRD-PARTY-NOTICES.txt)
@@ -163,6 +167,8 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 3. 选两种语言，先翻一句短句。麦克风和听译来源可以用到时再设置。
 
 **在 VR 里用**要先开 SteamVR，再启用「VR 覆盖层」。字幕和截图取景框在头显内分别校准。直接发到聊天框需要在 VRChat 开启 OSC，发送合成语音需要配置专用虚拟声卡。升级时先退出旧版，再打开新版。
+
+在 **VR 设置 → 通用** 里选好你说的语言和回复要翻译成的语言。如果未能确认你说的是主语言，软件会提示重说。「听译」里的识别语言只用于对方的声音。
 
 **系统和隐私。** 需要 Windows x64 和 .NET Framework 4.8。较旧的 Windows 版本可按播放设备听译，同一个设备上的其他应用声音也可能被采集。密钥保存在本机，需要翻译的文字、音频或截图会发给你配置的服务。其他兼容 API 可在「设置 → 自定义接口」中配置。[Windows 音频捕获](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio 的 VB-CABLE](https://www.vb-cable.com/)
 

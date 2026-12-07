@@ -42,7 +42,7 @@ internal sealed partial class PairWindow {
             if(vrPanel!=null)vrPanel.OpenWorkspaceCalibration(false);
             return;
         }
-        if(!settings.VrReplyDirect&&(!VoiceReady()||!VoiceSendRules.IsSafeAutomaticInput(settings.DeviceName))) {
+        if(!settings.VrReplyDirect&&(!VrVoiceReady()||!VoiceSendRules.IsSafeAutomaticInput(settings.DeviceName))) {
             if(!String.IsNullOrWhiteSpace(settings.DeviceName)&&!VoiceSendRules.IsSafeAutomaticInput(settings.DeviceName))
                 status.Text=ui.Get("voiceSendCaptureLoop");
             ShowVrConversationNotice(status.Text);
@@ -78,7 +78,7 @@ internal sealed partial class PairWindow {
     void ToggleVrVoiceRevision() {
         var draft=vrReply;
         if(voice!=null&&voice.RevisionInstruction) {FinishRecording(voice);return;}
-        if(voice!=null||!IsCurrentVrReply(draft)||draft.Stage!=VrReplyStage.Ready||!VoiceReady())return;
+        if(voice!=null||!IsCurrentVrReply(draft)||draft.Stage!=VrReplyStage.Ready||!VrVoiceReady())return;
         draft.Direct=false;
         draft.Stage=VrReplyStage.Recording;draft.Ticket=-1;draft.Expires=long.MaxValue;
         StartRecording(null,false,draft,revisionInstruction:true);
@@ -104,7 +104,7 @@ internal sealed partial class PairWindow {
             return;
         }
         if(session!=null||sending!=null||!settings.VrWorkspaceConfigured)return;
-        if(vrPanel==null||!vrPanel.ConversationAvailable||!VoiceReady()||pendingVoiceText!=null)return;
+        if(vrPanel==null||!vrPanel.ConversationAvailable||!VrVoiceReady()||pendingVoiceText!=null)return;
         if(now<workspaceResumeAt||IsCurrentVrReply(vrReply)&&now<vrReply.Expires)return;
         InvalidatePending();
         string output=HasVoiceOutput&&settings.VrReplyOutput=="both"?"both":"text";

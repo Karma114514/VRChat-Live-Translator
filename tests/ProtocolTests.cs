@@ -72,6 +72,7 @@ internal static class ProtocolTests {
         await CheckTemporaryConditionsAndRuby();
         await CheckReadingCoverage();
         await CheckIncomingSpeech();
+        await CheckFixedVrMicrophone();
         await CheckFixedListeningSession();
         CheckSpeakerAndVoiceSend();
         CheckListenSignal();
@@ -107,6 +108,83 @@ internal static class ProtocolTests {
             settings.Translation.Url="http://translate.example.invalid/v1/chat/completions";
             await Reject(()=>api.Translate(settings,"你好",CancellationToken.None),"An external cleartext endpoint is refused");
             Check(before==handler.Calls,"Invalid endpoints are refused before their credentials can be sent");
+        }
+    }
+
+    static async Task CheckFixedVrMicrophone() {
+        var japanese=PairLanguage.Get("ja");
+        var chinese=PairLanguage.Get("zh-Hans");
+        var ui=new InterfaceText("zh-Hans");
+        var settings=new Settings {MyLanguage=japanese.Code,OtherLanguage=chinese.Code,
+            Translation=Profile("https://translate.example.invalid/v1/chat/completions","text-model","test")};
+        Check(PairLanguage.VrMicrophoneSide(false,japanese,chinese)==0&&
+            PairLanguage.VrMicrophoneSide(true,chinese,japanese)==1&&
+            PairLanguage.VrMicrophoneSide(false,PairLanguage.Auto,chinese)==-1&&
+            PairLanguage.VrMicrophoneSide(false,japanese,PairLanguage.Auto)==-1,
+            "VR microphone routing follows the primary language across desktop swaps and requires two fixed languages");
+        using(var handler=new FixedVrMicrophoneHandler())
+        using(var api=new Api(handler)) {
+            foreach(var listen in new[]{"zh-Hans","ja","ar",""}) {
+                settings.ListenSourceLanguage=listen;
+                settings.Recognition=Profile("http://127.0.0.1:9000/v1/audio/transcriptions","asr-model","");
+                var transcript=await api.Transcribe(settings,Wave,ui,CancellationToken.None,japanese);
+                Check(handler.LanguageHint=="ja","Compatible microphone ASR uses Japanese with listening language "+listen);
+                string translated=await api.TranslateVrMicrophone(settings,transcript,japanese,chinese,ui,CancellationToken.None);
+                Check(translated=="今天一起玩吗？"&&handler.Rules.Contains("from Japanese (ja) into Simplified Chinese (zh-Hans)")&&
+                    handler.Rules.Contains("source_matches")&&handler.Rules.Contains("target_language"),
+                    "VR reply stays Japanese to Simplified Chinese with listening language "+listen);
+            }
+            settings.Recognition=QuickPresets.DeepSeek(1,"test");
+            Check(await api.Transcribe(settings,Wave,ui,CancellationToken.None,japanese)=="今日一緒に遊ばない？"&&handler.LanguageHint==null,
+                "DeepSeek microphone ASR uses its file-only protocol");
+            int calls=handler.Translations;
+            await Reject(()=>api.TranslateVrMicrophone(settings,"今天想一起玩吗？",japanese,chinese,ui,CancellationToken.None),
+                "Clear Mandarin is rejected before sending a Japanese-only reply for translation");
+            await Reject(()=>api.TranslateVrMicrophone(settings,"مرحبا كيف حالك",japanese,chinese,ui,CancellationToken.None),
+                "An unrelated writing system is rejected as microphone input");
+            Check(handler.Translations==calls,"Clearly mismatched microphone text does not call the translation endpoint");
+            handler.SourceMatches=false;
+            await Reject(()=>api.TranslateVrMicrophone(settings,"東京",japanese,chinese,ui,CancellationToken.None),
+                "Uncertain shared Han characters cannot turn into a reverse-direction reply");
+            await Reject(()=>api.RevisePair(settings,"今日一緒に遊ばない？","今天一起玩吗？","もう少し丁寧に",
+                chinese,ui,CancellationToken.None,japanese,true,japanese,fixedVoiceTarget:true),
+                "Voice revision rejects an unconfirmed instruction language");
+            handler.SourceMatches=true;
+            handler.Target="ja";
+            await Reject(()=>api.TranslateVrMicrophone(settings,handler.Transcript,japanese,chinese,ui,CancellationToken.None),
+                "A reply explicitly labeled as a different target is rejected");
+            handler.Target="zh-Hans";
+            handler.Translation=handler.Transcript;
+            await Reject(()=>api.TranslateVrMicrophone(settings,handler.Transcript,japanese,chinese,ui,CancellationToken.None),
+                "Japanese text mislabeled as Simplified Chinese is rejected");
+            handler.Translation="可以一起玩吗？";
+            Check(await api.RevisePair(settings,handler.Transcript,"今天一起玩吗？","もう少し丁寧に",chinese,ui,
+                CancellationToken.None,japanese,true,japanese,fixedVoiceTarget:true)=="可以一起玩吗？"&&
+                handler.Rules.Contains("language of change_request")&&handler.Rules.Contains("Require Japanese (ja)"),
+                "VR voice revisions preserve the fixed input and output languages");
+        }
+    }
+
+    sealed class FixedVrMicrophoneHandler : HttpMessageHandler {
+        public string LanguageHint,Rules,Target="zh-Hans",Transcript="今日一緒に遊ばない？",Translation="今天一起玩吗？";
+        public bool SourceMatches=true;
+        public int Translations;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            string content;
+            if(request.Content is MultipartFormDataContent) {
+                var multipart=(MultipartFormDataContent)request.Content;
+                var language=multipart.FirstOrDefault(part=>part.Headers.ContentDisposition.Name.Trim('"')=="language");
+                LanguageHint=language==null?null:await language.ReadAsStringAsync();
+                content=Json.Write(new{text=Transcript});
+            } else {
+                Translations++;
+                var payload=Json.Read<Dictionary<string,object>>(await request.Content.ReadAsStringAsync());
+                Rules=Json.Str(Json.Obj(((System.Collections.IList)payload["messages"])[0]),"content");
+                string reply=Json.Write(new {source_matches=SourceMatches,target_language=Target,
+                    lines=SourceMatches?new[]{Translation}:new string[0]});
+                content=Json.Write(new {choices=new[]{new {finish_reason="stop",message=new {content=reply}}}});
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(content)};
         }
     }
 
@@ -1866,8 +1944,15 @@ internal static class ProtocolTests {
             draw();
             Check(click(list.Left+26,list.Bottom-25),"The left arrow returns to the preceding page");
             draw();
-            Check(click(list.Left+22,list.Top+22)&&selectedSide==0&&chosen==PairLanguage.Auto,
-                "Selecting Automatic from the source drawer reports the intended side");
+            Check(click(list.Left+22,list.Top+22)&&selectedSide==0&&chosen==PairLanguage.Get("zh-Hans"),
+                "The VR primary language drawer starts with a fixed language, without Automatic");
+            config.PairSwapped=true;config.MyLanguage="ja";config.OtherLanguage="zh-Hans";
+            draw();click(275,132);draw();list=panel.WorkspaceTestDrawer;
+            Check(click(list.Left+22,list.Top+22)&&selectedSide==1&&chosen==PairLanguage.Get("en"),
+                "The VR primary selector still changes the logical primary language after a desktop swap");
+            draw();click(730,132);draw();list=panel.WorkspaceTestDrawer;
+            Check(click(list.Left+22,list.Top+22)&&selectedSide==0&&chosen==PairLanguage.Get("zh-Hans"),
+                "The VR target selector still changes the logical target after a desktop swap");
             draw();
             click(730,132);draw();
             Check(click(834,36),"A click outside the second language drawer is consumed");

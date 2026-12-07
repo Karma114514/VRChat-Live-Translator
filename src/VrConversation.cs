@@ -124,7 +124,7 @@ internal sealed partial class PairWindow {
         if(vrPanel==null||!vrPanel.ConversationAvailable) {
             if(vrPanel!=null&&settings.VrOverlayEnabled&&!(settings.VrCaptionPosition??new VrCaptionProfile()).Completed) {
                 vrPanel.OpenWorkspaceCalibration(false);
-            } else if(vrReply==null) ToggleRecording();
+            }
             return;
         }
         if(settingsOpen||showingOvrShortcut||editingDesktopShortcuts||IsComposing()||resourcesDisposed) return;
@@ -138,14 +138,18 @@ internal sealed partial class PairWindow {
             if(draft.CanSubmit(vrPanel.VisibleReplyTicket,now)) {SubmitVrReply(draft);return;}
             if(draft.Stage!=VrReplyStage.Failed&&draft.Stage!=VrReplyStage.Finished) return;
         }
-        if(!VoiceReady()) {ShowVrConversationNotice(status.Text);return;}
+        if(!VrVoiceReady()) {ShowVrConversationNotice(status.Text);return;}
         InvalidatePending();
         vrConversationNotice="";
         vrReply=new VrReplyDraft(revision,settings.VrReplyDirect,settings.VrReplyDirect&&settings.VrReplyOutput=="both"?"both":"text");
         StartRecording(null,false,vrReply);
     }
-    void CompleteConversationRecording(VrReplyDraft draft) {
-        if(draft.Translation.Length>0) {PublishVrReply(draft,draft.Direct);return;}
+    void CompleteConversationRecording(VrReplyDraft draft,string revisionFailure) {
+        if(draft.Translation.Length>0) {
+            PublishVrReply(draft,draft.Direct);
+            if(revisionFailure!=null) draft.Feedback=revisionFailure;
+            return;
+        }
         if(pendingVoiceText!=null) {
             draft.Stage=VrReplyStage.Direction;
             return;
@@ -249,8 +253,8 @@ internal sealed partial class PairWindow {
             string result=shorten?
                 await api.RevisePair(ReplySettings(),draft.Original,previous,
                     "Shorten this translation to at most 144 characters for a chatbox. Keep the essential meaning.",
-                    languages[1-side],ui,token.Token,languages[side],true):
-                await api.TranslatePair(ReplySettings(),draft.Original,languages[side],languages[1-side],ui,token.Token,true);
+                    languages[1-side],ui,token.Token,languages[side],true,fixedVoiceTarget:true):
+                await api.TranslateVrMicrophone(ReplySettings(),draft.Original,languages[side],languages[1-side],ui,token.Token);
             token.Token.ThrowIfCancellationRequested();
             if(!IsCurrentVrReply(draft)) return;
             draft.SetTranslation(side,result);

@@ -557,13 +557,13 @@ internal sealed partial class VrPanel {
             Label(g,Word("Translation language","翻译语言"),labelFont,theme.Muted,new Rectangle(x+width/2+31,y,width/2-31,26),false);
             var first=new Rectangle(x,y+30,(width-62)/2,43);
             var second=new Rectangle(x+width-(width-62)/2,y+30,(width-62)/2,43);
-            Action<int,Rectangle> choose=(side,anchor)=>{
-                var choices=new[]{PairLanguage.Auto}.Concat(PairLanguage.Available).Where(language=>language!=pair[1-side]).ToArray();
+            Action<int,int,Rectangle> choose=(role,side,anchor)=>{
+                var choices=PairLanguage.Available.Where(language=>language!=pair[1-role]).ToArray();
                 OpenWorkspaceChoices(choices.Select(language=>language.Name(locale())).ToArray(),i=>WorkspaceLanguage(side,choices[i]),anchor);
             };
-            WorkspaceButton(g,first,pair[own].Name(locale()),"optionsDown",theme,()=>choose(own,first));
+            WorkspaceButton(g,first,pair[0].Name(locale()),"optionsDown",theme,()=>choose(0,own,first));
             WorkspaceButton(g,new Rectangle(x+(width-50)/2,y+30,50,43),"","swap",theme,WorkspaceSwap);
-            WorkspaceButton(g,second,pair[1-own].Name(locale()),"optionsDown",theme,()=>choose(1-own,second));
+            WorkspaceButton(g,second,pair[1].Name(locale()),"optionsDown",theme,()=>choose(1,1-own,second));
             WorkspaceRow(g,x,y+82,width,Word("Virtual microphone","虚拟麦克风"),Word("Auto configure","自动配置"),theme,WorkspaceVoiceCable,"voiceSend");
             WorkspaceRow(g,x,y+139,width,Word("First-time setup","首次配置"),Word("Open setup","重新配置"),theme,OpenWorkspaceSetup,"settings");
             WorkspacePickerRow(g,x,y+196,width,Word("Microphone","麦克风"),String.IsNullOrEmpty(config.DeviceName)?Word("Choose device","选择设备"):config.DeviceName,
