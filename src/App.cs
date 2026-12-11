@@ -13,7 +13,7 @@ using System.Windows.Forms;
 namespace VrLanguage {
 public static class Program {
 #if TRIAL
-    const string InstanceName="Local\\VRCTranslate-Multilingual-Trial";
+    const string InstanceName="Local\\VRCTranslate-FirstTranslation-0474-Preview";
 #else
     const string InstanceName="Local\\VRCTranslate";
 #endif
@@ -63,14 +63,17 @@ public static class Program {
                     MessageBox.Show(ui.Get("settingsRecovered"),MainTitle(ui),MessageBoxButtons.OK,MessageBoxIcon.Information);
                 VoiceCableSetup.TryRecoverInstallationDefaults();
                 using(var api=new Api()) {
+                    SetupTranslation firstTranslation=null;
                     if(PairSetupWindow.NeedsOnboarding(settings)) {
                         using(var setup=new PairSetupWindow(settings,api,true)) {
                             if(setup.ShowDialog()!=DialogResult.OK) return;
                             settings=setup.Result;
+                            firstTranslation=setup.TrialResult;
                             ui=new InterfaceText(settings.InterfaceLanguage);
                         }
                     }
                     using(var main=new PairWindow(settings,api,show)) {
+                        if(firstTranslation!=null) main.RestoreSetupTranslation(firstTranslation);
                         main.Shown+=(s,e)=>main.BeginInvoke((Action)main.ResumeVoiceOutput);
                         Application.Run(main);
                     }

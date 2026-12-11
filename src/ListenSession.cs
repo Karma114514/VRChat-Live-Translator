@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -43,6 +44,7 @@ internal sealed class ListenSession {
     // expires so live captions can catch up after a sustained slowdown.
     const int WaitingCapacity=6, MaxQueueAgeSeconds=8;
     const int WaveHeaderSize=44, PcmBytesPerSecond=ListenSegments.SampleRate*2;
+    static readonly Regex contextualWords=new Regex(@"[\p{L}\p{Nd}]+(?:'[\p{L}]+)*",RegexOptions.CultureInvariant);
     internal enum LineState { Pending, Translated, NoTranslation, Failed, Interrupted }
     internal sealed class Line {
         internal readonly string Original,Translation;
@@ -54,26 +56,31 @@ internal sealed class ListenSession {
         internal readonly string SpeakerAlias;
         internal readonly DateTime ReceivedAt;
         internal readonly LineState State;
+        internal readonly bool Recovered,HistoryOnly;
         internal Line(int number,DateTime receivedAt,string original,double decode,PairLanguage target,
-            string translation="",double total=0,LineState state=LineState.Pending,int speaker=ListenSpeakers.Disabled,string alias="",string sourceLanguage="") {
+            string translation="",double total=0,LineState state=LineState.Pending,int speaker=ListenSpeakers.Disabled,string alias="",string sourceLanguage="",
+            bool recovered=false,bool historyOnly=false) {
             Number=number;ReceivedAt=receivedAt;Original=original;Translation=translation;DecodeSeconds=decode;
             TotalSeconds=total;Target=target;State=state;Speaker=speaker;SpeakerAlias=alias;
-            SourceLanguage=sourceLanguage;
+            SourceLanguage=sourceLanguage;Recovered=recovered;HistoryOnly=historyOnly;
         }
         internal Line WithResult(string translation,double total,LineState state) {
-            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,translation,total,state,Speaker,SpeakerAlias,SourceLanguage);
+            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,translation,total,state,Speaker,SpeakerAlias,SourceLanguage,Recovered,HistoryOnly);
         }
         internal Line WithSpeaker(int speaker,string alias="") {
-            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,Translation,TotalSeconds,State,speaker,alias,SourceLanguage);
+            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,Translation,TotalSeconds,State,speaker,alias,SourceLanguage,Recovered,HistoryOnly);
         }
     }
     sealed class Clip {
         internal readonly byte[] Wave;
+        internal readonly ListenOriginalClip Original;
         internal readonly bool Overlap;
-        internal readonly int Number;
+        internal readonly int Number,Stream;
         internal readonly long Time=Stopwatch.GetTimestamp();
         internal readonly DateTime ReceivedAt=DateTime.Now;
-        internal Clip(byte[] wave,bool overlap,int number) {Wave=wave;Overlap=overlap;Number=number;}
+        internal Clip(byte[] wave,bool overlap,int number,int stream,ListenOriginalClip original) {
+            Wave=wave;Overlap=overlap;Number=number;Stream=stream;Original=original;
+        }
         internal double Age {get {return (Stopwatch.GetTimestamp()-Time)/(double)Stopwatch.Frequency;}}
     }
     internal readonly ListenSignal Signal=new ListenSignal();
@@ -81,11 +88,14 @@ internal sealed class ListenSession {
     readonly PairLanguage target,source;
     readonly InterfaceText ui;
     readonly Api api;
+    readonly Api contextApiOverride;
+    Api contextApi;
     readonly Action<string> state;
     readonly Action<Line> display;
     readonly Action<int,string,double> measure;
     readonly Action<int,int> identify;
     readonly ListenCapture.Samples reference;
+    readonly object speakerLifetime=new object();
     ListenSpeakers speakerModel;
     bool speakerFailed;
     Task<int> lastSpeaker=Task.FromResult(ListenSpeakers.Unknown);
@@ -95,6 +105,8 @@ internal sealed class ListenSession {
     readonly CancellationTokenSource stop=new CancellationTokenSource();
     readonly BlockingCollection<Clip> queue=new BlockingCollection<Clip>(WaitingCapacity);
     readonly BlockingCollection<TranslationJob> translations=new BlockingCollection<TranslationJob>(WaitingCapacity);
+    readonly object retryGate=new object();
+    CancellationTokenSource idleRetry;
     sealed class TranslationJob {
         internal readonly Clip Clip;
         internal readonly Line Line;
@@ -103,12 +115,12 @@ internal sealed class ListenSession {
     }
     readonly object lifetime=new object();
     bool disposed;
-    int nextClip;
+    int nextClip,captureStream;
     internal ListenSession(Settings settings,PairLanguage target,InterfaceText ui,Api api,Action<string> state,Action<Line> display,
-        Action<int,string,double> measure=null,Action<int,int> identify=null,ListenCapture.Samples reference=null) {
+        Action<int,string,double> measure=null,Action<int,int> identify=null,ListenCapture.Samples reference=null,Api contextApiOverride=null) {
         this.settings=settings;this.target=target;source=PairLanguage.ListenSource(settings.ListenSourceLanguage);
         this.ui=ui;this.api=api;this.state=state;this.display=display;this.measure=measure;this.identify=identify;
-        this.reference=reference;
+        this.reference=reference;this.contextApiOverride=contextApiOverride;
         translationConditions=PairCondition.Read(settings);
         glossaries=settings.ActiveGlossaries;
     }
@@ -126,7 +138,8 @@ internal sealed class ListenSession {
     }
     // Replay feeds decoded audio through the same detector, recognition, and translation.
     // On a finite input, finish work already queued instead of treating EOF as a user stop.
-    internal async Task Run(Action<ListenCapture.Samples,CancellationToken> input,Action<int,double,double,string> boundary) {
+    internal async Task Run(Action<ListenCapture.Samples,CancellationToken> input,Action<int,double,double,string> boundary,
+        Action<int,byte[]> replayClip=null) {
         var token=stop.Token;
         try {
             var worker=Task.Run(()=>Recognize(token));
@@ -136,7 +149,7 @@ internal sealed class ListenSession {
             Exception captureError=null;
             try {await Task.Run(()=>{
                 if(input==null) Capture(token);
-                else CaptureSamples(input,token,boundary,true);
+                else CaptureSamples(input,token,boundary,true,replayClip);
             }).ConfigureAwait(false);}
             catch(Exception ex) {captureError=ex;}
             if(input==null||captureError!=null) Stop();
@@ -144,6 +157,8 @@ internal sealed class ListenSession {
             await Task.WhenAll(worker,translator).ConfigureAwait(false);
             if(captureError!=null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captureError).Throw();
         } finally {
+            lock(speakerLifetime) if(speakerModel!=null) speakerModel.Dispose();
+            if(contextApi!=null) contextApi.Dispose();
             queue.Dispose();
             translations.Dispose();
             lock(lifetime) {disposed=true;stop.Dispose();}
@@ -152,12 +167,18 @@ internal sealed class ListenSession {
     void StopOnWorkerFailure(Task worker) {
         worker.ContinueWith(t=>Stop(),CancellationToken.None,TaskContinuationOptions.OnlyOnFaulted,TaskScheduler.Default);
     }
-    void Enqueue(byte[] wave,bool overlap) {
-        var clip=new Clip(wave,overlap,++nextClip);
-        if(queue.TryAdd(clip)) return;
-        Clip older;
-        if(queue.TryTake(out older)&&measure!=null) measure(older.Number,"recognition_queue_full",older.Age);
-        queue.TryAdd(clip);
+    void Enqueue(byte[] wave,bool overlap,int stream,ListenOriginalClip original) {
+        lock(retryGate) {
+            var clip=new Clip(wave,overlap,++nextClip,stream,original);
+            if(!queue.TryAdd(clip)) {
+                Clip older;
+                if(queue.TryTake(out older)&&measure!=null) measure(older.Number,"recognition_queue_full",older.Age);
+                queue.TryAdd(clip);
+            }
+            // A blank result can be retried during a gap. Once new audio is
+            // waiting, the next real utterance needs the recognition slot.
+            if(idleRetry!=null) idleRetry.Cancel();
+        }
     }
     internal static void FollowSource(Settings settings,ListenSignal signal,
         Action<int,string,CancellationToken> connect,CancellationToken token) {
@@ -197,7 +218,7 @@ internal sealed class ListenSession {
             },()=>Signal.Reset(ListenSignalPhase.Connected),end),ct),token);
     }
     void CaptureSamples(Action<ListenCapture.Samples,CancellationToken> input,CancellationToken token,
-        Action<int,double,double,string> boundary=null,bool finish=false) {
+        Action<int,double,double,string> boundary=null,bool finish=false,Action<int,byte[]> replayClip=null) {
         ListenVad detector;
         try {detector=new ListenVad();}
         catch(Exception ex) {throw new InvalidOperationException(ui.Get("listenDetectorError"),ex);}
@@ -207,9 +228,17 @@ internal sealed class ListenSession {
             catch(InvalidOperationException) {}
             catch(System.ComponentModel.Win32Exception) {}
             catch(System.IO.IOException) {}
-            using(enhancement) {
-                var splitter=new ListenSegments((wave,overlap)=>{if(!token.IsCancellationRequested) Enqueue(wave,overlap);},vad.Evaluate,
-                    boundary==null?(Action<double,double,string>)null:(at,pause,reason)=>boundary(nextClip+1,at,pause,reason),enhancement);
+            using(enhancement)
+            using(var turnReview=settings.ListenSpeakers?new ListenTurnReview():null) {
+                int stream=Interlocked.Increment(ref captureStream);
+                var splitter=new ListenSegments((wave,overlap,originalWave)=>{
+                    if(token.IsCancellationRequested) return;
+                    if(replayClip!=null) replayClip(nextClip+1,wave);
+                    Enqueue(wave,overlap,stream,originalWave);
+                },vad.Evaluate,
+                    boundary==null?(Action<double,double,string>)null:(at,pause,reason)=>boundary(nextClip+1,at,pause,reason),enhancement,
+                    settings.ListenSpeakers?(Func<float[],float[],bool>)ChangesSpeaker:null,true,
+                    turnReview==null?(Func<float[],int,bool>)null:turnReview.SameSpeaker);
                 input(splitter.Feed,token);
                 if(finish&&!token.IsCancellationRequested)splitter.Finish();
             }
@@ -217,7 +246,9 @@ internal sealed class ListenSession {
     }
     async Task Recognize(CancellationToken token) {
         string prior=null;
-        int previous=0;
+        Clip previous=null;
+        byte[] previousInput=null;
+        Task contextWork=Task.FromResult(0);
         try {
             foreach(var clip in queue.GetConsumingEnumerable(token)) {
                 if(clip.Age>MaxQueueAgeSeconds) {
@@ -226,13 +257,34 @@ internal sealed class ListenSession {
                 }
                 try {
                     string original;
+                    byte[] primary=clip.Wave;
+                    bool firstPass=false;
                     double began=clip.Age;
                     if(measure!=null) measure(clip.Number,"recognition_queue",began);
                     using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
                         timeout.CancelAfter(12000);
-                        original=await api.Transcribe(settings,clip.Wave,ui,timeout.Token,source,allowEmpty:true).ConfigureAwait(false);
-                        if(original.Length==0&&queue.Count==0&&clip.Age<2&&clip.Wave.Length>=WaveHeaderSize+PcmBytesPerSecond)
-                            original=await RetryEmptyRecognition(clip,timeout.Token).ConfigureAwait(false);
+                        var raw=clip.Original==null||clip.Original.NeedsContext?null:clip.Original.Wave;
+                        bool originalFirst=source==null&&clip.Original!=null&&clip.Original.PreferInAuto;
+                        if(originalFirst&&measure!=null) measure(clip.Number,"recognition_original_input",clip.Age);
+                        if(originalFirst) primary=raw;
+                        original=await api.Transcribe(settings,primary,ui,timeout.Token,source,allowEmpty:true).ConfigureAwait(false);
+                        bool mismatch=original.Length!=0&&source!=null&&!Api.CouldBeListeningLanguage(original,source);
+                        firstPass=original.Length!=0&&!mismatch;
+                        if(queue.Count==0&&clip.Age<2) {
+                            if(contextWork.IsCompleted&&source==null&&original.Length==0&&
+                                CanUseContext(clip,previous,previousInput,prior)) {
+                                await contextWork.ConfigureAwait(false);
+                                var context=prior;
+                                var input=previousInput;
+                                contextWork=Task.Run(()=>RecoverWithContext(clip,input,context,token));
+                                continue;
+                            }
+                            var retry=RecognitionRetryWave(clip.Wave,raw,original.Length==0,mismatch);
+                            if(retry!=null) {
+                                string recovered=await RetryRecognition(clip,retry,retry==raw,timeout.Token).ConfigureAwait(false);
+                                if(recovered.Length>0) original=recovered;
+                            }
+                        }
                     }
                     if(measure!=null) measure(clip.Number,original.Length==0?"recognition_empty":"recognition_request",
                         original.Length==0?clip.Age:clip.Age-began);
@@ -241,8 +293,8 @@ internal sealed class ListenSession {
                         if(measure!=null) measure(clip.Number,"language_filtered",clip.Age);
                         continue;
                     }
-                    if(clip.Overlap&&previous==clip.Number-1) original=RemoveOverlap(prior,original);
-                    prior=original;previous=clip.Number;
+                    if(clip.Overlap&&previous!=null&&previous.Number==clip.Number-1) original=RemoveOverlap(prior,original);
+                    prior=original;previous=clip;previousInput=firstPass&&!clip.Overlap?primary:null;
                     if(String.IsNullOrWhiteSpace(original)) continue;
                     token.ThrowIfCancellationRequested();
                     var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,target,sourceLanguage:source==null?"":source.Code);
@@ -267,8 +319,8 @@ internal sealed class ListenSession {
         } catch(OperationCanceledException) {if(!token.IsCancellationRequested) throw;}
         finally {
             translations.CompleteAdding();
+            contextWork.GetAwaiter().GetResult();
             lastSpeaker.GetAwaiter().GetResult();
-            if(speakerModel!=null) speakerModel.Dispose();
         }
     }
     Line PublishOriginal(Line line,Task<int> speaker,CancellationToken token) {
@@ -286,37 +338,147 @@ internal sealed class ListenSession {
         }
         lastSpeaker=lastSpeaker.ContinueWith(previous=>{
             try {
-                if(token.IsCancellationRequested||speakerFailed) return ListenSpeakers.Unknown;
-                if(speakerModel==null) speakerModel=new ListenSpeakers();
+                if(token.IsCancellationRequested) return ListenSpeakers.Unknown;
+                var model=GetSpeakerModel();
+                if(model==null) return ListenSpeakers.Unknown;
                 double began=clip.Age;
-                int speaker=speakerModel.Identify(clip.Wave);
+                int speaker=model.Identify(clip.Wave);
                 if(measure!=null) measure(clip.Number,"speaker_analysis",clip.Age-began);
                 return speaker;
             } catch(Exception) {
-                speakerFailed=true;
+                lock(speakerLifetime) speakerFailed=true;
                 if(measure!=null) measure(clip.Number,"speaker_unavailable",clip.Age);
                 return ListenSpeakers.Unknown;
             } finally {Interlocked.Decrement(ref pendingSpeakers);}
         },CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default);
         return lastSpeaker;
     }
+    ListenSpeakers GetSpeakerModel() {
+        lock(speakerLifetime) {
+            if(speakerFailed) return null;
+            try {
+                if(speakerModel==null) speakerModel=new ListenSpeakers();
+                return speakerModel;
+            } catch(Exception) {
+                speakerFailed=true;
+                return null;
+            }
+        }
+    }
+    bool ChangesSpeaker(float[] before,float[] after) {
+        try {
+            var model=GetSpeakerModel();
+            return model!=null&&model.Changes(before,after);
+        } catch(Exception) {
+            lock(speakerLifetime) speakerFailed=true;
+            return false;
+        }
+    }
     async void CompleteSpeakerAnalysis(int number,Task<int> result,CancellationToken token) {
         int speaker=await result.ConfigureAwait(false);
         if(speaker!=ListenSpeakers.Unknown&&!token.IsCancellationRequested) identify(number,speaker);
     }
-    async Task<string> RetryEmptyRecognition(Clip clip,CancellationToken token) {
-        if(measure!=null) measure(clip.Number,"recognition_retry",clip.Age);
-        using(var budget=CancellationTokenSource.CreateLinkedTokenSource(token)) {
-            budget.CancelAfter(1500);
+    internal static byte[] RecognitionRetryWave(byte[] enhanced,byte[] original,bool empty,bool mismatch) {
+        if(mismatch) return original;
+        if(!empty) return null;
+        return enhanced.Length>=WaveHeaderSize+PcmBytesPerSecond?enhanced:original;
+    }
+    static bool CanUseContext(Clip clip,Clip previous,byte[] previousInput,string text) {
+        return clip.Original!=null&&clip.Original.NeedsContext&&!clip.Overlap&&previous!=null&&
+            clip.Number==previous.Number+1&&clip.Stream==previous.Stream&&
+            (clip.Time-previous.Time)/(double)Stopwatch.Frequency<=2.25&&previousInput!=null&&
+            previousInput.Length<=WaveHeaderSize+PcmBytesPerSecond*9/2&&
+            IsLatinContext(text)&&contextualWords.Matches(text).Count>=4;
+    }
+    static bool IsLatinContext(string text) {
+        if(String.IsNullOrWhiteSpace(text)) return false;
+        foreach(char c in text) if(c>127&&Char.IsLetter(c)) return false;
+        return true;
+    }
+    internal static byte[] JoinRecognitionContext(byte[] previous,byte[] current) {
+        const int pause=PcmBytesPerSecond*280/1000,tail=PcmBytesPerSecond/2;
+        int left=previous.Length-WaveHeaderSize,right=current.Length-WaveHeaderSize;
+        var pcm=new byte[left+pause+right+tail];
+        Buffer.BlockCopy(previous,WaveHeaderSize,pcm,0,left);
+        Buffer.BlockCopy(current,WaveHeaderSize,pcm,left+pause,right);
+        return Recorder.Wav(pcm,ListenSegments.SampleRate);
+    }
+    internal static string ReadNewContextText(string previous,string result) {
+        if(!IsLatinContext(previous)||!IsLatinContext(result)) return "";
+        var expected=contextualWords.Matches(previous.Replace('’','\''));
+        var actual=contextualWords.Matches(result.Replace('’','\''));
+        if(expected.Count<4||actual.Count<=expected.Count||actual.Count-expected.Count>12) return "";
+        for(int i=0;i<expected.Count;i++)
+            if(!String.Equals(expected[i].Value,actual[i].Value,StringComparison.OrdinalIgnoreCase)) return "";
+        return result.Substring(actual[expected.Count].Index).Trim();
+    }
+    async Task RecoverWithContext(Clip clip,byte[] previousInput,string context,CancellationToken token) {
+        double began=clip.Age;
+        string original="";
+        double decoded=0;
+        try {
+            if(token.IsCancellationRequested||clip.Stream!=Volatile.Read(ref captureStream)) return;
+            // Use a separate connection pool so this retry cannot occupy a live request slot.
+            var service=contextApiOverride??(contextApi??(contextApi=new Api()));
+            using(var recognition=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                recognition.CancelAfter(1500);
+                if(measure!=null) measure(clip.Number,"recognition_retry_context",clip.Age);
+                var wave=JoinRecognitionContext(previousInput,clip.Original.Wave);
+                var combined=await service.Transcribe(settings,wave,ui,recognition.Token,allowEmpty:true).ConfigureAwait(false);
+                original=ReadNewContextText(context,combined);
+            }
+            if(original.Length==0) return;
+            decoded=clip.Age;
+            if(measure!=null) measure(clip.Number,"recognition_recovered",decoded);
+            string translation="";
+            LineState lineState=LineState.Failed;
             try {
-                string result=await api.Transcribe(settings,PadRecognitionWave(clip.Wave),ui,budget.Token,source,
+                using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                    deadline.CancelAfter(4000);
+                    translation=await service.TranslateIncoming(settings,original,target,ui,deadline.Token,null,
+                        Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries)).ConfigureAwait(false)??"";
+                    lineState=String.IsNullOrWhiteSpace(translation)?LineState.NoTranslation:LineState.Translated;
+                }
+            } catch(Exception) {if(token.IsCancellationRequested) return;}
+            lock(retryGate) {
+                if(token.IsCancellationRequested||clip.Stream!=Volatile.Read(ref captureStream)) return;
+                bool historyOnly=clip.Number<nextClip;
+                if(measure!=null) measure(clip.Number,historyOnly?"recognition_context_history":"recognition_context_live",clip.Age);
+                display(new Line(clip.Number,clip.ReceivedAt,original,decoded,target,translation,clip.Age,lineState,
+                    settings.ListenSpeakers?ListenSpeakers.Unknown:ListenSpeakers.Disabled,recovered:true,historyOnly:historyOnly));
+            }
+        } catch(Exception) {
+            if(!token.IsCancellationRequested&&measure!=null) measure(clip.Number,"recognition_retry_failed",clip.Age);
+        } finally {
+            if(!token.IsCancellationRequested&&measure!=null) measure(clip.Number,
+                original.Length==0?"recognition_empty":"recognition_request",original.Length==0?clip.Age:decoded-began);
+        }
+    }
+    async Task<string> RetryRecognition(Clip clip,byte[] wave,bool usingOriginal,CancellationToken token) {
+        using(var budget=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+            lock(retryGate) {
+                if(queue.Count!=0||token.IsCancellationRequested) return "";
+                idleRetry=budget;
+            }
+            try {
+                if(measure!=null) measure(clip.Number,"recognition_retry",clip.Age);
+                if(usingOriginal&&measure!=null) measure(clip.Number,"recognition_retry_original",clip.Age);
+                budget.CancelAfter(1500);
+                string result=await api.Transcribe(settings,PadRecognitionWave(wave),ui,budget.Token,source,
                     allowEmpty:true).ConfigureAwait(false);
+                if(result.Length!=0&&!Api.CouldBeListeningLanguage(result,source)) return "";
                 if(result.Length>0&&measure!=null) measure(clip.Number,"recognition_recovered",clip.Age);
                 return result;
+            } catch(OperationCanceledException) {
+                token.ThrowIfCancellationRequested();
+                if(measure!=null) measure(clip.Number,queue.Count==0?"recognition_retry_failed":"recognition_retry_yielded",clip.Age);
+                return "";
             } catch(Exception) {
                 token.ThrowIfCancellationRequested();
                 if(measure!=null) measure(clip.Number,"recognition_retry_failed",clip.Age);
                 return "";
+            } finally {
+                lock(retryGate) idleRetry=null;
             }
         }
     }

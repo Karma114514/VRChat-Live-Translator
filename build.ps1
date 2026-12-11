@@ -33,7 +33,7 @@ if ($ListenCheck) {
 $exe = Join-Path $output 'VRChatTranslator.exe'
 $sources = @('AssemblyInfo.cs', 'Core.cs', 'Audio.cs', 'Screenshot.cs', 'Speech.cs', 'QuickSetup.cs',
     'InterfaceText.cs', 'DesktopTheme.cs', 'Motion.cs', 'MotionPicker.cs', 'ThemeControls.cs', 'ThemeScrolling.cs', 'ScreenSnipRegion.cs', 'PairTranslation.cs', 'PairSetup.cs', 'PairServiceChecks.cs', 'PairWindow.cs', 'PairToolDrawer.cs', 'PairTranslationDrawer.cs',
-    'PairRecording.cs', 'PairReadAloud.cs', 'PairVoiceSend.cs', 'VoiceRender.cs', 'VoiceCableSetup.cs', 'PairScreenshot.cs', 'PairChatbox.cs', 'PairConditions.cs', 'PairGlossary.cs', 'GlossaryResearch.cs', 'PairGlossaryWindow.cs', 'PairReply.cs', 'VrcChatbox.cs', 'ListenCapture.cs', 'ListenSegments.cs', 'ListenSession.cs', 'ListenVad.cs', 'ListenSpeakers.cs',
+    'PairRecording.cs', 'PairReadAloud.cs', 'PairVoiceSend.cs', 'VoiceRender.cs', 'VoiceCableSetup.cs', 'PairScreenshot.cs', 'PairChatbox.cs', 'PairConditions.cs', 'PairGlossary.cs', 'GlossaryResearch.cs', 'PairGlossaryWindow.cs', 'PairReply.cs', 'VrcChatbox.cs', 'ListenCapture.cs', 'ListenSegments.cs', 'ListenSession.cs', 'ListenVad.cs', 'ListenSpeakers.cs', 'ListenTurnReview.cs',
     'PairListening.cs', 'PairHistory.cs', 'VrRuntime.cs', 'VrOverlayTexture.cs', 'VrMirrorTexture.cs', 'VrCaptureGeometry.cs', 'VrGameWindow.cs',
     'VrOverlay.cs', 'VrCaptureCalibration.cs', 'VrCaptureGuide.cs', 'VrCapturePanel.cs', 'VrCaptureReader.cs', 'VrCaptureCue.cs', 'VrScreenshotLayout.cs', 'VrHistory.cs', 'VrHistoryPanel.cs', 'VrOptions.cs',
     'OvrRecordingBinding.cs', 'OvrShortcutWindow.cs', 'PairControllerShortcuts.cs', 'PairDesktopShortcuts.cs', 'PairSituation.cs', 'PairReadings.cs', 'App.cs') |
@@ -67,6 +67,8 @@ $resources += @('actions.json','touch-grip.json') | ForEach-Object {
 }
 foreach ($asset in @{
     'VRCTranslate.Listen.Model'='silero-v6.2.onnx'
+    'VRCTranslate.Listen.TurnModel'='pyannote-segmentation-3.0.int8.onnx'
+    'VRCTranslate.Listen.TurnModelLicense'='Pyannote-LICENSE.txt'
     'VRCTranslate.Listen.Enhancement'='gtcrn-simple.onnx'
     'VRCTranslate.Listen.EnhancementLicense'='GTCRN-LICENSE.txt'
     'VRCTranslate.Listen.Runtime'='onnxruntime-x64.dll.gz'

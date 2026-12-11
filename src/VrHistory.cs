@@ -19,17 +19,18 @@ internal sealed class VrHistoryEntry {
     internal readonly VrCaptureResult Screenshot;
     internal readonly bool Favorite;
     internal readonly bool Sent;
+    internal readonly bool HistoryOnly;
     internal readonly string FavoriteFile;
 
     internal VrHistoryEntry(int id,VrHistorySource source,string original,string translation,
         int generation=0,int number=0,ListenSession.LineState state=ListenSession.LineState.Translated,int speaker=ListenSpeakers.Disabled,
         string alias="",VrCaptureResult screenshot=null,bool favorite=false,string favoriteFile=null,
-        string originalLanguage="",string translationLanguage="",bool sent=false) {
+        string originalLanguage="",string translationLanguage="",bool sent=false,bool historyOnly=false) {
         Id=id;Source=source;Original=original;Translation=translation;
         ListenGeneration=generation;ListenNumber=number;ListenState=state;Speaker=speaker;SpeakerAlias=alias;
         OriginalLanguage=originalLanguage??"";
         TranslationLanguage=translationLanguage??"";
-        Screenshot=screenshot;Favorite=favorite;FavoriteFile=favoriteFile;Sent=sent;
+        Screenshot=screenshot;Favorite=favorite;FavoriteFile=favoriteFile;Sent=sent;HistoryOnly=historyOnly;
     }
     internal VrHistoryEntry AsSent() {
         return new VrHistoryEntry(Id,Source,Original,Translation,originalLanguage:OriginalLanguage,
@@ -41,11 +42,11 @@ internal sealed class VrHistoryEntry {
     }
     internal VrHistoryEntry WithListeningResult(string translation,ListenSession.LineState state) {
         return new VrHistoryEntry(Id,Source,Original,translation,ListenGeneration,ListenNumber,state,Speaker,SpeakerAlias,
-            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage);
+            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage,historyOnly:HistoryOnly);
     }
     internal VrHistoryEntry WithSpeaker(int speaker,string alias) {
         return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,speaker,alias,
-            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage);
+            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage,historyOnly:HistoryOnly);
     }
     internal string TranslationText(InterfaceText ui) {
         if(Source!=VrHistorySource.Listening||ListenState==ListenSession.LineState.Translated) return Translation;
@@ -202,9 +203,12 @@ internal sealed class VrHistory {
             if(entry.ListenState==line.State&&entry.Translation==line.Translation) return;
             entries[index]=entry.WithListeningResult(line.Translation,line.State);
             NotifyChanged();
-        } else if(line.State==ListenSession.LineState.Pending&&!string.IsNullOrWhiteSpace(line.Original)) {
+        } else if((line.State==ListenSession.LineState.Pending||line.Recovered)&&!string.IsNullOrWhiteSpace(line.Original)) {
+            int newer=line.HistoryOnly?entries.FindLastIndex(item=>item.Source==VrHistorySource.Listening&&
+                item.ListenGeneration==generation&&item.ListenNumber>line.Number):-1;
             Add(new VrHistoryEntry(++nextId,VrHistorySource.Listening,line.Original,line.Translation,generation,line.Number,line.State,
-                line.Speaker,line.SpeakerAlias,originalLanguage:line.SourceLanguage,translationLanguage:line.Target==null?"":line.Target.Code));
+                line.Speaker,line.SpeakerAlias,originalLanguage:line.SourceLanguage,translationLanguage:line.Target==null?"":line.Target.Code,
+                historyOnly:line.HistoryOnly),newer<0?-1:newer+1);
         }
     }
     internal void UpdateListeningSpeaker(int generation,int number,int speaker,string alias) {
@@ -233,10 +237,12 @@ internal sealed class VrHistory {
         }
         if(changed) NotifyChanged();
     }
-    void Add(VrHistoryEntry entry) {
+    void Add(VrHistoryEntry entry,int index=-1) {
+        if(index<0) index=entries.FindIndex(item=>!item.Favorite);
+        if(index<0) index=entries.Count;
+        if(index>=Limit) return;
         if(entries.Count==Limit) entries.RemoveAt(Limit-1);
-        int index=entries.FindIndex(item=>!item.Favorite);
-        entries.Insert(index<0?entries.Count:index,entry);
+        entries.Insert(index,entry);
         long imageBytes=0;
         for(int i=0;i<entries.Count;i++) {
             var screenshot=entries[i].Screenshot;

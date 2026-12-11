@@ -78,9 +78,14 @@ internal static class ProtocolTests {
         CheckListenSignal();
         CheckListeningProcessSelection();
         CheckListeningBoundaries();
+        CheckNearPauseSpeakerSplit();
         CheckSpeechEnhancement();
         await CheckListeningRecovery();
+        await CheckListeningRetryPriority();
+        await CheckListeningContextPriority();
         CheckVrListeningCaptions();
+        CheckVrListeningCaptionQueue();
+        CheckListeningBackfillHistory();
         CheckVrHistory();
         CheckChatbox();
         await CheckStella();
@@ -209,6 +214,68 @@ internal static class ProtocolTests {
         Check(events.Acknowledgements==1,"The overlay acknowledges shutdown through the matching OpenVR interface");
     }
 
+    static void CheckNearPauseSpeakerSplit() {
+        var cases=new[] {
+            new {Alternate=false,Pause=9,Floor=0,Split=false},
+            new {Alternate=true,Pause=9,Floor=0,Split=true},
+            new {Alternate=true,Pause=3,Floor=0,Split=true},
+            new {Alternate=true,Pause=3,Floor=12,Split=false}
+        };
+        foreach(var scenario in cases) {
+            var clips=new List<byte[]>();
+            var reasons=new List<string>();
+            var a=Enumerable.Repeat((short)3500,ListenSegments.Frame).ToArray();
+            var b=scenario.Alternate?Enumerable.Repeat((short)-3500,ListenSegments.Frame).ToArray():a;
+            var splitter=new ListenSegments((wave,overlap)=>clips.Add(wave),frame=>Math.Abs((int)frame[0])>scenario.Floor?1:0,
+                (end,pause,reason)=>reasons.Add(reason),speakerChanged:(left,right)=>Math.Sign(left[0])!=Math.Sign(right[0]));
+            var leftFrames=a.Select(sample=>sample/32768f).ToArray();
+            var rightFrames=b.Select(sample=>sample/32768f).ToArray();
+            var gap=Enumerable.Repeat(scenario.Floor/32768f,ListenSegments.Frame).ToArray();
+            var silence=new float[ListenSegments.Frame];
+            for(int i=0;i<50;i++) splitter.Feed(leftFrames,leftFrames.Length,ListenSegments.SampleRate);
+            for(int i=0;i<scenario.Pause;i++) splitter.Feed(gap,gap.Length,ListenSegments.SampleRate);
+            for(int i=0;i<50;i++) splitter.Feed(rightFrames,rightFrames.Length,ListenSegments.SampleRate);
+            for(int i=0;i<23;i++) splitter.Feed(silence,silence.Length,ListenSegments.SampleRate);
+            splitter.Finish();
+            if(scenario.Split) Check(clips.Count==2&&reasons[0]=="speaker-change"&&
+                BitConverter.ToInt16(clips[0],44)>0&&BitConverter.ToInt16(clips[1],44+10*ListenSegments.Frame*2)<0,
+                "A confirmed input change after "+scenario.Pause+" quiet frames keeps both speakers' voiced frames");
+            else Check(clips.Count==1&&reasons[0]=="pause",
+                scenario.Alternate?"A shallow three-frame valley does not cause an early speaker cut":
+                    "A normal short pause in the same voice does not cause an extra segmentation");
+        }
+    }
+
+    static void CheckVrListeningCaptionQueue() {
+        var ui=new InterfaceText("zh-Hans");
+        var start=DateTime.Now;
+        var target=PairLanguage.Get("zh-Hans");
+        var queue=new VrListeningCaptionQueue();
+        var entries=new List<ListenSession.Line> {
+            new ListenSession.Line(1,start,"one",.3,target,speaker:ListenSpeakers.Unknown)
+        };
+        var first=queue.Select(entries,10,0,0,start.AddMilliseconds(300));
+        Check(first.Number==1&&first.Speaker==ListenSpeakers.Unknown,
+            "Bilingual HUD can show a recognized original with no known speaker or finished translation");
+        entries[0]=entries[0].WithSpeaker(1).WithResult("一",.6,ListenSession.LineState.Translated);
+        entries.Add(new ListenSession.Line(2,start.AddMilliseconds(350),"two",.2,target,"二",.5,ListenSession.LineState.Translated,speaker:2));
+        entries.Add(new ListenSession.Line(3,start.AddMilliseconds(800),"three",.2,target,"三",.5,ListenSession.LineState.Translated,speaker:1));
+        var enriched=queue.Select(entries,10,0,850,start.AddMilliseconds(1150));
+        Check(enriched.Number==1&&enriched.Speaker==1&&enriched.Translation=="一"&&
+            ListenSpeakers.Caption(1,ui).Contains("1"),
+            "Speaker and translation results update the original caption in place");
+        Check(queue.Select(entries,10,0,1250,start.AddMilliseconds(1550)).Number==2&&
+            queue.Select(entries,10,0,2520,start.AddMilliseconds(2820)).Number==3,
+            "Fast replies enter the VR HUD in order without a newer result skipping the middle caption");
+        queue.Reset();
+        entries[0]=new ListenSession.Line(1,start,"one",.3,target);
+        Check(queue.Select(entries,11,1,0,start).Number==2,
+            "Translation-only display waits for an actual translation instead of showing raw text");
+        queue.Reset();
+        Check(queue.Select(entries,12,0,10000,start.AddSeconds(20))==null,
+            "Expired lines are retained in history instead of replaying as fresh HUD captions");
+    }
+
     static void CheckListeningProcessSelection() {
         var start=new DateTime(2026,1,1);
         var processes=new Dictionary<int,ListenCapture.ProcessCandidate> {
@@ -294,7 +361,7 @@ internal static class ProtocolTests {
         Check(history.Entries[0].Id==originalId&&history.Entries[0].Caption(ui)=="小林"&&
             history.Entries[0].Translation=="你好","Speaker labels and aliases survive a late translation without changing the message");
         history.UpdateListening(2,source.WithSpeaker(2));
-        Check(history.Entries[0].Caption(ui)=="说话人 B"&&history.Entries[1].Caption(ui)=="小林",
+        Check(history.Entries[0].Caption(ui)=="说话人 2"&&history.Entries[1].Caption(ui)=="小林",
             "Speaker aliases are scoped to the current listening session");
         var options=new Settings {VoiceSendOutput="audio-a",ListenSpeakers=false,ListenMode="device",ListenDevice="audio-a"};
         var restored=options.Clone();
@@ -414,18 +481,8 @@ internal static class ProtocolTests {
         var settings=new Settings {ListenSourceLanguage="ja"};
         settings.Recognition=QuickPresets.DeepSeek(1,"test");
         settings.Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","test-model","");
-        var sample=QuickPresets.Fixture("wav");
-        var audio=new List<float>();
-        int rate=BitConverter.ToInt32(sample,24);
-        for(int at=12;at+8<=sample.Length;) {
-            int length=BitConverter.ToInt32(sample,at+4);
-            if(Encoding.ASCII.GetString(sample,at,4)=="data") {
-                for(int i=0;i<length;i+=2) audio.Add(BitConverter.ToInt16(sample,at+8+i)/32768f);
-                break;
-            }
-            at+=8+length+(length&1);
-        }
-        var clip=audio.Concat(new float[rate]).ToArray();
+        int rate;
+        var clip=ListeningFixture(out rate);
         using(var api=new Api(handler)) {
             var session=new ListenSession(settings,PairLanguage.Get("zh-Hans"),new InterfaceText("en"),api,message=>{},heard.Enqueue);
             await session.Run((feed,token)=>{
@@ -437,6 +494,20 @@ internal static class ProtocolTests {
             displayed.Select(line=>line.State).SequenceEqual(new[]{ListenSession.LineState.Pending,ListenSession.LineState.Translated})&&
             displayed.All(line=>line.Original=="今日は遊びに行こう")&&displayed[1].Translation=="今天一起去玩吧",
             "A fixed Japanese listening session publishes neither the Arabic nor the Chinese transcript to captions or history");
+    }
+    static float[] ListeningFixture(out int rate) {
+        var sample=QuickPresets.Fixture("wav");
+        rate=BitConverter.ToInt32(sample,24);
+        for(int at=12;at+8<=sample.Length;) {
+            int length=BitConverter.ToInt32(sample,at+4);
+            if(Encoding.ASCII.GetString(sample,at,4)=="data") {
+                var samples=new float[length/2+rate];
+                for(int i=0;i<length/2;i++) samples[i]=BitConverter.ToInt16(sample,at+8+i*2)/32768f;
+                return samples;
+            }
+            at+=8+length+(length&1);
+        }
+        throw new InvalidOperationException("Missing listening fixture audio.");
     }
     sealed class MixedListenReply : HttpMessageHandler {
         int recognized,checkedLanguage;
@@ -544,6 +615,31 @@ internal static class ProtocolTests {
             padded.Skip(44+leading).Take(samples.Length).SequenceEqual(samples)&&
             padded.Skip(44+leading+samples.Length).All(x=>x==0),
             "Recognition recovery pads 300 ms before and 500 ms after the original PCM without editing it");
+        var shortSpeech=Recorder.Wav(new byte[rate],rate);
+        var originalSpeech=Recorder.Wav(new byte[rate+2],rate);
+        var normalSpeech=Recorder.Wav(new byte[rate*2],rate);
+        Check(ListenSession.RecognitionRetryWave(shortSpeech,originalSpeech,true,false)==originalSpeech&&
+            ListenSession.RecognitionRetryWave(shortSpeech,null,true,false)==null,
+            "A subsecond empty result retries only when there is a qualified original clip");
+        Check(ListenSession.RecognitionRetryWave(normalSpeech,originalSpeech,true,false)==normalSpeech&&
+            ListenSession.RecognitionRetryWave(normalSpeech,originalSpeech,false,true)==originalSpeech&&
+            ListenSession.RecognitionRetryWave(normalSpeech,originalSpeech,false,false)==null,
+            "Normal silent retries stay intact and only a fixed-language mismatch can retry a nonempty transcript");
+        const string previous="There we go. Thank you.";
+        Check(ListenSession.ReadNewContextText(previous,"There we go, thank you. Hello!")=="Hello!"&&
+            ListenSession.ReadNewContextText(previous,"There we go, thank you.")==""&&
+            ListenSession.ReadNewContextText(previous,"There we go. Thanks. Hello!")=="",
+            "Context recovery emits only the new words after an independently verified full prefix");
+        Check(ListenSession.ReadNewContextText("I can't hear you.","I can’t hear you. Back, back.")=="Back, back."&&
+            ListenSession.ReadNewContextText(previous,"There we go. Thank you. 你好。")==""&&
+            ListenSession.ReadNewContextText("See you.","See you. Hello.")=="",
+            "Context recovery handles apostrophes without guessing a language or trusting a weak prefix");
+        var joined=ListenSession.JoinRecognitionContext(Recorder.Wav(samples,rate),Recorder.Wav(new byte[]{5,6},rate));
+        const int contextPause=rate*2*280/1000;
+        Check(BitConverter.ToInt32(joined,40)==samples.Length+contextPause+2+trailing&&
+            joined.Skip(44).Take(samples.Length).SequenceEqual(samples)&&joined.Skip(44+samples.Length).Take(contextPause).All(x=>x==0)&&
+            joined.Skip(44+samples.Length+contextPause).Take(2).SequenceEqual(new byte[]{5,6}),
+            "Context audio keeps exact clips in chronological order with a fixed silent separator");
         var configuration=new Settings{Recognition=Profile("http://127.0.0.1:9000/v1/audio/transcriptions","asr-model","")};
         var ui=new InterfaceText("en");
         var handler=new EmptyAsrHandler();
@@ -561,6 +657,140 @@ internal static class ProtocolTests {
         internal string Response="{\"text\":\"   \"}";
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(Response)});
+        }
+    }
+    static async Task CheckListeningRetryPriority() {
+        int rate;
+        var clip=ListeningFixture(out rate);
+        var phrase=clip.Take(Array.FindLastIndex(clip,sample=>Math.Abs(sample)>.002f)+1).ToArray();
+        clip=phrase.Concat(new float[rate/8]).Concat(phrase).Concat(new float[rate]).ToArray();
+        foreach(bool newSpeech in new[]{false,true}) {
+            var handler=new ListeningRetryBurst(newSpeech);
+            var heard=new System.Collections.Concurrent.ConcurrentQueue<ListenSession.Line>();
+            var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var settings=new Settings {
+                Recognition=Profile("http://127.0.0.1:9000/v1/audio/transcriptions","test-model",""),
+                Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","test-model","")
+            };
+            using(var api=new Api(handler)) {
+                var session=new ListenSession(settings,PairLanguage.Get("zh-Hans"),new InterfaceText("en"),api,
+                    message=>{},heard.Enqueue,(number,kind,age)=>events.Enqueue(kind));
+                await session.Run((feed,token)=>{
+                    feed(clip,clip.Length,rate);
+                    if(!newSpeech) return;
+                    if(!handler.RetryStarted.Task.Wait(5000)) throw new InvalidOperationException("Recognition retry did not start.");
+                    feed(clip,clip.Length,rate);
+                },null);
+            }
+            string actual=newSpeech?"New spoken line":"Recovered spoken line";
+            var originals=heard.Where(x=>x.State==ListenSession.LineState.Pending).Select(x=>x.Original);
+            Check(originals.SequenceEqual(new[]{actual})&&handler.Requests==(newSpeech?3:2)&&
+                events.Contains(newSpeech?"recognition_retry_yielded":"recognition_recovered"),
+                newSpeech?"Fresh speech preempts an in-flight empty-result retry":
+                    "A retry can still recover an isolated utterance when no newer speech is waiting");
+        }
+    }
+    sealed class ListeningRetryBurst : HttpMessageHandler {
+        readonly bool newSpeech;
+        int requests;
+        internal int Requests {get {return requests;}}
+        internal readonly TaskCompletionSource<bool> RetryStarted=new TaskCompletionSource<bool>();
+        internal ListeningRetryBurst(bool newSpeech) {this.newSpeech=newSpeech;}
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            string result;
+            if(request.Content is MultipartFormDataContent) {
+                int attempt=Interlocked.Increment(ref requests);
+                if(attempt==2) {
+                    RetryStarted.TrySetResult(true);
+                    if(newSpeech) await Task.Delay(Timeout.Infinite,token).ConfigureAwait(false);
+                }
+                result=Json.Write(new{text=attempt==1?"":newSpeech?"New spoken line":"Recovered spoken line"});
+            } else {
+                result=Json.Write(new{choices=new[]{new{message=new{content="{\"lines\":[\"听到的话\"]}"}}}});
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(result)};
+        }
+    }
+    static async Task CheckListeningContextPriority() {
+        int rate;
+        var audio=ListeningFixture(out rate);
+        var heard=new System.Collections.Concurrent.ConcurrentQueue<ListenSession.Line>();
+        var live=new ContextPriorityHandler(false);
+        var background=new ContextPriorityHandler(true);
+        var first=new TaskCompletionSource<bool>();
+        var next=new TaskCompletionSource<bool>();
+        var settings=new Settings {
+            Recognition=Profile("http://127.0.0.1:9000/v1/audio/transcriptions","test-model",""),
+            Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","test-model","")
+        };
+        using(var api=new Api(live))
+        using(var retry=new Api(background)) {
+            var session=new ListenSession(settings,PairLanguage.Get("zh-Hans"),new InterfaceText("en"),api,message=>{},line=>{
+                heard.Enqueue(line);
+                if(line.Number==1&&line.State==ListenSession.LineState.Pending) first.TrySetResult(true);
+                if(line.Number==3&&line.State==ListenSession.LineState.Translated) next.TrySetResult(true);
+            },contextApiOverride:retry);
+            await session.Run((feed,token)=>{
+                feed(audio,audio.Length,rate);
+                if(!first.Task.Wait(5000)) throw new InvalidOperationException("The first clip was not recognized.");
+                feed(audio,audio.Length,rate);
+                if(!background.Started.Task.Wait(5000)) throw new InvalidOperationException("The short clip did not start context recovery.");
+                feed(audio,audio.Length,rate);
+                if(!next.Task.Wait(1200)) throw new InvalidOperationException("The new translation waited for the held recovery.");
+                background.Release.TrySetResult(true);
+            },null);
+        }
+        var completed=heard.Where(line=>line.State==ListenSession.LineState.Translated).ToArray();
+        Check(completed.Select(line=>line.Number).SequenceEqual(new[]{1,3,2})&&
+            completed[2].Recovered&&completed[2].HistoryOnly&&completed[2].Original=="Hello."&&
+            heard.Count(line=>line.Number==2)==1,
+            "New audio is recognized and translated while old recognition is held; only the recovered suffix arrives once for history");
+    }
+    sealed class ContextPriorityHandler : HttpMessageHandler {
+        readonly bool background;
+        int requests;
+        internal readonly TaskCompletionSource<bool> Started=new TaskCompletionSource<bool>(),Release=new TaskCompletionSource<bool>();
+        internal ContextPriorityHandler(bool background) {this.background=background;}
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            const string previous="Meet me by the mirror.";
+            string result;
+            if(request.Content is MultipartFormDataContent) {
+                int attempt=Interlocked.Increment(ref requests);
+                if(background) {
+                    Started.TrySetResult(true);
+                    var completed=await Task.WhenAny(Release.Task,Task.Delay(Timeout.Infinite,token)).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    result=Json.Write(new{text=previous+" Hello."});
+                } else result=Json.Write(new{text=attempt==1?previous:attempt==2?"":"A new sentence."});
+            } else result=Json.Write(new{choices=new[]{new{message=new{content="{\"lines\":[\"听到的话\"]}"}}}});
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(result)};
+        }
+    }
+    static void CheckListeningBackfillHistory() {
+        var now=DateTime.Now;
+        var language=PairLanguage.Get("zh-Hans");
+        var old=new ListenSession.Line(1,now,"First",.2,language);
+        var recovered=new ListenSession.Line(2,now,"Recovered",.6,language,"补译",1,
+            ListenSession.LineState.Translated,recovered:true,historyOnly:true);
+        var fresh=new ListenSession.Line(3,now,"Last",.2,language);
+        var desktop=new List<ListenSession.Line>();
+        var wrist=new VrHistory();
+        var queue=new VrListeningCaptionQueue();
+        foreach(var line in new[]{old,fresh,recovered,recovered}) {
+            PairWindow.UpdateIncomingListening(desktop,line);
+            wrist.UpdateListening(1,line);
+        }
+        Check(desktop.Select(line=>line.Number).SequenceEqual(new[]{1,2,3})&&
+            wrist.Entries.Select(item=>item.ListenNumber).SequenceEqual(new[]{3,2,1})&&
+            wrist.Entries[1].HistoryOnly&&wrist.Entries[1].Translation=="补译",
+            "Desktop and VR history insert the late pair in place, including duplicate delivery");
+        Check(PairWindow.SelectVrListeningLine(desktop,0,now.AddSeconds(.8))==fresh&&
+            PairWindow.SelectVrListeningLine(desktop,1,now.AddSeconds(.8))==fresh,
+            "A recovered history entry cannot replace a newer original while the newer translation is pending");
+        for(int mode=0;mode<3;mode++) {
+            queue.Reset();
+            Check(queue.Select(new[]{recovered},1,mode,0,now.AddSeconds(1))==null,
+                "A reset HUD does not replay a late recovery in listening display mode "+mode);
         }
     }
     static void CheckVrListeningCaptions() {
@@ -1851,8 +2081,14 @@ internal static class ProtocolTests {
             DesktopTheme.Current=DesktopTheme.FromId("ivory");
             using(var panel=new VrPanel(()=>config,()=>locale,()=>frame,(s,b)=>{},()=>{},()=>{},i=>{},(i,t)=>{})) {
                 panel.SaveWorkspace=change=>{change(config);return true;};
-                panel.WorkspaceVoiceAvailable=entry=>false;
-                panel.WorkspaceSend=(entry,voice)=>entry.Translation;
+                bool voiceAvailable=false;
+                var sentEntries=new List<Tuple<int,bool>>();
+                var copiedEntries=new List<Tuple<int,HistoryCopyPart>>();
+                panel.WorkspaceVoiceAvailable=entry=>voiceAvailable;
+                panel.WorkspaceSend=(entry,voice)=>{sentEntries.Add(Tuple.Create(entry.Id,voice));return "";};
+                panel.CopyHistoryPartClick=(entry,part)=>{
+                    copiedEntries.Add(Tuple.Create(entry.Id,part));return Task.FromResult("");
+                };
                 panel.History=new VrHistory();
                 render(panel.DrawFrame(frame),"首次配置");
                 Check(panel.WorkspacePageOpen,"First use opens the native single-page overlay configuration");
@@ -1884,9 +2120,11 @@ internal static class ProtocolTests {
                     "The VR toolbar drawer applies the chosen caption display mode");
                 config.ListenDisplay="both";
                 panel.DrawFrame(frame);
-                Check(!panel.WorkspaceTestClick(new Point(759,174))&&
-                    panel.WorkspaceTestTool(new Point(759,174))==locale.Get("voiceSendNoRoute"),
-                    "Skipped virtual microphone setup shows an unavailable voice control with a reason");
+                Check(panel.WorkspaceTestTool(new Point(804,135))==locale.Get("readAloud")&&
+                    panel.WorkspaceTestTool(new Point(759,135))==null&&panel.WorkspaceTestTool(new Point(714,135))==null&&
+                    panel.WorkspaceTestTool(new Point(804,174))==null&&panel.WorkspaceTestTool(new Point(759,174))==null&&
+                    panel.WorkspaceTestTool(new Point(714,174))==null,
+                    "The listening workspace keeps local playback and removes its copy and send controls");
                 panel.WorkspaceTestSelect(first);
                 AddWorkspaceHeard(panel.History,3,"回头见","またね");
                 render(panel.DrawFrame(frame),"历史聚焦");
@@ -1901,6 +2139,22 @@ internal static class ProtocolTests {
                 panel.DrawFrame(frame);
                 Check(panel.WorkspaceTestClick(new Point(777,38)),"The wrist toolbar opens the personal reply history");
                 render(panel.DrawFrame(frame),"我的回复历史");
+                Check(panel.HistoryTestClickCopy(new Point(782,133))&&panel.HistoryTestClickCopy(new Point(782,186))&&
+                    panel.HistoryTestClickCopy(new Point(731,186))&&copiedEntries.SequenceEqual(new[]{
+                        Tuple.Create(draft,HistoryCopyPart.Original),Tuple.Create(draft,HistoryCopyPart.Translation),
+                        Tuple.Create(draft,HistoryCopyPart.TranslationRomaji)}),
+                    "Reply history copies the selected original, translation and Japanese romanization");
+                var sendText=new Point(782,239);
+                var sendVoice=new Point(731,239);
+                Check(panel.HistoryTestClickSend(sendText,sendText)&&sentEntries.SequenceEqual(new[]{Tuple.Create(draft,false)}),
+                    "History text sending targets the visible personal reply, ignoring newer incoming speech");
+                Check(!panel.HistoryTestClickSend(sendText,new Point(782,436))&&sentEntries.Count==1,
+                    "A press on one reply cannot send the reply found under a different release point");
+                Check(panel.HistoryTestClickSend(sendVoice,sendVoice)&&sentEntries.Count==1,
+                    "A missing virtual cable blocks sending from reply history");
+                voiceAvailable=true;
+                Check(panel.HistoryTestClickSend(sendVoice,sendVoice)&&sentEntries.Last().Equals(Tuple.Create(draft,true)),
+                    "History voice sending targets the same reply once a voice route is available");
                 panel.OpenWorkspaceCalibration(false);
                 int direction=-1;
                 using(var ambiguity=new VrPanel(()=>config,()=>locale,()=>frame,(s,b)=>{},()=>{},()=>{},i=>direction=i,(i,t)=>{})) {
@@ -2163,7 +2417,7 @@ internal static class ProtocolTests {
             panel.DrawFrame(frame);
             panel.WorkspaceTestSettle();
             panel.DrawFrame(frame);
-            Check(panel.WorkspaceTestClick(new Point(625,195))&&panel.WorkspaceTestDetail.Contains(translation)&&
+            Check(panel.WorkspaceTestClick(new Point(715,195))&&panel.WorkspaceTestDetail.Contains(translation)&&
                 panel.WorkspaceTestDetail.EndsWith(original,StringComparison.Ordinal),
                 "Long mixed-script replies can open as exact original and translation, preserving all lines");
             panel.DrawFrame(frame);
@@ -2524,6 +2778,14 @@ internal static class ProtocolTests {
             "Japanese ruby validates exact original spans, including a multi-kanji word");
         Check(annotated[1].Spans.Length==2&&annotated[1].Romanization.Length==0&&annotated[1].Spans[0].Reading=="jīn",
             "Chinese pinyin remains separate from Japanese romanization");
+        var variants=Api.ParseReadings(Json.Read<Dictionary<string,object>>(
+            "{\"results\":[{\"side\":0,\"romanization\":\"ＫＹŌ wa!\\r\\nHANABI o MIYŌ？\"}]}"),requests);
+        Check(variants[0].Romanization=="kyo wa\nhanabi o miyo"&&
+            JapaneseRomaji.ForClipboard(variants[0].Romanization)=="kyo wa hanabi o miyo",
+            "Japanese reading keeps visual lines while clipboard romaji has only lowercase ASCII words");
+        Check(JapaneseRomaji.ForClipboard("  KON’NICHIWA, Tōkyō! 😀　n\u0303ai 101 ")=="konnichiwa tokyo nai"&&
+            JapaneseRomaji.ForClipboard("！？😀　１２３")==""&&JapaneseRomaji.ForClipboard("Ａ\ud800B")=="b",
+            "Romaji clipboard filtering handles punctuation, marks, numbers, symbols and malformed Unicode");
         var head=VrTransform.At(0,0,0);
         Check(VrGazeFade.Target(head,VrTransform.At(0,0,-.5f))==1&&VrGazeFade.Target(head,VrTransform.At(.8f,0,-.3f))==0&&
             VrGazeFade.Target(head,VrTransform.At(.3f,0,-.5f))>0&&VrGazeFade.Target(head,VrTransform.At(.3f,0,-.5f))<1&&

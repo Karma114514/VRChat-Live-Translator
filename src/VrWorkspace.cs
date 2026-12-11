@@ -595,7 +595,8 @@ internal sealed partial class VrPanel {
         if(workspaceRevision==History.Revision)return;
         var anchor=workspaceBrowsing?workspaceLines.FirstOrDefault(row=>row.Top+row.Height>workspaceScroll):null;
         var entries=History.Entries.Where(entry=>entry.Source==VrHistorySource.Listening).ToArray();
-        int newest=entries.Length==0?-1:entries[0].Id;
+        var live=Array.Find(entries,entry=>!entry.HistoryOnly);
+        int newest=live==null?-1:live.Id;
         if(workspaceSelected>=0&&!entries.Any(entry=>entry.Id==workspaceSelected)) workspaceSelected=-1;
         int active=workspaceSelected>=0?workspaceSelected:newest;
         if(newest!=workspaceTopEntry&&!workspaceBrowsing&&MotionTween.Enabled)workspaceAnimationAt=now;
@@ -643,11 +644,6 @@ internal sealed partial class VrPanel {
         if(String.IsNullOrEmpty(text))return;
         hint=text;hintUntil=clock.ElapsedMilliseconds+2400;updateNeeded=true;
     }
-    void SendFocusedWorkspace(bool voice) {
-        BuildWorkspaceLines(clock.ElapsedMilliseconds);
-        var line=workspaceLines.Find(row=>row.Focused);
-        if(line!=null&&WorkspaceSend!=null) WorkspaceFeedback(WorkspaceSend(line.Entry,voice));
-    }
     static Color BlendWorkspace(Color front,Color back,float alpha) {
         return Color.FromArgb((int)(front.R*alpha+back.R*(1-alpha)),(int)(front.G*alpha+back.G*(1-alpha)),
             (int)(front.B*alpha+back.B*(1-alpha)));
@@ -659,7 +655,7 @@ internal sealed partial class VrPanel {
         int offset=(int)((feedRail.Height-thumb)*WorkspaceScrollOffset/WorkspaceScrollMax);
         using(var brush=new SolidBrush(theme.Muted))g.FillRectangle(brush,feedRail.X+2,feedRail.Y+offset,5,thumb);
     }
-    void DrawWorkspaceTimeline(Graphics g,DesktopTheme theme,VrOverlayFrame frame) {
+    void DrawWorkspaceTimeline(Graphics g,DesktopTheme theme) {
         long now=clock.ElapsedMilliseconds;
         BuildWorkspaceLines(now);
         var clip=g.Save();g.SetClip(feedView);
@@ -677,7 +673,7 @@ internal sealed partial class VrPanel {
             bool originalOnly=settings().ListenDisplay==ListenPreferences.Displays[2]&&entry.Source==VrHistorySource.Listening;
             bool bilingual=settings().ListenDisplay==ListenPreferences.Displays[0]||entry.Source!=VrHistorySource.Listening;
             string text=originalOnly?entry.Original:entry.TranslationText(locale());
-            int right=row.Focused?153:14;
+            int right=row.Focused?62:14;
             var main=new Rectangle(area.X+13,area.Top+29,area.Width-right-13,row.Focused?69:22);
             var original=new Rectangle(main.X,row.Focused?area.Top+107:area.Top+47,main.Width,row.Focused?29:20);
             bool needDetail=row.Focused&&(VrText.Measure(g,text,resultFont,main.Width).Height>main.Height||
@@ -697,21 +693,9 @@ internal sealed partial class VrPanel {
                         OpenWorkspaceDetail(Word("Full message","完整消息"),value,true);
                     },entry:entry.Id);
                 bool translated=!String.IsNullOrWhiteSpace(entry.CopyBody(HistoryCopyPart.Translation));
-                int left=area.Right-143,top=area.Top+38;
+                int left=area.Right-53,top=area.Top+38;
                 WorkspaceButton(g,new Rectangle(left,top,39,38),"","read",theme,()=>WorkspaceRead(entry),WorkspaceRead!=null&&translated,
                     tooltip:locale().Get("readAloud"),entry:entry.Id);
-                WorkspaceButton(g,new Rectangle(left+45,top,39,38),"","copySource",theme,()=>CopyVrHistory(entry,HistoryCopyPart.Original),
-                    !String.IsNullOrEmpty(entry.CopyBody(HistoryCopyPart.Original)),tooltip:locale().Get("listenCopySource"),entry:entry.Id);
-                WorkspaceButton(g,new Rectangle(left+90,top,39,38),"","copyTranslation",theme,()=>CopyVrHistory(entry,HistoryCopyPart.Translation),
-                    translated,tooltip:locale().Get("listenCopyResult"),entry:entry.Id);
-                WorkspaceButton(g,new Rectangle(left+90,top+45,39,38),"","send",theme,()=>WorkspaceFeedback(WorkspaceSend(entry,false)),
-                    translated,tooltip:Word("Send translation","发送译文"),entry:entry.Id);
-                bool voice=translated&&WorkspaceVoiceAvailable!=null&&WorkspaceVoiceAvailable(entry);
-                WorkspaceButton(g,new Rectangle(left+45,top+45,39,38),"","voiceSend",theme,()=>WorkspaceFeedback(WorkspaceSend(entry,true)),
-                    voice,tooltip:voice?locale().Get("voiceSendManual"):locale().Get("voiceSendNoRoute"),entry:entry.Id);
-                if(frame.HasJapanese&&entry.RomajiPart.HasValue)
-                    WorkspaceButton(g,new Rectangle(left,top+45,39,38),"","romaji",theme,()=>CopyVrHistory(entry,entry.RomajiPart.Value),
-                        tooltip:locale().Get("vrRomaji"),entry:entry.Id);
             }
         }
         if(workspaceLines.Count==0) Label(g,locale().Get("vrHistoryEmpty"),buttonFont,theme.Muted,feedView,true);
@@ -742,7 +726,7 @@ internal sealed partial class VrPanel {
             });
             WorkspaceButton(g,new Rectangle(752,16,44,44),"","history",theme,()=>SetHistoryOpen(true));
             WorkspaceButton(g,workspaceClose,"","clear",theme,hide);
-            DrawWorkspaceTimeline(g,theme,frame);
+            DrawWorkspaceTimeline(g,theme);
             if(workspaceBrowsing&&!placement.Editing&&!frame.CanChooseDirection) {
                 var area=new Rectangle(feedView.Right-44,feedView.Top+2,39,30);
                 WorkspaceButton(g,area,"","optionsUp",theme,()=>SelectWorkspaceLine(workspaceTopEntry),
@@ -839,7 +823,7 @@ internal sealed partial class VrPanel {
                 if(action=="panel") {workspaceHidden=!workspaceHidden;if(workspaceHidden)runtime.Hide(handle);else runtime.Show(handle);WorkspaceRefresh();}
                 else if(!workspaceHidden&&action!=null) {
                     if(action=="full"||action=="region") TriggerScreenshotShortcut(action=="region");
-                    else if(action=="text"||action=="voice") SendFocusedWorkspace(action=="voice");
+                    else if(action=="text"||action=="voice") SendPointedHistory(action=="voice");
                     else if(WorkspaceShortcut!=null)WorkspaceShortcut(action);
                 }
             } else workspaceInput.Reset();

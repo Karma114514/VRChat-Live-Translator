@@ -48,6 +48,14 @@ internal sealed class ListenLab : Form {
         if(args.Length==3&&args[0]=="--wav") return Batch(args[1],false,args[2]);
         if(args.Length==3&&args[0]=="--speaker-wav") return Batch(args[1],false,args[2],speakers:true);
         if(args.Length==3&&args[0]=="--online-wav") return Batch(args[1],true,args[2]);
+        if(args.Length==3&&args[0]=="--online-auto-wav") return Batch(args[1],true,args[2],autoSource:true);
+        if(args.Length==4&&args[0]=="--online-language-wav")
+            return Batch(args[2],true,args[3],fixedSource:args[1]);
+        if(args.Length==4&&args[0]=="--online-auto-wav") {
+            Directory.CreateDirectory(args[3]);
+            return Batch(args[1],true,args[2],autoSource:true,
+                replayClip:(index,wave)=>File.WriteAllBytes(Path.Combine(args[3],index.ToString("D3",CultureInfo.InvariantCulture)+".wav"),wave));
+        }
         if(args.Length==4&&args[0]=="--process") {
             int time;
             if(!Int32.TryParse(args[2],out time)||time<5||time>180) return 2;
@@ -57,10 +65,12 @@ internal sealed class ListenLab : Form {
         using(var dialog=new ListenLab()) Application.Run(dialog);
         return 0;
     }
-    static int Batch(string input,bool cloud,string output,int time=0,bool speakers=false) {
+    static int Batch(string input,bool cloud,string output,int time=0,bool speakers=false,bool autoSource=false,
+        Action<int,byte[]> replayClip=null,string fixedSource=null) {
         var result=new ConcurrentQueue<Row>();
         int code=0;
-        try {Execute(input,time,cloud,result,CancellationToken.None,speakerReplay:speakers).GetAwaiter().GetResult();}
+        try {Execute(input,time,cloud,result,CancellationToken.None,speakerReplay:speakers,autoSource:autoSource,
+            replayClip:replayClip,fixedSource:fixedSource).GetAwaiter().GetResult();}
         catch(Exception ex) {result.Enqueue(new Row(0,"error",detail:ex.Message));code=1;}
         Export(output,result);
         return code;
@@ -254,7 +264,8 @@ internal sealed class ListenLab : Form {
     }
     static async Task Execute(string source,int duration,bool cloud,ConcurrentQueue<Row> rows,CancellationToken stop,
         CancellationToken endInput=default(CancellationToken),string wavePath=null,
-        ListenCapture.Samples meter=null,Action onConnected=null,bool speakerReplay=false) {
+        ListenCapture.Samples meter=null,Action onConnected=null,bool speakerReplay=false,bool autoSource=false,
+        Action<int,byte[]> replayClip=null,string fixedSource=null) {
         // All providers and the current UI language are read only for an explicitly enabled online run.
         Settings settings=null;InterfaceText ui=null;
         if(cloud) {
@@ -262,6 +273,11 @@ internal sealed class ListenLab : Form {
             settings=Json.Read<Settings>(File.ReadAllText(translatorSettings));
             if(settings==null||settings.Translation==null||!settings.Translation.IsConfigured)
                 throw new InvalidOperationException("请先配置文字翻译 API。");
+            if(autoSource) settings.ListenSourceLanguage="";
+            if(fixedSource!=null) {
+                if(PairLanguage.ListenSource(fixedSource)==null) throw new ArgumentException("Unknown recognition language.");
+                settings.ListenSourceLanguage=fixedSource;
+            }
             if(settings.Recognition==null||!settings.Recognition.IsConfigured) {
                 if(!QuickPresets.CanReuseDeepSeekKey(settings.Translation))throw new InvalidOperationException("请先配置语音识别 API。");
                 settings.Recognition=QuickPresets.DeepSeek(1,settings.Translation.Key());
@@ -323,7 +339,8 @@ internal sealed class ListenLab : Form {
                         int label=speakers.Identify(wave);
                         rows.Enqueue(new Row(segments,"speaker",at,began.Elapsed.TotalSeconds,label.ToString(CultureInfo.InvariantCulture)));
                     },
-                        vad.Evaluate,(time,pause,why)=>{at=time;quiet=pause;reason=why;});
+                        vad.Evaluate,(time,pause,why)=>{at=time;quiet=pause;reason=why;},
+                        speakerChanged:speakers==null?null:(Func<float[],float[],bool>)speakers.Changes);
                     input(splitter.Feed,stop);
                     if(!stop.IsCancellationRequested)splitter.Finish();
                 }
@@ -332,12 +349,15 @@ internal sealed class ListenLab : Form {
             var session=new ListenSession(settings,PairLanguage.ListenTarget(settings,ui),ui,api,
                 message=>rows.Enqueue(new Row(0,"status",detail:message)),
                 line=>{
-                    if(line.State==ListenSession.LineState.Pending) Interlocked.Increment(ref segments);
+                    if(line.State==ListenSession.LineState.Pending||line.Recovered) Interlocked.Increment(ref segments);
+                    if(line.Recovered) rows.Enqueue(new Row(line.Number,"Pending",duration:line.DecodeSeconds,
+                        detail:line.HistoryOnly?"history_only":"recovered_live",original:line.Original));
                     rows.Enqueue(new Row(line.Number,line.State.ToString(),duration:line.State==ListenSession.LineState.Pending?
                         line.DecodeSeconds:line.TotalSeconds,original:line.Original,translation:line.Translation));
-                },(segment,kind,value)=>rows.Enqueue(new Row(segment,kind,duration:value)));
+                },(segment,kind,value)=>rows.Enqueue(new Row(segment,kind,duration:value)),
+                (segment,speaker)=>rows.Enqueue(new Row(segment,"speaker_update",detail:speaker.ToString(CultureInfo.InvariantCulture))));
             using(stop.Register(session.Stop)) await session.Run(input,
-                (index,position,pause,why)=>rows.Enqueue(new Row(index,"boundary",position,pause,why))).ConfigureAwait(false);
+                (index,position,pause,why)=>rows.Enqueue(new Row(index,"boundary",position,pause,why)),replayClip).ConfigureAwait(false);
         }
         int boundaries=cloud?rows.Count(item=>item.Event=="boundary"):segments;
         rows.Enqueue(new Row(0,stop.IsCancellationRequested?"stopped":"summary",framesSeconds,watch.Elapsed.TotalSeconds,

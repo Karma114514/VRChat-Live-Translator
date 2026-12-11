@@ -77,7 +77,8 @@ internal sealed partial class PairWindow {
                     token.Dispose();
                 }
             }
-            value=romanization;
+            value=JapaneseRomaji.ForClipboard(romanization);
+            if(value.Length==0) return "romajiCopyUnavailable";
         }
         return CopyClipboardText(value,"copied","clipboardBusy")?"copied":"clipboardBusy";
     }

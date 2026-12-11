@@ -9,7 +9,9 @@ internal sealed class ListenSpeakers : IDisposable {
     internal const int Disabled=0,Unknown=-1,Mixed=-2;
     const int Rate=ListenSegments.SampleRate;
     const float MatchMinimum=.58f, NewLimit=.44f, Separation=.07f;
+    const float TurnChangeMaximum=.40f;
     readonly List<float[]> profiles=new List<float[]>();
+    readonly object inference=new object();
     readonly Func<float[],float[]> embed;
     readonly IDisposable native;
 
@@ -23,7 +25,20 @@ internal sealed class ListenSpeakers : IDisposable {
         if(id==Disabled) return "";
         if(id==Unknown) return ui.Get("listenSpeakerUnknown");
         if(id==Mixed) return ui.Get("listenSpeakerMixed");
-        return ui.Get("listenSpeakerName",id<=26?((char)('A'+id-1)).ToString():id.ToString());
+        return ui.Get("listenSpeakerName",id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+    internal bool Changes(float[] before,float[] after) {
+        var left=Embed(before,0,before.Length);
+        var right=Embed(after,0,after.Length);
+        if(left==null||right==null||left.Length!=right.Length) return false;
+        float similarity=0;
+        for(int i=0;i<left.Length;i++) similarity+=left[i]*right[i];
+        if(similarity>=TurnChangeMaximum) return false;
+        lock(profiles) {
+            float ignored;
+            int previous=Find(left,out ignored),next=Find(right,out ignored);
+            return previous<=0||next!=previous;
+        }
     }
 
     internal int Identify(byte[] wave) {
@@ -37,6 +52,10 @@ internal sealed class ListenSpeakers : IDisposable {
         if(length<Rate*65/100) return Unknown;
         var voice=Embed(samples,start,Math.Min(length,Rate*3));
         if(voice==null) return Unknown;
+        lock(profiles) return IdentifyVoice(samples,start,end,voice);
+    }
+    int IdentifyVoice(float[] samples,int start,int end,float[] voice) {
+        int length=end-start;
         if(length>=Rate*25/10&&profiles.Count>=2) {
             int half=Math.Min(length/2,Rate*2);
             float ignored;
@@ -62,7 +81,8 @@ internal sealed class ListenSpeakers : IDisposable {
     float[] Embed(float[] samples,int offset,int count) {
         var part=new float[count];
         Array.Copy(samples,offset,part,0,count);
-        var result=embed(part);
+        float[] result;
+        lock(inference) result=embed(part);
         return Normalize(result)?result:null;
     }
     int Find(float[] voice,out float best) {

@@ -25,6 +25,27 @@ internal sealed class TextReading {
     internal RubySpan[] Spans;
 }
 
+internal static class JapaneseRomaji {
+    internal static string ForClipboard(string value) {
+        if(String.IsNullOrEmpty(value)) return "";
+        try {value=value.Normalize(NormalizationForm.FormKD);}
+        catch(ArgumentException) { /* Filter malformed UTF-16 using the same ASCII gate below. */ }
+        var result=new StringBuilder(value.Length);
+        bool space=false;
+        foreach(char c in value) {
+            char letter=c>='A'&&c<='Z'?(char)(c+('a'-'A')):c;
+            if(letter>='a'&&letter<='z') {
+                if(space&&result.Length!=0) result.Append(' ');
+                result.Append(letter);
+                space=false;
+            } else if(c!='\''&&c!='\u2019'&&CharUnicodeInfo.GetUnicodeCategory(c)!=UnicodeCategory.NonSpacingMark) {
+                space=true;
+            }
+        }
+        return result.ToString();
+    }
+}
+
 internal enum ReadingTrack { Text, Ruby, Romanization }
 
 internal static class ReadingLayout {
@@ -133,8 +154,9 @@ public sealed partial class Api {
             "Match side IDs. In ruby, copy only the exact contiguous Han characters in order, one entry per occurrence. "+
             "When possible include the zero-based UTF-16 start offset as a numeric start field. "+
             "For Japanese put natural hiragana only over kanji, omit kana suffixes from ruby, e.g. 食べる → 食 / た, and note "+
-            "今日 / きょう and 花火 / はなび as whole groups. Provide natural spaced Hepburn romanization of ALL Japanese text, "+
-            "with the original line breaks. For Chinese, use Mandarin pinyin with tones above the corresponding characters, one entry per character. "+
+            "今日 / きょう and 花火 / はなび as whole groups. Romanize ALL Japanese text with lowercase ASCII a-z, word spaces, "+
+            "and the original line breaks. Use kana-based vowels instead of diacritics (きょう → kyou). No punctuation, numbers or phonetic symbols. "+
+            "For Chinese, use Mandarin pinyin with tones above the corresponding characters, one entry per character. "+
             "For Korean, annotate only actual Hanja with its normal Hangul pronunciation. For non-Japanese set romanization to an empty string. "+
             "Annotate every Han character, including repeated occurrences. Use the context to choose the pronunciation of polyphonic characters. Never add explanations.";
         var response=await RequestPair(settings,rules,Json.Write(items),ui,token).ConfigureAwait(false);
@@ -235,6 +257,8 @@ public sealed partial class Api {
             }
             string romaji=item.language=="ja"?Json.Str(fields,"romanization").Trim():"";
             if(romaji.Length>4200||han.IsMatch(romaji)||Regex.IsMatch(romaji,@"[ぁ-ゖァ-ヺ]")) romaji="";
+            if(romaji.Length>0) romaji=String.Join("\n",romaji.Replace("\r\n","\n").Replace('\r','\n')
+                .Split('\n').Select(JapaneseRomaji.ForClipboard)).Trim();
             if(romaji.Length>0||spans.Count>0) results[item.side]=new TextReading {Text=item.text,Language=item.language,Romanization=romaji,Spans=spans.ToArray()};
         }
         return results;
@@ -267,14 +291,14 @@ internal sealed partial class PairWindow {
         var item=CurrentReading(side);
         if(!HasRomaji(item)) return;
         romajiCopyTicket=-1;
-        CopyClipboardText(item.Romanization,"copied","clipboardBusy");
+        CopyClipboardText(JapaneseRomaji.ForClipboard(item.Romanization),"copied","clipboardBusy");
     }
     void FinishAutomaticRomajiCopy() {
         if(romajiCopyTicket!=revision) return;
         romajiCopyTicket=-1;
         if(!CanCopyResultAutomatically()||!settings.AutoCopyJapaneseRomaji||languages[translatedSide].Code!="ja") return;
         var item=CurrentReading(translatedSide);
-        if(HasRomaji(item)) CopyClipboardText(item.Romanization,"romajiAutoCopied","autoCopyBusy");
+        if(HasRomaji(item)) CopyClipboardText(JapaneseRomaji.ForClipboard(item.Romanization),"romajiAutoCopied","autoCopyBusy");
         else status.Text=ui.Get("romajiCopyUnavailable");
     }
     void ShowReadings() {
@@ -448,6 +472,7 @@ internal sealed partial class PairWindow {
         }
         void CopySelected() {
             string text=SelectedText;
+            if(!editor.Focused&&track==ReadingTrack.Romanization) text=JapaneseRomaji.ForClipboard(text);
             if(text.Length!=0) copySelection(text);
         }
         void ActivateEditor() {

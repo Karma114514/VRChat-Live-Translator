@@ -72,6 +72,15 @@ internal static class PairUi {
     }
 }
 
+internal sealed class SetupTranslation {
+    internal readonly int Side;
+    internal readonly PairLanguage From,To;
+    internal readonly string Original,Text;
+    internal SetupTranslation(int side,PairLanguage from,PairLanguage to,string original,string text) {
+        Side=side;From=from;To=to;Original=original;Text=text;
+    }
+}
+
 internal sealed class PairSetupWindow : Form {
     readonly Api api;
     readonly bool onboarding;
@@ -85,17 +94,20 @@ internal sealed class PairSetupWindow : Form {
     readonly Label keyLabel=Style.Label("",11,Style.Text);
     readonly Label microphoneLabel=Style.Label("",11,Style.Text);
     readonly Label status=Style.Label("",10,Style.Muted);
+    readonly TextBox trialInput,trialOutput;
+    readonly Label trialInputLabel,trialOutputLabel;
+    string trialSample="";
     Label versionLabel;
     readonly Button help,primary,secondary,advanced,next,back,retryProvider;
     readonly TableLayoutPanel providerPage,languagePage;
+    readonly TableLayoutPanel providerFooter;
+    readonly string unverifiedKey="";
     ThemeTabs categories;
     Panel generalTab,apiTab;
-    TableLayoutPanel listenPage;
-    TableLayoutPanel microphonePage;
-    Label microphoneStatus;
+    TableLayoutPanel listenPage,microphonePage;
+    Label microphoneStatus,finishStatus;
     ListenPreferences listenPreferences;
-    Label finishStatus;
-    Button finishButton,skipListen,backFromListen;
+    Button finishButton,skipListen,backFromListen,microphoneNext,microphoneSkip;
     Settings onboardingDraft;
     readonly Settings carriedListen;
     readonly bool persist;
@@ -106,10 +118,12 @@ internal sealed class PairSetupWindow : Form {
     readonly Label languageHeading=Style.Label("",23,Style.Text);
     InterfaceText ui;
     CancellationTokenSource testing;
+    EndpointSettings verifiedTrialProfile;
     List<InputDevice> microphones=new List<InputDevice>();
     bool choosingLanguage,providerTested,providerFailed;
 
     public Settings Result { get; private set; }
+    internal SetupTranslation TrialResult { get; private set; }
     public static bool NeedsOnboarding(Settings settings) {
         Uri endpoint;
         return !settings.InitialSetupSeen &&
@@ -155,6 +169,20 @@ internal sealed class PairSetupWindow : Form {
         layout.Controls.Add(Field(keyLabel,keyEntry),0,5);
         if(onboarding) layout.RowStyles[6].Height=0;
         else layout.Controls.Add(Field(microphoneLabel,microphone),0,6);
+        if(onboarding) {
+            // Key and trial text are the inputs. The response has its own read-only area.
+            // Both use the app's existing text field, label and spacing treatment.
+            trialInput=Style.Box(false,12);
+            trialOutput=Style.Box(true,12);
+            trialInputLabel=Style.Label("",10,Style.Muted);
+            trialOutputLabel=Style.Label("",10,Style.Muted);
+            layout.Controls.Add(TrialField(trialInputLabel,trialInput),0,7);
+            layout.Controls.Add(TrialField(trialOutputLabel,trialOutput),0,8);
+            layout.RowStyles[7].Height=86;
+            layout.RowStyles[8].Height=83;
+            layout.RowStyles[9].Height=0;
+            trialInput.TextChanged+=(s,e)=>ResetProviderTrial();
+        }
         status.Dock=DockStyle.Fill;
         status.AutoSize=false;
         status.AccessibleRole=AccessibleRole.StatusBar;
@@ -176,7 +204,7 @@ internal sealed class PairSetupWindow : Form {
             retryProvider=PairUi.Action("",Save);
             retryProvider.Visible=false;
             back=PairUi.Action("",()=>ShowPage(true));
-            var providerFooter=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
+            providerFooter=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
             providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,159));
             providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,163));
@@ -206,6 +234,10 @@ internal sealed class PairSetupWindow : Form {
         }
 
         PairUi.SetAppLanguages(appLanguage,ui.Code);
+        if(!Result.Translation.IsConfigured) {
+            try {unverifiedKey=key.Text=Result.Translation.Key();}
+            catch(InvalidOperationException) {}
+        }
         RefreshText();
         appLanguage.SelectedIndexChanged+=(s,e)=>{
             var selected=PairUi.SelectedAppLanguage(appLanguage);
@@ -215,9 +247,10 @@ internal sealed class PairSetupWindow : Form {
         };
         key.TextChanged+=(s,e)=>{
             if(testing!=null) return;
-            if(onboarding) {providerTested=providerFailed=false;status.Text=ui.Get("sampleNotice");}
-            UpdatePrimary();
+            if(onboarding) {verifiedTrialProfile=null;ResetProviderTrial();}
+            else UpdatePrimary();
         };
+        if(onboarding) microphone.SelectedIndexChanged+=(s,e)=>UpdateMicrophoneSetupNotice();
         Shown+=(s,e)=>{ appLanguage.Focus(); if(!onboarding) RefreshMicrophones(); };
         FormClosing+=(s,e)=>{if(testing!=null) testing.Cancel();};
         if(onboarding) ShowPage(true);
@@ -262,6 +295,7 @@ internal sealed class PairSetupWindow : Form {
         status.Visible=!apiNotice||categories.SelectedTab==apiTab;
     }
     internal void SelectProviderSettings() {if(categories!=null) categories.SelectedTab=apiTab;}
+    internal void ShowSetupNotice(string message) {status.Text=message;}
     static TableLayoutPanel Category(Panel tab,params int[] heights) {
         tab.BackColor=Style.Background;
         var page=Page(heights);
@@ -305,10 +339,10 @@ internal sealed class PairSetupWindow : Form {
         listenPage.Controls.Add(Style.Label(ui.Get("listenSettings"),19,Style.Text),0,0);
         listenPreferences=new ListenPreferences(ui,nextSettings);
         listenPage.Controls.Add(listenPreferences,0,1);
-        finishStatus=Style.Label("",10,Style.Muted);
+        finishStatus=Style.Label(ListenPreferences.HasConfiguredSource(nextSettings)?"":ui.Get("setupListeningUnavailable"),10,Style.Muted);
         listenPage.Controls.Add(finishStatus,0,2);
         var nav=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
-        finishButton=PairUi.Action(ui.Get("listenFinish"),()=>FinishListenSetup(true));
+        finishButton=PairUi.Action(ui.Get("setupStartUsing"),()=>FinishListenSetup(true));
         finishButton.BackColor=primary.BackColor;finishButton.ForeColor=primary.ForeColor;
         skipListen=PairUi.Action(ui.Get("skip"),()=>FinishListenSetup(false));
         backFromListen=PairUi.Action(ui.Get("back"),()=>{
@@ -317,15 +351,28 @@ internal sealed class PairSetupWindow : Form {
         });
         nav.Controls.AddRange(new Control[]{finishButton,skipListen,backFromListen});
         listenPage.Controls.Add(nav,0,3);
+        listenPreferences.SourceAvailabilityChanged+=UpdateListeningSetupNotice;
         SwitchPage(listenPage,18);
-        AcceptButton=finishButton;
+        UpdateListeningSetupNotice();
+    }
+    void UpdateListeningSetupNotice() {
+        bool ready=listenPreferences.SourceReady;
+        finishButton.Enabled=ready;
+        finishStatus.Text=ready?"":ui.Get("setupListeningUnavailable");
+        AcceptButton=ready?finishButton:skipListen;
     }
     void ContinueProvider() {
         if(testing!=null||choosingLanguage) return;
         try {
             var next=onboardingDraft==null?Result.Clone():onboardingDraft.Clone();
             FillChoices(next);
-            if(!String.IsNullOrWhiteSpace(key.Text)) next.Translation=QuickPresets.DeepSeek(0,key.Text.Trim());
+            Uri endpoint;
+            if(verifiedTrialProfile!=null) next.Translation=verifiedTrialProfile;
+            else if(!Result.Translation.IsConfigured||!EndpointSettings.TryUrl(Result.Translation.Url,out endpoint)) {
+                // Keep the entered key for correction without enabling requests on an unverified profile.
+                next.Translation=new EndpointSettings();
+                next.Translation.SetKey(key.Text);
+            }
             onboardingDraft=next;
             ShowMicrophoneSetup(18);
         } catch(InvalidOperationException ex) {status.Text=ex.Message;}
@@ -347,25 +394,27 @@ internal sealed class PairSetupWindow : Form {
         row.Controls.Add(refresh,1,0);
         microphone.AccessibleName=ui.Get("microphone");
         microphonePage.Controls.Add(row,0,2);
-        microphoneStatus=Style.Label("",10,Style.Muted);
+        microphoneStatus=Style.Label(ui.Get("setupRecordingUnavailable"),10,Style.Muted);
         microphonePage.Controls.Add(microphoneStatus,0,3);
         var nav=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
-        var forward=PairUi.Action(ui.Get("setupNext"),()=>{
+        microphoneNext=PairUi.Action(ui.Get("setupNext"),()=>{
+            if(microphone.SelectedIndex<=0) {microphoneStatus.Text=ui.Get("setupRecordingUnavailable");return;}
             WriteMicrophone(onboardingDraft);
             ShowListenSetup(onboardingDraft);
         });
-        forward.BackColor=primary.BackColor;forward.ForeColor=primary.ForeColor;
-        nav.Controls.AddRange(new Control[]{forward,PairUi.Action(ui.Get("skip"),()=>ShowListenSetup(onboardingDraft)),
+        microphoneNext.BackColor=primary.BackColor;microphoneNext.ForeColor=primary.ForeColor;
+        microphoneSkip=PairUi.Action(ui.Get("skip"),()=>ShowListenSetup(onboardingDraft));
+        nav.Controls.AddRange(new Control[]{microphoneNext,microphoneSkip,
             PairUi.Action(ui.Get("back"),()=>{WriteMicrophone(onboardingDraft);ShowPage(false);})});
         microphonePage.Controls.Add(nav,0,4);
         SwitchPage(microphonePage,direction);
-        AcceptButton=forward;
+        UpdateMicrophoneSetupNotice();
         RefreshMicrophones();
     }
     void FinishListenSetup(bool saveListen) {
         var nextSettings=onboardingDraft.Clone();
         try {
-            if(saveListen) listenPreferences.Write(nextSettings);
+            if(saveListen) listenPreferences.Write(nextSettings,requireSource:true);
             else CopyListening(carriedListen,nextSettings);
         }
         catch(InvalidOperationException ex) {finishStatus.Text=ex.Message;return;}
@@ -395,6 +444,38 @@ internal sealed class PairSetupWindow : Form {
         row.Controls.Add(field,1,0);
         return row;
     }
+    static Control TrialField(Label label,TextBox field) {
+        var group=new TableLayoutPanel {Dock=DockStyle.Fill,AutoSize=false,ColumnCount=1,RowCount=2,Margin=new Padding(0,0,0,8)};
+        label.AutoSize=false;
+        label.Dock=DockStyle.Fill;
+        label.Margin=new Padding(4,0,4,0);
+        label.TextAlign=ContentAlignment.MiddleLeft;
+        group.RowStyles.Add(new RowStyle(SizeType.Absolute,25));
+        group.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        group.Controls.Add(label,0,0);
+        var scroll=Style.Scrollable(field);
+        scroll.Margin=Padding.Empty;
+        group.Controls.Add(PairUi.CardField(scroll),0,1);
+        return group;
+    }
+    void ResetProviderTrial() {
+        if(testing!=null) return;
+        providerTested=providerFailed=false;
+        TrialResult=null;
+        trialOutput.Clear();
+        status.Text=String.IsNullOrWhiteSpace(key.Text)?ui.Get("setupTranslationUnavailable"):"";
+        UpdatePrimary();
+    }
+    void RefreshTrial() {
+        var pair=PairLanguage.Defaults(Result,ui);
+        int side=pair[1]==PairLanguage.Auto?1:0;
+        trialInputLabel.Text=trialInput.AccessibleName=ui.Get("setupTrialOriginal",pair[side].Name(ui));
+        trialOutputLabel.Text=trialOutput.AccessibleName=ui.Get("setupTrialResult",pair[1-side].Name(ui));
+        string sample=new InterfaceText(pair[side]==PairLanguage.Auto?ui.Code:pair[side].Code).Get("setupTrialSample");
+        if(trialInput.Text==trialSample) trialInput.Text=sample;
+        trialSample=sample;
+        ResetProviderTrial();
+    }
     void RefreshText() {
         heading.Text=ui.Get(onboarding?"translationSetup":"settings");
         Text=onboarding?Program.SetupTitle(ui):ui.Get("appTitle")+" · "+heading.Text;
@@ -418,7 +499,8 @@ internal sealed class PairSetupWindow : Form {
         }
         help.Text=ui.Get("getKey");
         secondary.Text=ui.Get(onboarding?"skip":"cancel");
-        status.Text=ui.Get(Result.Translation.IsConfigured?"keepProvider":"sampleNotice");
+        if(onboarding) RefreshTrial();
+        else status.Text=ui.Get(Result.Translation.IsConfigured?"keepProvider":"sampleNotice");
         SizeFieldLabels(onboarding?new[]{keyLabel}:new[]{appLabel,keyLabel,microphoneLabel});
         UpdatePrimary();
     }
@@ -430,19 +512,31 @@ internal sealed class PairSetupWindow : Form {
             ((TableLayoutPanel)label.Parent).ColumnStyles[0].Width=Math.Min(width,235);
     }
     void UpdatePrimary() {
-        bool test=!String.IsNullOrWhiteSpace(key.Text);
-        primary.Text=ui.Get(onboarding?(providerTested?"setupNext":"setupTest"):!test?"save":"testAndSave");
+        bool test=!String.IsNullOrWhiteSpace(key.Text)&&(onboarding||categories.SelectedTab==apiTab||key.Text.Trim()!=unverifiedKey);
+        primary.Text=ui.Get(onboarding?(providerTested?"setupNext":"setupTryTranslation"):!test?"save":"testAndSave");
         if(retryProvider!=null) {
+            int width=Math.Max(154,TextRenderer.MeasureText(primary.Text,primary.Font).Width+18);
+            int retryWidth=Math.Max(154,TextRenderer.MeasureText(retryProvider.Text,retryProvider.Font).Width+18);
+            providerFooter.ColumnStyles[3].Width=width+primary.Margin.Horizontal;
+            providerFooter.ColumnStyles[2].Width=providerFailed?retryWidth+retryProvider.Margin.Horizontal:0;
+            primary.Width=width;
+            retryProvider.Width=retryWidth;
             retryProvider.Visible=providerFailed;
             if(providerFailed) retryProvider.CreateControl();
-        }
-        primary.Width=Math.Min(190,Math.Max(154,TextRenderer.MeasureText(primary.Text,primary.Font).Width+14));
+        } else primary.Width=Math.Min(190,Math.Max(154,TextRenderer.MeasureText(primary.Text,primary.Font).Width+14));
     }
     void OpenKeyPage() {
         try { Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys"){ UseShellExecute=true }); }
         catch { status.Text=ui.Get("browserFailed"); }
     }
     int microphoneScan;
+    void UpdateMicrophoneSetupNotice() {
+        if(microphoneStatus==null||microphoneStatus.IsDisposed) return;
+        bool ready=microphone.SelectedIndex>0;
+        microphoneStatus.Text=ready?"":ui.Get("setupRecordingUnavailable");
+        microphoneNext.Enabled=ready;
+        if(activePage==microphonePage) AcceptButton=ready?microphoneNext:microphoneSkip;
+    }
     async void RefreshMicrophones() {
         int scan=++microphoneScan;
         try {
@@ -452,7 +546,7 @@ internal sealed class PairSetupWindow : Form {
                 microphones[microphone.SelectedIndex-1]:null;
             microphones=devices;
             SetMicrophoneOptions(selected,true);
-            if(onboarding&&microphoneStatus!=null) microphoneStatus.Text=devices.Count==0?ui.Get("microphoneUnavailable"):"";
+            if(onboarding) UpdateMicrophoneSetupNotice();
         } catch {
             if(!IsDisposed&&scan==microphoneScan) (onboarding&&microphoneStatus!=null?microphoneStatus:status).Text=ui.Get("microphoneUnavailable");
         }
@@ -491,6 +585,7 @@ internal sealed class PairSetupWindow : Form {
         using(var dialog=new PairAdvancedWindow(Result,ui)) {
             if(dialog.ShowDialog(this)!=DialogResult.OK) return;
             Result=dialog.Result;
+            if(key.Text==unverifiedKey) key.Clear();
             status.Text=ui.Get("settingsApiPending");
         }
     }
@@ -508,6 +603,7 @@ internal sealed class PairSetupWindow : Form {
     async void Save() {
         if(testing!=null||choosingLanguage) return;
         string token=key.Text.Trim();
+        if(!onboarding&&categories.SelectedTab!=apiTab&&token==unverifiedKey) token="";
         var next=Result.Clone();
         if(onboarding&&onboardingDraft!=null) CopyListening(onboardingDraft,next);
         FillChoices(next);
@@ -521,6 +617,13 @@ internal sealed class PairSetupWindow : Form {
             else Finish(next);
             return;
         }
+        string original=onboarding?trialInput.Text.Trim():"Hello!";
+        if(onboarding&&String.IsNullOrWhiteSpace(original)) {
+            status.Text=ui.Get("setupTrialEmpty");
+            trialInput.Focus();
+            return;
+        }
+        if(Api.PairTooLong(original)) {status.Text=ui.Get("textTooLong");return;}
 
         var cancellation=new CancellationTokenSource(TimeSpan.FromSeconds(18));
         testing=cancellation;
@@ -529,19 +632,24 @@ internal sealed class PairSetupWindow : Form {
         try {
             var profile=QuickPresets.DeepSeek(0,token);
             var sample=new Settings { Translation=profile };
-            await api.TranslatePair(sample,"Hello!",PairLanguage.Get("en"),PairLanguage.Get("es"),ui,cancellation.Token);
+            var pair=onboarding?PairLanguage.Defaults(next,ui):new[]{PairLanguage.Get("en"),PairLanguage.Get("es")};
+            int side=pair[1]==PairLanguage.Auto?1:0;
+            string translated=await api.TranslatePair(sample,original,pair[side],pair[1-side],ui,cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             next.Translation=profile;
             if(onboarding) {
+                verifiedTrialProfile=profile;
+                TrialResult=new SetupTranslation(side,pair[side],pair[1-side],original,translated);
+                trialOutput.Text=translated;
                 providerTested=true;providerFailed=false;
-                status.Text=ui.Get("setupTestPassed");
+                status.Text="";
             } else Finish(next);
         } catch(OperationCanceledException) {
             if(!IsDisposed) status.Text=ui.Get("connectionTimeout");
         } catch(HttpRequestException) {
             if(!IsDisposed) status.Text=ui.Get("deepSeekNetworkFailed");
         } catch(ApiResponseException ex) {
-            if(!IsDisposed) status.Text=ex.Message;
+            if(!IsDisposed) status.Text=onboarding&&ex.Status==401?ui.Get("setupTrialInvalidKey"):ex.Message;
         } catch(InvalidOperationException ex) {
             if(!IsDisposed) status.Text=ex.Message;
         } catch {
@@ -550,14 +658,14 @@ internal sealed class PairSetupWindow : Form {
             testing=null;
             cancellation.Dispose();
             if(!IsDisposed) {
-                if(onboarding&&status.Text!=ui.Get("setupTestPassed")) {providerTested=true;providerFailed=true;}
+                if(onboarding&&TrialResult==null) {providerTested=true;providerFailed=true;}
                 SetTesting(false);
                 UpdatePrimary();
             }
         }
     }
     void SetTesting(bool busy) {
-        foreach(Control control in new Control[]{appLanguage,key,primary,secondary,advanced,back,retryProvider,microphone,categories})
+        foreach(Control control in new Control[]{appLanguage,key,trialInput,primary,secondary,advanced,back,retryProvider,microphone,categories})
             if(control!=null) control.Enabled=!busy;
     }
     protected override void Dispose(bool disposing) {

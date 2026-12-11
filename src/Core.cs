@@ -120,7 +120,7 @@ public class Settings {
     public int VrAnchorHand=1;
     public VrTransform VrAnchorOffset;
 #if TRIAL
-    public static string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VRCTranslate-Multilingual-Trial");
+    public static string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VRCTranslate-FirstTranslation-0474-Preview");
 #else
     public static string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VRCTranslate");
 #endif

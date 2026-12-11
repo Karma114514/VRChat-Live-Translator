@@ -128,7 +128,7 @@ internal sealed partial class PairWindow {
         return HasVoiceOutput&&!VoiceSendConflict&&!voiceOutputSetupOpen&&VoiceSendRules.SpeechProfile(settings,WorkspaceHistoryLanguage(entry))!=null;
     }
     string SendWorkspaceHistory(VrHistoryEntry entry,bool synthesize) {
-        if(settingsOpen||voiceOutputSetupOpen||resourcesDisposed||vrPanel==null||vrPanel.WorkspacePageOpen)return "";
+        if(entry.Source!=VrHistorySource.Reply||settingsOpen||voiceOutputSetupOpen||resourcesDisposed||vrPanel==null||vrPanel.WorkspacePageOpen)return "";
         string text=entry.CopyBody(HistoryCopyPart.Translation);
         if(String.IsNullOrWhiteSpace(text))return ui.Get("chatboxInvalid");
         if(ListenCapture.FindVrChat()==0)return ui.Get("voiceSendNoGame");
@@ -136,11 +136,11 @@ internal sealed partial class PairWindow {
             if(!WorkspaceHistoryVoiceAvailable(entry))return ui.Get("voiceSendNoRoute");
             if(sending!=null)return ui.Get("voiceSendPlaying");
             var profile=VoiceSendRules.SpeechProfile(settings,WorkspaceHistoryLanguage(entry));
-            RunVoiceSend(new VoiceSendJob(settings.VoiceSendOutput,text,ResultSide,false,profile));
+            RunVoiceSend(new VoiceSendJob(settings.VoiceSendOutput,text,ResultSide,false,profile,historyId:entry.Id));
             return ui.Get("voiceSendPrepare");
         }
         var result=chatbox.Submit(text,Stopwatch.GetTimestamp());
-        if(result==ChatboxResult.Submitted)chatboxSubmitted=true;
+        if(result==ChatboxResult.Submitted) {chatboxSubmitted=true;vrHistory.MarkSent(entry.Id);}
         return ui.Get(result==ChatboxResult.TooLong?"chatboxVrLimit":result==ChatboxResult.Submitted||result==ChatboxResult.Duplicate?
             "chatboxSubmitted":result==ChatboxResult.Invalid?"chatboxInvalid":"chatboxFailed");
     }

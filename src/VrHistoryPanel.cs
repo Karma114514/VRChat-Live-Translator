@@ -10,6 +10,7 @@ internal sealed partial class VrPanel {
     static readonly Rectangle historyTrack=new Rectangle(842,80,18,456);
     static readonly Rectangle historyTrackHit=new Rectangle(828,80,48,456);
     const int HistoryPadding=12,HistoryHeaderHeight=33,HistoryGap=8,HistoryCopy=35,HistoryImageHeight=40;
+    const int HistorySendText=68,HistorySendVoice=69,HistorySendHeight=48;
     readonly List<HistoryRow> historyRows=new List<HistoryRow>(VrHistory.Limit);
     internal VrHistory History {get;set;}
     internal Func<VrHistoryEntry,bool> CopyHistoryClick;
@@ -26,11 +27,13 @@ internal sealed partial class VrPanel {
         internal readonly VrHistoryEntry Entry;
         internal readonly string Translation;
         internal readonly int Top,OriginalHeight,TranslationHeight;
-        internal HistoryRow(VrHistoryEntry entry,string translation,int top,int originalHeight,int translationHeight) {
+        internal readonly bool CanSend;
+        internal HistoryRow(VrHistoryEntry entry,string translation,int top,int originalHeight,int translationHeight,bool canSend) {
             Entry=entry;Translation=translation;Top=top;OriginalHeight=originalHeight;TranslationHeight=translationHeight;
+            CanSend=canSend;
         }
         internal int Height {get {return HistoryHeaderHeight+OriginalHeight+HistoryGap+TranslationHeight+HistoryPadding+
-            (Entry.Screenshot==null?0:HistoryImageHeight);}}
+            (Entry.Screenshot==null?0:HistoryImageHeight)+(CanSend?HistorySendHeight:0);}}
     }
 
     void SetHistoryOpen(bool open) {SetHistoryView(open,false);}
@@ -70,7 +73,8 @@ internal sealed partial class VrPanel {
             foreach(var entry in History.Entries) {
                 if(SaveWorkspace!=null&&entry.Source!=(screenshotHistory?VrHistorySource.Screenshot:VrHistorySource.Reply)) continue;
                 string translation=entry.TranslationText(ui);
-                var row=new HistoryRow(entry,translation,historyHeight,HistoryTextHeight(g,entry.Original),HistoryTextHeight(g,translation));
+                bool send=WorkspaceSend!=null&&entry.Source==VrHistorySource.Reply&&!String.IsNullOrWhiteSpace(entry.Translation);
+                var row=new HistoryRow(entry,translation,historyHeight,HistoryTextHeight(g,entry.Original),HistoryTextHeight(g,translation),send);
                 historyRows.Add(row);
                 historyHeight+=row.Height+HistoryGap;
             }
@@ -115,6 +119,8 @@ internal sealed partial class VrPanel {
         if(hideButton.Contains(point)) return HistoryClose;
         HistoryCopyPart part;
         if(HistoryEntryAtCopy(point,out part)!=null) return HistoryCopy;
+        if(HistoryEntryAtSend(point,false)!=null) return HistorySendText;
+        if(HistoryEntryAtSend(point,true)!=null) return HistorySendVoice;
         if(HistoryEntryAtImage(point)!=null) return HistoryImage;
         if(HistoryRange<=0) return 0;
         if(historyTrackHit.Contains(point)) return HistoryTrack;
@@ -158,6 +164,56 @@ internal sealed partial class VrPanel {
         return part==HistoryCopyPart.Original?"listenCopySource":
             part==HistoryCopyPart.Translation?"listenCopyResult":"pronunciationCopy";
     }
+    static Rectangle HistorySendArea(HistoryRow row,int y,bool voice) {
+        return new Rectangle(historyView.Right-HistoryPadding-(voice?106:54),y+row.Height-HistorySendHeight-2,50,40);
+    }
+    VrHistoryEntry HistoryEntryAtSend(Point point,bool voice) {
+        if(!historyView.Contains(point)) return null;
+        foreach(var row in historyRows) {
+            int y=historyView.Top+row.Top-(int)historyScroll;
+            if(row.CanSend&&HistorySendArea(row,y,voice).Contains(point)) return row.Entry;
+        }
+        return null;
+    }
+    bool CanSendHistoryVoice(VrHistoryEntry entry) {
+        return WorkspaceVoiceAvailable!=null&&WorkspaceVoiceAvailable(entry);
+    }
+    void SendHistoryEntry(VrHistoryEntry entry,bool voice) {
+        if(WorkspaceSend==null||entry.Source!=VrHistorySource.Reply||String.IsNullOrWhiteSpace(entry.Translation)) return;
+        string result=voice&&!CanSendHistoryVoice(entry)?locale().Get("voiceSendNoRoute"):WorkspaceSend(entry,voice);
+        if(!String.IsNullOrEmpty(result)) Hint(result);
+    }
+    void SendPointedHistory(bool voice) {
+        if(!historyOpen||History==null||screenshotHistory||capturePanelText!=null||leaveAt>=0||!mousePosition.HasPosition||
+            historyRevision!=History.Revision||!historyView.Contains(lastPointer)) return;
+        int y=lastPointer.Y-historyView.Top+(int)historyScroll;
+        var row=historyRows.Find(item=>item.CanSend&&y>=item.Top&&y<item.Top+item.Height);
+        if(row!=null) SendHistoryEntry(row.Entry,voice);
+    }
+    bool ClickHistorySend(Point point,bool voice) {
+        var entry=HistoryEntryAtSend(point,voice);
+        if(entry==null||!ReferenceEquals(entry,pressedHistoryEntry)||historyRevision!=History.Revision) return false;
+        SendHistoryEntry(entry,voice);
+        return true;
+    }
+#if VR_LAYOUT_TEST
+    internal bool HistoryTestClickCopy(Point point) {
+        HistoryCopyPart part;
+        var entry=HistoryEntryAtCopy(point,out part);
+        if(entry==null) return false;
+        CopyVrHistory(entry,part);
+        return true;
+    }
+    internal bool HistoryTestClickSend(Point press,Point release) {
+        int action=HitHistory(press);
+        if(action!=HistorySendText&&action!=HistorySendVoice||action!=HitHistory(release)) return false;
+        bool voice=action==HistorySendVoice;
+        pressedHistoryEntry=HistoryEntryAtSend(press,voice);
+        bool sent=ClickHistorySend(release,voice);
+        pressedHistoryEntry=null;
+        return sent;
+    }
+#endif
     async void CopyVrHistory(VrHistoryEntry entry,HistoryCopyPart part) {
         int ticket=++historyCopyFeedback;
         var operation=CopyHistoryPartClick(entry,part);
@@ -174,6 +230,11 @@ internal sealed partial class VrPanel {
         HistoryCopyPart hoveredPart;
         string feedback=hint.Length>0?hint:hoveredAction==HistoryCopy&&HistoryEntryAtCopy(lastPointer,out hoveredPart)!=null?
             ui.Get(HistoryCopyLabel(hoveredPart)):"";
+        if(feedback.Length==0&&hoveredAction==HistorySendText) feedback=ui.Get("chatboxSendShort");
+        if(feedback.Length==0&&hoveredAction==HistorySendVoice) {
+            var entry=HistoryEntryAtSend(lastPointer,true);
+            if(entry!=null) feedback=ui.Get(CanSendHistoryVoice(entry)?"voiceSendManual":"voiceSendNoRoute");
+        }
         Label(g,feedback,labelFont,theme.Muted,new Rectangle(435,12,335,54),false);
         if(historyRows.Count==0) {
             Surface(g,historyView,theme.Panel,theme.Border,12);
@@ -202,7 +263,12 @@ internal sealed partial class VrPanel {
             if(CopyHistoryPartClick!=null)
                 foreach(var part in historyParts)
                     if(ShowHistoryPart(entry,part)) Icon(g,HistoryPartArea(row,y,part),
-                        part==HistoryCopyPart.OriginalRomaji||part==HistoryCopyPart.TranslationRomaji?"romaji":"copy",theme);
+                        part==HistoryCopyPart.OriginalRomaji||part==HistoryCopyPart.TranslationRomaji?"romaji":
+                            part==HistoryCopyPart.Original?"copySource":"copyTranslation",theme);
+            if(row.CanSend) {
+                Icon(g,HistorySendArea(row,y,true),"voiceSend",theme,enabled:CanSendHistoryVoice(entry));
+                Icon(g,HistorySendArea(row,y,false),"send",theme);
+            }
             if(entry.Screenshot!=null) {
                 var button=HistoryImageArea(row,y);
                 Surface(g,button,theme.Button,theme.Border,9);

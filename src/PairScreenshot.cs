@@ -24,10 +24,13 @@ internal sealed partial class PairWindow {
         if(resourcesDisposed) return;
         string label=ui.Get("screenshotTranslate");
         captureButton.Enabled=voice==null&&!IsComposing();
+        string setup=CanRecognizeScreenshot()?null:ui.Get("screenshotConfigure");
+        captureButton.ForeColor=setup==null?Style.Text:DesktopTheme.Current.Disabled;
+        captureButton.AccessibleDescription=setup??"";
         if(captureButton.AccessibleName!=label) captureButton.AccessibleName=label;
         string shortcut=DesktopShortcutText(DesktopShortcutAction.Screenshot);
-        SetTooltipText(captureButton,DesktopShortcutOccupied(DesktopShortcutAction.Screenshot)?
-            ui.Get("desktopShortcutOccupied",shortcut):shortcut.Length==0?label:label+" ("+shortcut+")");
+        SetTooltipText(captureButton,setup??(DesktopShortcutOccupied(DesktopShortcutAction.Screenshot)?
+            ui.Get("desktopShortcutOccupied",shortcut):shortcut.Length==0?label:label+" ("+shortcut+")"));
         UpdateCaptureCaption();
     }
     void UpdateCaptureCaption() {

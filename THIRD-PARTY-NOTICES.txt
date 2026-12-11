@@ -31,6 +31,13 @@ Windows x64 CPU runtime. Their licenses and the ONNX Runtime third-party
 notices are in src/listen-assets and embedded in the executable.
 
 Silero VAD: https://github.com/snakers4/silero-vad/tree/be95df9152c0d7618fa1edfeb296fc3dae32376f
+
+Noisy speaker-turn review uses pyannote segmentation 3.0, exported and
+quantized to ONNX by k2-fsa. Copyright (c) 2022 CNRS, under the MIT License.
+The license is embedded alongside the model and is included in source as
+src/listen-assets/Pyannote-LICENSE.txt.
+Model: https://huggingface.co/pyannote/segmentation-3.0
+ONNX distribution: https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models
 ONNX Runtime: https://github.com/microsoft/onnxruntime/tree/v1.20.1
 
 Listen speech enhancement uses the MIT-licensed GTCRN streaming ONNX model

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -148,6 +149,7 @@ internal sealed class VrMousePosition {
         return true;
     }
     public bool MatchesCursor(uint value) {return valid&&cursor==value;}
+    internal bool HasPosition {get {return valid;}}
     public void Clear() { valid=false; }
 }
 
@@ -155,7 +157,8 @@ internal sealed class VrOverlayFrame {
     public string TopLabel="",BottomLabel="",Top="",Bottom="",Status="",Voice="";
     public bool CanCopyTop,CanCopyBottom,CanReadTop,CanReadBottom,CanChooseDirection,Recording;
     public string ListenCaption="",Heard="",HeardOriginal="",ListenStatus="",ListenDisplay="",HeardSpeaker="";
-    public string CaptionKey="",CaptionText="",CaptionOriginal="",CaptionSpeaker="";
+    internal IList<ListenSession.Line> CaptionLines;
+    internal int CaptionGeneration,CaptionDisplay;
     public string ReplyLabel="",ReplyOriginal="",ReplyText="",ReplyHint="",ReplyRetryLabel="";
     public string ReplyOutputLabel="";
     public bool ReplyCanCancel,ReplyCanRetry;
@@ -775,7 +778,9 @@ internal sealed partial class VrPanel : IDisposable {
                     workspaceControls[target-WorkspaceStart].Entry;
                 if(workspaceBrowsing)workspaceAccess=now;
             }
-            pressedHistoryEntry=target==HistoryCopy?HistoryEntryAtCopy(pointer,out pressedHistoryPart):target==HistoryImage?HistoryEntryAtImage(pointer):null;
+            pressedHistoryEntry=target==HistoryCopy?HistoryEntryAtCopy(pointer,out pressedHistoryPart):
+                target==HistoryImage?HistoryEntryAtImage(pointer):
+                target==HistorySendText||target==HistorySendVoice?HistoryEntryAtSend(pointer,target==HistorySendVoice):null;
             pressedReading=target==RomajiTop?frame.TopReading:target==RomajiBottom?frame.BottomReading:null;
             pressedChatboxTicket=target==SendVoice?frame.VoiceTicket:target==SendChatbox?frame.ChatboxTicket:
                 target==Record?frame.ReplyTicket:replyButton?frame.ReviseTicket:-1;
@@ -819,6 +824,11 @@ internal sealed partial class VrPanel : IDisposable {
                 var entry=HistoryEntryAtCopy(pointer,out picked);
                 if(entry!=null&&ReferenceEquals(entry,pressedHistoryEntry)&&picked==pressedHistoryPart)
                     CopyVrHistory(entry,picked);
+                pressedHistoryEntry=null;
+                break;
+            case HistorySendText:
+            case HistorySendVoice:
+                ClickHistorySend(pointer,target==HistorySendVoice);
                 pressedHistoryEntry=null;
                 break;
             case HistoryImage:
@@ -1250,13 +1260,14 @@ internal sealed partial class VrPanel : IDisposable {
             default: return "";
         }
     }
-    static void Icon(Graphics g,Rectangle area,string icon,DesktopTheme theme,bool primary=false,bool borderless=false,bool recording=false) {
+    static void Icon(Graphics g,Rectangle area,string icon,DesktopTheme theme,bool primary=false,bool borderless=false,bool recording=false,
+        bool enabled=true) {
         if(!borderless) Surface(g,area,recording?theme.Recording:primary?theme.Primary:theme.Button,theme.Border,9);
         var saved=g.Save();
         try {
             g.TranslateTransform(area.Left+area.Width/2f,area.Top+area.Height/2f);
             g.ScaleTransform(1.65f,1.65f);
-            using(var pen=new Pen(recording?theme.OnRecording:primary?theme.OnPrimary:theme.Text,1.55f) {
+            using(var pen=new Pen(!enabled?theme.Disabled:recording?theme.OnRecording:primary?theme.OnPrimary:theme.Text,1.55f) {
                 StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round
             }) UiGlyph.Draw(g,pen,icon);
         } finally {g.Restore(saved);}

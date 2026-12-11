@@ -4,6 +4,18 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.83 · 多人实时听译 / Live listening in group conversations
+
+- 听译会复核可能把同一句话切开的换人判断，减少句中停顿或语气变化造成的断句。明确停顿和证据不足的接话仍按原有方式处理。继续使用现有的听译 API 配置。
+- 实时字幕优先显示新发言。迟到的旧翻译只补到听译历史的原位置，读到一半的当前字幕不会被它顶掉。
+- 改善首次配置和跳过时的提示。桌面和 VR 都会说明被跳过的功能需要完成哪些设置。
+- 日语罗马字复制使用小写英文字母和空格，方便直接粘贴到聊天框。
+
+- Live listening checks uncertain speaker changes against the surrounding audio to reduce cuts within an utterance. Clear pauses and uncertain cases retain the existing behavior. Your current listening API setup still works.
+- Live captions prioritize newer speech. A late translation fills its original place in listening history while the current caption stays on screen.
+- Setup and disabled features show what still needs to be configured on desktop and in VR.
+- Copied Japanese romaji uses lowercase Latin letters and spaces for easy pasting into Chatbox.
+
 ## v0.4.73 · 输入焦点与 VR 语音语言 / Typing focus and VR speech languages
 
 - 自动译文出现时保留当前输入框的焦点、光标和选区。

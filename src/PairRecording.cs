@@ -68,7 +68,7 @@ internal sealed partial class PairWindow {
     }
 
     void InitializeVoice() {
-        record.Click+=(s,e)=>ToggleRecording();
+        record.Click+=(s,e)=>ToggleRecordingFromButton();
         voiceTick.Tick+=(s,e)=>{
             if(record.Visible&&record.RecordingWave&&MotionTween.Enabled) record.Invalidate();
             var session=voice;
@@ -124,12 +124,14 @@ internal sealed partial class PairWindow {
         if(canStop) record.Invalidate();
         record.SetIcon(canStop?"stop":"microphone");
         record.BackColor=canStop?DesktopTheme.Current.Recording:DesktopTheme.Current.Button;
-        record.ForeColor=canStop?DesktopTheme.Current.OnRecording:Style.Text;
+        string setup=voice==null?VoiceSetupProblem():null;
+        record.ForeColor=canStop?DesktopTheme.Current.OnRecording:setup==null?Style.Text:DesktopTheme.Current.Disabled;
+        record.AccessibleDescription=setup??"";
         string label=ui.Get(canStop?"stopRecording":"startRecording");
         if(record.AccessibleName!=label) record.AccessibleName=label;
         string shortcut=DesktopShortcutText(DesktopShortcutAction.Record);
-        SetTooltipText(record,DesktopShortcutOccupied(DesktopShortcutAction.Record)?ui.Get("voiceHotkeyInUse",shortcut):
-            shortcut.Length==0?label:label+" ("+shortcut+")");
+        SetTooltipText(record,setup??(DesktopShortcutOccupied(DesktopShortcutAction.Record)?ui.Get("voiceHotkeyInUse",shortcut):
+            shortcut.Length==0?label:label+" ("+shortcut+")"));
         UpdateRecordCaption();
     }
     void UpdateRecordCaption() {
@@ -196,6 +198,13 @@ internal sealed partial class PairWindow {
     bool VoiceActive(RecordingSession session) {
         return !resourcesDisposed&&!Disposing&&!IsDisposed&&!session.Cancel.IsCancellationRequested&&voice==session;
     }
+    void ToggleRecordingFromButton() {
+        if(voice==null&&!settingsOpen&&!resourcesDisposed&&!IsComposing()) {
+            string setup=VoiceSetupProblem();
+            if(setup!=null) {OpenSettings(!settings.Translation.IsConfigured||!HasVoiceProvider(),setup);return;}
+        }
+        ToggleRecording();
+    }
     void ToggleRecording() {
         if(settingsOpen||resourcesDisposed||IsComposing()) return;
         if(voice!=null) { FinishRecording(voice); return; }
@@ -203,16 +212,16 @@ internal sealed partial class PairWindow {
         InvalidatePending();
         StartRecording(null);
     }
+    string VoiceSetupProblem() {
+        if(!settings.Translation.IsConfigured||!HasVoiceProvider()) return ui.Get("voiceConfigure");
+        if(settings.DeviceId<0||String.IsNullOrWhiteSpace(settings.DeviceName)) return ui.Get("setupRecordingUnavailable");
+        return null;
+    }
     bool VoiceReady() {
-        if(!settings.Translation.IsConfigured||!HasVoiceProvider()) {
-            status.Text=ui.Get("voiceConfigure");
-            return false;
-        }
-        if(settings.DeviceId<0||String.IsNullOrWhiteSpace(settings.DeviceName)) {
-            status.Text=ui.Get("voiceChooseInSettings");
-            return false;
-        }
-        return true;
+        string setup=VoiceSetupProblem();
+        if(setup==null) return true;
+        status.Text=setup;
+        return false;
     }
     bool VrVoiceReady() {
         if(PairLanguage.VrMicrophoneSide(settings.PairSwapped,languages[0],languages[1])>=0) return VoiceReady();

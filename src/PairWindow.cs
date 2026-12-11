@@ -619,6 +619,10 @@ internal sealed partial class PairWindow : Form {
             copies[i].Enabled=editors[i].TextLength>0&&(i==source||currentResult||!HasSource())&&!composing;
         RefreshSituation();
         translate.Enabled=CanTranslateSource()&&!composing;
+        translate.BackColor=available?DesktopTheme.Current.Primary:DesktopTheme.Current.Button;
+        translate.ForeColor=available?DesktopTheme.Current.OnPrimary:DesktopTheme.Current.Disabled;
+        translate.AccessibleDescription=available?"":ui.Get("setupTranslationUnavailable");
+        SetTooltipText(translate,available?ui.Get("translateShortcut"):translate.AccessibleDescription);
         UpdateQuickCopy();
         UpdateEditorPalette();
         RefreshChatboxActions();
@@ -753,6 +757,12 @@ internal sealed partial class PairWindow : Form {
     PairLanguage EditorLanguage(int side) {
         return side==source&&sourceFromScreenshot&&screenshotSourceLanguage!=null?screenshotSourceLanguage:languages[side];
     }
+    internal void RestoreSetupTranslation(SetupTranslation result) {
+        int input=settings.PairSwapped?1-result.Side:result.Side;
+        if(languages[input]==result.From&&languages[1-input]==result.To)
+            ApplyDetectedText(input,result.Original,result.Text,focusResult:false);
+        UpdateActions();
+    }
     void ApplyDetectedText(int side,string original,string translated,bool fromScreenshot=false,bool fromVoice=false,
         PairLanguage detectedScreenshotSource=null,VrCaptureResult screenshot=null,bool focusResult=true) {
         InvalidateVoiceSendTicket();
@@ -816,7 +826,7 @@ internal sealed partial class PairWindow : Form {
     void TranslateNow() {
         if(!HasSource()||IsComposing()) return;
         if(!CanTranslateSource()) {ShowIdle();return;}
-        if(!settings.Translation.IsConfigured) { OpenProviderSettings(); return; }
+        if(!settings.Translation.IsConfigured) {OpenSettings(true,ui.Get("setupTranslationUnavailable"));return;}
         if(Api.PairTooLong(editors[source].Text)) { ShowIdle(); return; }
         InvalidatePending();
         BeginTranslation();
@@ -946,6 +956,7 @@ internal sealed partial class PairWindow : Form {
             Status=situationVoice?ui.Get(recording?"vrSituationRecording":"vrSituationWorking"):
                 recording&&!recordingChange?"":recordingChange?ui.Get("reviseSpeak"):status.Text,
             ListenCaption=ui.Get(listenSession!=null?"listenStop":"listenTitle"),Listening=listenSession!=null,
+            CaptionLines=listenSession!=null?incoming:null,CaptionGeneration=shownListenGeneration,CaptionDisplay=displayMode,
             ListenDisplay=ui.Get(ListenPreferences.DisplayKeys[displayMode]),
             HeardOriginal=hasHeard&&displayMode!=1?heard.Original:"",
             Heard=hasHeard?(displayMode!=2?heard.Translation:""):"",
@@ -964,7 +975,7 @@ internal sealed partial class PairWindow : Form {
             BottomReading=!needsDirection&&languages[bottom].Code=="ja"?CurrentReading(bottom):null,
             ReadingRevision=readingRevision
         };
-        FillConversationFrame(frame,draft,hasHeard?heard:null,displayMode);
+        FillConversationFrame(frame,draft);
         return frame;
     }
     void SaveVrPlacement(int hand,VrTransform offset) {
@@ -1048,7 +1059,7 @@ internal sealed partial class PairWindow : Form {
     }
     void OpenSettings() {OpenSettings(false);}
     void OpenProviderSettings() {OpenSettings(true);}
-    void OpenSettings(bool provider) {
+    void OpenSettings(bool provider,string setupNotice=null) {
         CloseToolsDrawer();
         CloseTranslationDrawer();
         CancelVoiceSend(false);
@@ -1058,6 +1069,7 @@ internal sealed partial class PairWindow : Form {
         try {
             using(var dialog=new PairSetupWindow(settings,api,false)) {
                 if(provider) dialog.SelectProviderSettings();
+                if(setupNotice!=null) dialog.ShowSetupNotice(setupNotice);
                 if(dialog.ShowDialog(this)==DialogResult.OK) {
                     bool languageChanged=settings.InterfaceLanguage!=dialog.Result.InterfaceLanguage;
                     bool reconnect=languageChanged||settings.ListenMode!=dialog.Result.ListenMode||
