@@ -4,6 +4,35 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.87 · 首次试译、VR 回复与稳定性 / Setup, VR replies and stability
+
+### English
+
+Download **VRCTranslate-v0.4.87-win-x64.zip**, extract the entire folder and run **VRChatTranslator.exe**. Translation requires a working API. Your first test translation counts toward usage.
+
+- Try a sentence during setup. If a request fails, keep your text and retry. Skipped audio features stay unavailable until configured.
+- Recover a failed VR reply without sending an already submitted Chatbox message twice.
+- Reduce idle CPU use and memory retained after screenshot OCR. Keep scrolling, selection and Japanese readings responsive.
+- Reconnect briefly interrupted listening sources without switching devices. Cancel stalled speech and glossary requests without waiting for network cleanup on the UI thread.
+
+### 日本語
+
+Windows x64 用の ZIP を展開し、フォルダー内の **VRChatTranslator.exe** を起動してください。翻訳には API が必要です。初回のお試し翻訳も利用量に含まれます。
+
+- 初期設定で短い文を試せます。失敗しても入力した文を残したまま再試行できます。音声機能は設定後に使えます。
+- VR で返信をやり直す際、送信済みのチャットを二重に送らないようにしました。
+- 待機中の CPU 使用率と、スクリーンショットの文字認識後に残るメモリを削減しました。
+- 聞き取りが一時的に途切れたときは同じ音源に再接続します。読み上げや用語検索のキャンセル時に画面が固まる問題も改善しました。
+
+### 简体中文
+
+下载 Windows x64 压缩包，完整解压后运行 **VRChatTranslator.exe**。翻译需要可用的 API，首次试译也会计入用量。
+
+- 初次设置时可以直接试译，失败后保留输入并支持重试。跳过的音频功能可稍后配置。
+- VR 回复失败后可继续处理，避免重复发送已经提交的聊天文字。
+- 降低主窗口待机 CPU 占用和截图识字后的内存占用，保留滚动、选字和日语注音。
+- 听译短暂断开时重连原来源。取消卡住的朗读或术语检索时，界面无需等网络清理结束。
+
 ## v0.4.83 · 多人实时听译 / Live listening in group conversations
 
 - 听译会复核可能把同一句话切开的换人判断，减少句中停顿或语气变化造成的断句。明确停顿和证据不足的接话仍按原有方式处理。继续使用现有的听译 API 配置。

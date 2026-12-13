@@ -11,8 +11,10 @@ using System.Threading;
 
 namespace VrLanguage {
 internal static class ScreenshotTextDetector {
+    // Fullscreen and cropped images have different shapes. Reuse the CPU arena
+    // without reserving extra peak-sized buffers for shape-specific patterns.
     static readonly Lazy<ListenOrt> model=new Lazy<ListenOrt>(()=>
-        new ListenOrt("VRCTranslate.Screenshot.Detector",1,"fetch_name_0"));
+        new ListenOrt("VRCTranslate.Screenshot.Detector",1,cacheMemoryPattern:false,outputNames:new[]{"fetch_name_0"}));
     static readonly object gate=new object();
     static readonly float[] mean={.485f,.456f,.406f},deviation={.229f,.224f,.225f};
 

@@ -25,7 +25,7 @@ internal static class VrWorkspaceRules {
     internal static VrWorkspacePhase Phase(string action) {
         switch(action) {
             case "record":return VrWorkspacePhase.Idle|VrWorkspacePhase.Recording;
-            case "confirm":return VrWorkspacePhase.Review;
+            case "confirm":return VrWorkspacePhase.Review|VrWorkspacePhase.Failed;
             case "revise":return VrWorkspacePhase.Review|VrWorkspacePhase.RevisionRecording;
             case "redo":return VrWorkspacePhase.Review|VrWorkspacePhase.Failed;
             case "cancel":return VrWorkspacePhase.Recording|VrWorkspacePhase.Working|VrWorkspacePhase.Review|VrWorkspacePhase.Failed|VrWorkspacePhase.RevisionRecording;

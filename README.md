@@ -5,11 +5,11 @@
 **[Download for Windows](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** · [Setup](#get-started) · [日本語](#日本語) · [简体中文](#简体中文) · [Contributors](#contributors)
 
 > **One DeepSeek API key. A few minutes to set up.**
-> Translation requires a working API. With a DeepSeek key and some credit, paste the key and click **Test**. The app fills in the rest. The same key covers text translation, speech recognition, screenshot OCR, and Stella playback in supported languages.
+> Translation requires a working API. With a DeepSeek key and some credit, paste the key and click **Try a translation**. The app fills in the rest. The same key covers text translation, speech recognition, screenshot OCR, and Stella playback in supported languages.
 
 ![Cinematic VR subtitles with a Japanese reply awaiting confirmation above the incoming bilingual conversation](docs/vrchat-live-translator.png)
 
-*v0.4.72 UI preview with an example conversation. Your reply sits above the incoming subtitles.*
+*v0.4.87 UI preview with an example conversation. Your reply sits above the incoming subtitles.*
 
 <details>
 <summary>Desktop workspace and SteamVR wrist panel</summary>
@@ -53,8 +53,8 @@ Prices checked November 29, 2026. The weekly example uses the November 27 exchan
 ## Get started
 
 1. Download the Windows x64 ZIP from the **[latest release](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)**. Extract the folder and run **VRChatTranslator.exe**.
-2. Choose your language. Get a key from the [DeepSeek Platform](https://platform.deepseek.com/api_keys), paste it on the API page, and click **Test**.
-3. Choose two translation languages and try a short sentence. Pick a microphone or listening source when you need one.
+2. Choose your language. Get a key from the [DeepSeek Platform](https://platform.deepseek.com/api_keys), paste it on the API page, and click **Try a translation**.
+3. The trial uses your API balance. Set up your microphone and listening source, or skip them and configure them later.
 
 **For VR**, start SteamVR and enable **VR Overlay**. The in-headset setup has separate calibration for subtitles and the screenshot viewfinder. Enable OSC in VRChat to send to Chatbox. For synthesized voice output, configure a dedicated virtual audio cable. Close any older copy of the app before opening this version.
 
@@ -73,7 +73,7 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 [English](#vrchat-live-translator) · **日本語** · [简体中文](#简体中文) · [開発協力](#contributors)
 
 > **DeepSeek API キーは1つ。設定は数分。**
-> 翻訳には API の設定が必要です。DeepSeek API キーと利用可能な残高があれば、キーを貼り付けて接続をテストするだけです。同じキーでテキスト翻訳、音声認識、画像の文字認識、対応言語の Stella 読み上げを使えます。
+> 翻訳には API の設定が必要です。DeepSeek API キーと利用可能な残高があれば、キーを貼り付けて「試しに翻訳」を押すだけです。同じキーでテキスト翻訳、音声認識、画像の文字認識、対応言語の Stella 読み上げを使えます。
 
 ## できること
 
@@ -108,8 +108,8 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 ## 使い始める
 
 1. **[最新リリース](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)**から Windows x64 版の ZIP をダウンロードし、フォルダーごと展開して **VRChatTranslator.exe** を起動します。
-2. 表示言語を選び、[DeepSeek Platform](https://platform.deepseek.com/api_keys) で発行したキーを API の画面に貼り付けてテストします。
-3. 2つの言語を選び、短い文を翻訳してみます。マイクや聞き取りの音源は必要に応じて設定できます。
+2. 表示言語を選び、[DeepSeek Platform](https://platform.deepseek.com/api_keys) で発行したキーを API の画面に貼り付けて「試しに翻訳」を押します。
+3. お試し翻訳も利用量に含まれます。マイクや聞き取りの音源は必要に応じて設定できます。
 
 **VR で使う場合**は、SteamVR の起動中に VR オーバーレイを有効にします。ヘッドセット内で字幕と撮影範囲を個別に調整できます。チャットボックスへの送信には VRChat の OSC、音声送信には専用の仮想オーディオケーブルが必要です。更新時は旧版を終了してから新版を起動します。
 
@@ -128,7 +128,7 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 [English](#vrchat-live-translator) · [日本語](#日本語) · **简体中文** · [贡献者](#contributors)
 
 > **一把 DeepSeek API 密钥，几分钟配好。**
-> 翻译必须配置可用的 API。手上有 DeepSeek 密钥和可用余额时，粘贴密钥、点「测试」就行。文字翻译、语音识别、截图识字和支持语言的 Stella 朗读都用这把密钥。
+> 翻译必须配置可用的 API。手上有 DeepSeek 密钥和可用余额时，粘贴密钥、点「试译」就行。文字翻译、语音识别、截图识字和支持语言的 Stella 朗读都用这把密钥。
 
 ## 能做什么
 
@@ -163,8 +163,8 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 ## 怎么开始
 
 1. 从 **[最新版本](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** 下载 Windows x64 ZIP，完整解压，打开 **VRChatTranslator.exe**。
-2. 选好界面语言，在 API 页粘贴从 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) 申请的密钥，点「测试」。
-3. 选两种语言，先翻一句短句。麦克风和听译来源可以用到时再设置。
+2. 选好界面语言，在 API 页粘贴从 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) 申请的密钥，点「试译」。
+3. 试译会计入 API 用量。麦克风和听译来源可以现在配置，也可以跳过，之后配好再用。
 
 **在 VR 里用**要先开 SteamVR，再启用「VR 覆盖层」。字幕和截图取景框在头显内分别校准。直接发到聊天框需要在 VRChat 开启 OSC，发送合成语音需要配置专用虚拟声卡。升级时先退出旧版，再打开新版。
 

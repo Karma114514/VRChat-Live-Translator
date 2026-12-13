@@ -24,7 +24,9 @@ internal static class ProtocolTests {
         Console.WriteLine("PASS: "+message);
     }
 
-    static int Main() {
+    static int Main(string[] args) {
+        // Only used by CheckServerLifetime. The child exits when its parent closes the pipe.
+        if(args.Length==1&&args[0]=="--lifetime-probe") {Console.ReadLine();return 0;}
         try {
             Run().GetAwaiter().GetResult();
             Console.WriteLine(checks+" checks passed.");
@@ -66,9 +68,12 @@ internal static class ProtocolTests {
         CheckVrCaptionFacing();
         CheckHandsFreeTurns();
         CheckVrWorkspaceCaptions();
+        CheckReplyGuidance();
+        CheckReplyRecovery();
         CheckVrWorkspaceLongText();
         await CheckReplyConditions();
         await CheckGlossary();
+        await CheckStreamingCancellation(settings);
         await CheckTemporaryConditionsAndRuby();
         await CheckReadingCoverage();
         await CheckIncomingSpeech();
@@ -92,6 +97,9 @@ internal static class ProtocolTests {
         CheckScreenshot();
         CheckVrGrip();
         CheckSteamVrQuit();
+        CheckServerLifetime();
+        CheckAudioReopen();
+        CheckRecordedBuffer();
         Check(!Recorder.ShouldFinish(59.9,false)&&Recorder.ShouldFinish(60,false)&&Recorder.ShouldFinish(1,true),
             "Recording stops after one minute or when the capture device finishes");
         var devices=new[]{new InputDevice{Id=1,Name="Headset"},new InputDevice{Id=2,Name="Headset"}};
@@ -212,6 +220,134 @@ internal static class ProtocolTests {
         Check(runtime.QuitRequested(),"The SteamVR shutdown event is detected");
         runtime.ConfirmQuit();
         Check(events.Acknowledgements==1,"The overlay acknowledges shutdown through the matching OpenVR interface");
+    }
+
+    // Emulate a Framework HTTP stream that ignores ReadAsync's token after headers.
+    sealed class StalledBody : MemoryStream {
+        readonly TaskCompletionSource<int> read=new TaskCompletionSource<int>();
+        public volatile int CancellingThread;
+        public bool DisposedOnCaller,Started;
+        public override Task<int> ReadAsync(byte[] bytes,int offset,int count,CancellationToken token) {
+            Started=true;
+            return read.Task;
+        }
+        protected override void Dispose(bool disposing) {
+            if(disposing&&!read.Task.IsCompleted) {
+                DisposedOnCaller=Thread.CurrentThread.ManagedThreadId==CancellingThread;
+                read.TrySetException(new IOException("stream closed"));
+            }
+            base.Dispose(disposing);
+        }
+    }
+    sealed class StalledHandler : HttpMessageHandler {
+        internal readonly List<StalledBody> Streams=new List<StalledBody>();
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            var body=new StalledBody();
+            Streams.Add(body);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StreamContent(body)});
+        }
+    }
+    static async Task CheckStreamingCancellation(Settings settings) {
+        foreach(bool speech in new[]{false,true}) {
+            var handler=new StalledHandler();
+            using(var api=new Api(handler))
+            using(var stop=new CancellationTokenSource()) {
+                Task work=speech?(Task)api.SynthesizeJapanese(settings,"テスト",stop.Token):
+                    api.ResearchGlossaryBatch(settings,"Deadlock",new GlossaryBatch("test","",true),
+                        PairLanguage.Get("en"),PairLanguage.Get("ja"),new string[0],new InterfaceText("en"),stop.Token);
+                Check(handler.Streams.Count==(speech?1:2)&&handler.Streams.All(s=>s.Started),
+                    "Stalled "+(speech?"speech":"catalog")+" test reached the body without external I/O");
+                foreach(var stream in handler.Streams)stream.CancellingThread=Thread.CurrentThread.ManagedThreadId;
+                stop.Cancel();
+                foreach(var stream in handler.Streams)stream.CancellingThread=0;
+                if(await Task.WhenAny(work,Task.Delay(3000))!=work)throw new Exception("Stalled response survived cancellation");
+                bool cancelled=false;
+                try {await work;}catch(OperationCanceledException){cancelled=true;}
+                Check(cancelled&&handler.Streams.All(s=>!s.DisposedOnCaller),
+                    "Cancelling "+(speech?"speech":"catalog")+" closes stalled streams away from the caller");
+            }
+        }
+    }
+
+    static void CheckServerLifetime() {
+        const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+        using(var child=Process.Start(new ProcessStartInfo {
+            FileName=typeof(ProtocolTests).Assembly.Location,Arguments="--lifetime-probe",
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true
+        }))
+        using(var runtime=(VrRuntime)FormatterServices.GetUninitializedObject(typeof(VrRuntime))) {
+            var handle=VrRuntime.WatchServer(child.Id);
+            try {
+                typeof(VrRuntime).GetField("serverPid",members).SetValue(runtime,child.Id);
+                typeof(VrRuntime).GetField("serverExit",members).SetValue(runtime,handle);
+                Check(handle!=null&&runtime.SameServer,"Overlay watches the original process without opening SteamVR");
+            } finally {child.StandardInput.Close();}
+            Check(child.WaitForExit(5000)&&!runtime.SameServer,"A server exit invalidates the overlay even if its PID could be reused");
+            runtime.Dispose();
+            Check(handle.IsClosed,"Repeated overlay disposal releases the process watch");
+        }
+    }
+
+    static void CheckAudioReopen() {
+        var config=new Settings{ListenMode="device",ListenDevice="simulated-output"};
+        var signal=new ListenSignal();
+        foreach(uint code in new uint[]{0x88890004,0x88890026,0x88890010,0x80070490}) {
+            int calls=0;
+            ListenSession.FollowSource(config,signal,(pid,id,token)=>{
+                if(pid!=0||id!=config.ListenDevice)throw new Exception("Changed audio source");
+                if(++calls==1) {
+                    signal.Reset(ListenSignalPhase.Connected);
+                    throw new System.Runtime.InteropServices.COMException("transient",unchecked((int)code));
+                }
+            },CancellationToken.None);
+            Check(calls==2,"A transient audio interruption reopens only the original endpoint "+code.ToString("X8"));
+        }
+        int attempts=0;
+        using(var stop=new CancellationTokenSource()) {
+            ListenSession.FollowSource(config,signal,(pid,id,token)=>{
+                attempts++;stop.CancelAfter(30);
+                throw new System.Runtime.InteropServices.COMException("lost",unchecked((int)0x88890004));
+            },stop.Token);
+            Check(attempts==1&&stop.IsCancellationRequested,"Stopping listening interrupts a pending reconnect");
+        }
+        attempts=0;
+        bool denied=false;
+        try {
+            ListenSession.FollowSource(config,signal,(pid,id,token)=>{
+                attempts++;throw new UnauthorizedAccessException();
+            },CancellationToken.None);
+        } catch(UnauthorizedAccessException) {denied=true;}
+        Check(denied&&attempts==1,"Permission errors are surfaced immediately without retrying or switching devices");
+        attempts=0;
+        bool missing=false;
+        try {
+            ListenSession.FollowSource(config,signal,(pid,id,token)=>{
+                attempts++;throw new System.Runtime.InteropServices.COMException("missing",unchecked((int)0x80070490));
+            },CancellationToken.None);
+        } catch(System.Runtime.InteropServices.COMException) {missing=true;}
+        Check(missing&&attempts==1,"A missing saved device does not delay the initial setup error");
+    }
+
+    static void CheckRecordedBuffer() {
+        var storage=new byte[]{1,2,3,4,5,6,255,255};
+        foreach(int rate in new[]{16000,24000,48000}) {
+            var clip=Recorder.Wav(storage,rate,6);
+            Check(clip.Length==50&&BitConverter.ToInt32(clip,4)==42&&BitConverter.ToInt32(clip,24)==rate&&
+                BitConverter.ToInt32(clip,28)==rate*2&&BitConverter.ToInt32(clip,40)==6&&
+                clip.Skip(44).SequenceEqual(storage.Take(6)),"WAV includes only recorded PCM at "+rate+" Hz");
+        }
+        var append=typeof(Recorder).GetMethod("AppendPcm",BindingFlags.Instance|BindingFlags.NonPublic);
+        using(var recorder=new Recorder()) {
+            append.Invoke(recorder,new object[]{storage});
+            Check(recorder.Stop().SequenceEqual(Recorder.Wav(storage)),"Manual recording excludes unused buffer capacity");
+        }
+        using(var recorder=new Recorder()) {
+            var full=new byte[Recorder.MaxPcmBytes+4];
+            full[Recorder.MaxPcmBytes-1]=99;
+            append.Invoke(recorder,new object[]{full});
+            var clip=recorder.Stop();
+            Check(clip.Length==Recorder.MaxPcmBytes+44&&clip.Last()==99,"Maximum length preserves the complete final sample");
+        }
     }
 
     static void CheckNearPauseSpeakerSplit() {
@@ -1609,6 +1745,15 @@ internal static class ProtocolTests {
             var proof=ScreenshotLineReader.Read(original,anchors,CancellationToken.None);
             Check(proof.SequenceEqual(new[]{"Main railway station","Departures","Tickets"}),
                 "Bundled reader verifies individual crops without inferring their positions from cloud text");
+            using(var crop=original.Clone(new Rectangle(20,35,440,60),original.PixelFormat)) {
+                bool interrupted=false;
+                try {ScreenshotTextDetector.Detect(crop,new CancellationToken(true));}
+                catch(OperationCanceledException) {interrupted=true;}
+                var narrow=ScreenshotTextDetector.Detect(crop,CancellationToken.None);
+                Check(interrupted&&narrow.Length==1&&narrow[0].Contains(90,38)&&
+                    ScreenshotTextDetector.Detect(original,CancellationToken.None).SequenceEqual(anchors),
+                    "Cancelled, cropped and full images can share a detector without shifting the original anchors");
+            }
             var page=new ScreenshotTextRegions(original.Size,anchors);
             page.ReadPage(new[]{new ScreenOcrBlock("Main railway station\nDepartures\nTickets",new[]{30,90,800,310})});
             Check(page.Unread().Length==0&&page.Finish().Select(block=>block.Text).SequenceEqual(new[]{"Main railway station","Departures","Tickets"}),
@@ -2344,6 +2489,52 @@ internal static class ProtocolTests {
         Check(saved.Completed&&saved.OpacityMultiplier==.55f&&Math.Abs((upper.Y-lower.Y)-.155f*.85f)<.0001f,
             "Subtitle setup saves group adjustments and scales the distance between the two rows");
     }
+    static void CheckReplyRecovery() {
+        var draft=new VrReplyDraft(3,true,"both");
+        draft.FeedbackFor(VrReplyStage.Failed,"recognition",100);
+        Check(!draft.Recoverable,"Empty recognition cannot be retranslated");
+        draft.Side=0;draft.Original="hello";
+        Check(draft.Recoverable&&!draft.CanSubmit(-1,200),"A preserved transcript can only be retried, never submitted directly");
+        draft.Translation="你好";
+        Check(draft.Recoverable,"A failed submission retains a reviewable translation");
+        draft.TextSubmitted=true;
+        Check(draft.Recoverable,"Voice can be recovered before playback without another chatbox send");
+        draft.VoiceStarted=true;
+        Check(!draft.Recoverable,"Partially played audio cannot be replayed by the retry gesture");
+        var input=new VrWorkspaceInput();
+        var map=VrWorkspaceRules.Defaults();
+        var samples=new VrWorkspaceSample[12];
+        Func<int,bool,VrWorkspacePhase,string> press=(t,down,phase)=>{
+            samples[4].Click=down;
+            return input.Read(map,samples,t,phase);
+        };
+        var failed=VrWorkspacePhase.Failed;
+        press(0,false,failed);press(100,true,failed);press(150,false,failed);
+        Check(press(200,true,failed)=="confirm","The existing confirmation gesture can recover a failed reply");
+        var review=VrWorkspacePhase.Review;
+        Check(press(201,true,review)==null&&press(270,false,review)==null&&press(350,true,review)==null,
+            "Held or trailing retry presses cannot send the recovered draft");
+        Check(press(410,false,review)==null&&press(460,true,review)=="confirm","A fresh confirmation is required after recovery");
+    }
+    static void CheckReplyGuidance() {
+        var profile=new Settings();
+        var auto=new VrReplyDraft(1,true,"text"){TextSubmitted=true};
+        Check(!auto.LearnConfirmation(profile)&&profile.VrGuidedReplies==0,"Hands-free sends do not teach confirmation");
+        for(int i=0;i<3;i++) {
+            var draft=new VrReplyDraft(i,false,"text");
+            draft.Ready(i,100);
+            Check(draft.ShowGuide(profile.VrGuidedReplies)&&!draft.LearnConfirmation(profile),"An unsent draft shows help without advancing");
+            draft.TextSubmitted=true;
+            Check(draft.LearnConfirmation(profile)&&!draft.LearnConfirmation(profile)&&profile.VrGuidedReplies==i+1,"One lesson per manual submission");
+        }
+        var next=new VrReplyDraft(4,false,"text");
+        next.Ready(4,120);
+        Check(!next.ShowGuide(profile.Clone().VrGuidedReplies),"Learned replies keep only the send cue across a settings round trip");
+        next.FeedbackFor(VrReplyStage.Failed,"error",130);
+        Check(next.ShowGuide(3),"Failure restores the correction cues");
+        next.FeedbackFor(VrReplyStage.Finished,"ok",140);
+        Check(!next.ShowGuide(0),"Completed replies have no gesture hints");
+    }
     static void CheckVrWorkspaceCaptions() {
         var problems=new List<string>();
         const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -2375,6 +2566,23 @@ internal static class ProtocolTests {
                     }
                     set(panel,"workspaceSettings",false);
                     view="main";panel.DrawFrame(frame);
+                    frame.Listening=true;view="listening";panel.DrawFrame(frame);
+                    frame.Listening=false;
+                    config.VrGuidedReplies=3;
+                    config.VrBindings.Remove("conversation");
+                    Check(panel.StoreWorkspaceBinding("redo",new VrBinding{Key=1,Gesture=0})==""&&config.VrGuidedReplies==0&&
+                        panel.ReplyHelp().Contains("Y ×2"),"New bindings restore guided replies in "+code);
+                    view="reply cues";screen=new Rectangle(0,0,VrCaptionProfile.TextureWidth,VrCaptionProfile.UpperHeight);
+                    using(var guide=VrConversationLayer.Draw(181,locale.Get("vrMyReply")+" · "+locale.Get("replyAwaiting")+" / "+locale.Get("vrReplyOutput_both"),
+                        "うん、屋上で会おう","好呀，我们在屋顶见吧",panel.ReplyHelp(),true,panel.CaptionBinding("confirm"),locale.Get("chatboxSendShort"))) {}
+                    config.VrBindings["redo"]=new VrBinding {Key=6,Gesture=3};
+                    config.VrBindings["cancel"]=new VrBinding {Key=7,Gesture=3};
+                    using(var guide=VrConversationLayer.Draw(181,locale.Get("vrMyReply"),"Hello","你好",panel.ReplyHelp(),true,
+                        panel.CaptionBinding("confirm"),locale.Get("chatboxSendShort"))) {}
+                    foreach(var action in new[]{"vrRestoreDraft","vrReplyRetry","vrReplyShorten"})
+                        using(var card=VrConversationLayer.Draw(181,locale.Get("vrMyReply"),"Try again","Hello",panel.ReplyHelp(),true,
+                            panel.CaptionBinding("confirm"),locale.Get(action))) {}
+                    screen=new Rectangle(0,0,VrPanel.Width,VrPanel.Height);
                     set(panel,"copyDrawer",true);
                     view="copy options";panel.DrawFrame(frame);
                     set(panel,"copyDrawer",false);set(panel,"conversationDrawer",true);

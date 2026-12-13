@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace VrLanguage {
 [StructLayout(LayoutKind.Sequential)]
@@ -85,7 +86,30 @@ internal sealed class VrRuntime : IDisposable {
     readonly Dictionary<uint,ControllerParts> parts=new Dictionary<uint,ControllerParts>();
     readonly int serverPid;
     public int ServerPid {get {return serverPid;}}
-    public bool SameServer {get {return serverPid!=0&&serverPid==FindServer();}}
+    // Pin the process identity across PID reuse. A synchronization-only handle
+    // avoids enumerating every process on the UI thread four times per second.
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern SafeWaitHandle OpenProcess(uint access,bool inherit,int pid);
+    [DllImport("kernel32.dll")]
+    static extern uint WaitForSingleObject(SafeWaitHandle handle,uint milliseconds);
+    SafeWaitHandle serverExit;
+    internal static SafeWaitHandle WatchServer(int pid) {
+        var process=OpenProcess(0x00100000,false,pid); // SYNCHRONIZE
+        if(!process.IsInvalid)return process;
+        process.Dispose();
+        return null;
+    }
+    public bool SameServer {
+        get {
+            if(serverPid==0)return false;
+            if(serverExit!=null) {
+                uint state=WaitForSingleObject(serverExit,0);
+                if(state==258)return true; // WAIT_TIMEOUT: still running
+                if(state==0)return false;
+            }
+            return serverPid==FindServer();
+        }
+    }
     internal static int FindServer() {
         var processes=Process.GetProcessesByName("vrserver");
         try {return processes.Length==1?processes[0].Id:0;}
@@ -197,6 +221,7 @@ internal sealed class VrRuntime : IDisposable {
             system=Table("IVRSystem_023",true);
             settings=Table("IVRSettings_003",true);
             if(withOverlay) {
+                serverExit=WatchServer(serverPid);
                 overlay=Table("IVROverlay_028",true);
                 models=Table("IVRRenderModels_006",false);
                 input=Table("IVRInput_010",false);
@@ -738,6 +763,7 @@ internal sealed class VrRuntime : IDisposable {
         if(error!=0||CurrentBinding()!=url) throw new IOException("SteamVR did not save the selected binding.");
     }
     public void Dispose() {
+        if(serverExit!=null) {serverExit.Dispose();serverExit=null;}
         if(library==IntPtr.Zero) return;
         try {if(mirror!=null) {mirror.Dispose();mirror=null;}}
         finally {

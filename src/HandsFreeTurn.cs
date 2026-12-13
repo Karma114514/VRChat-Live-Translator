@@ -93,9 +93,7 @@ internal sealed class HandsFreeTurn {
         lock(sync) {
             // Keep a very short release so the last consonant has room, but drop the rest of the gap.
             int length=lastVoice==0?0:(int)Math.Min(speech.Length,lastVoice+4800);
-            var trimmed=new byte[length];
-            Array.Copy(speech.GetBuffer(),trimmed,length);
-            return Recorder.Wav(trimmed);
+            return Recorder.Wav(speech.GetBuffer(),24000,length);
         }
     }
 }

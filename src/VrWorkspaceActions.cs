@@ -29,7 +29,8 @@ internal sealed partial class PairWindow {
         settings=next;
         if(vrPanel!=null) vrPanel.WorkspaceRefresh();
         if(current.DesktopAppearance!=next.DesktopAppearance)ApplyAppearance(DesktopTheme.FromId(next.DesktopAppearance));
-        if(current.VrReplyDirect&&!next.VrReplyDirect&&voice!=null&&voice.HandsFree)CancelVrReply();
+        if(current.VrReplyDirect&&!next.VrReplyDirect&&IsCurrentVrReply(vrReply)&&vrReply.Direct&&
+            !vrReply.TextSubmitted&&vrReply.CanCancel)CancelVrReply();
         if(current.ListenMode!=next.ListenMode||current.ListenDevice!=next.ListenDevice||
             current.ListenProcess!=next.ListenProcess||current.ListenSourceLanguage!=next.ListenSourceLanguage) {
             if(listenSession!=null) {StopListening();restartListening=true;}
@@ -72,13 +73,28 @@ internal sealed partial class PairWindow {
         long now=vrConversationClock.ElapsedMilliseconds;
         if(now-workspaceRecordAt<300)return;
         workspaceRecordAt=now;
-        if(action=="redo") {CancelVrReply();if(voice!=null)return;ToggleVrConversationRecord();return;}
+        if(action=="redo") {
+            var pending=DisplayVrReply();
+            if(pending==null||pending.TextSubmitted)return;
+            CancelVrReply();
+            if(voice==null)ToggleVrConversationRecord();
+            return;
+        }
+        if(action=="confirm") {
+            var draft=DisplayVrReply();
+            if(draft==null||vrPanel==null||!vrPanel.ConversationAvailable)return;
+            if(draft.Recoverable) {
+                if(vrPanel.VisibleRecovery==draft)RetryVrReply();
+                return;
+            }
+            if(!draft.CanSubmit(vrPanel.VisibleReplyTicket,now))return;
+        }
         if(action=="record"||action=="confirm")ToggleVrConversationRecord();
     }
     void ToggleVrVoiceRevision() {
         var draft=vrReply;
         if(voice!=null&&voice.RevisionInstruction) {FinishRecording(voice);return;}
-        if(voice!=null||!IsCurrentVrReply(draft)||draft.Stage!=VrReplyStage.Ready||!VrVoiceReady())return;
+        if(voice!=null||!IsCurrentVrReply(draft)||draft.Stage!=VrReplyStage.Ready||draft.TextSubmitted||!VrVoiceReady())return;
         draft.Direct=false;
         draft.Stage=VrReplyStage.Recording;draft.Ticket=-1;draft.Expires=long.MaxValue;
         StartRecording(null,false,draft,revisionInstruction:true);

@@ -21,6 +21,7 @@ internal sealed class VrOptions : Form {
     readonly Label connection=Style.Label("",10,Style.Muted);
     readonly Timer connectionTimer=new Timer {Interval=350};
     bool updating;
+    event Action<Settings> syncControls;
 
     public static string TextFor(InterfaceText ui,string english,string chinese) {
         return ui.Code=="zh-Hans"||ui.Code=="zh-Hant"?chinese:english;
@@ -42,7 +43,7 @@ internal sealed class VrOptions : Form {
         var layout=SettingsPage(ui.Get("settingsGeneral"),52,42,52,41,49,54);
         var listen=SettingsPage(ui.Get("listenTitle"),52,45,45,47,47,45);
         var capture=SettingsPage(Word("Screenshots","截图"),52,45,45,47,45);
-        var keys=SettingsPage(Word("Shortcuts","快捷键"),52,49,66,49);
+        var keys=SettingsPage(Word("Shortcuts","快捷键"),52,49,66,49,50);
         var appearance=SettingsPage(ui.Get("appearance"),52,49,45,44,44);
         var tabs=new ThemeTabs(showFrame:false,vertical:true) {Padding=new Padding(13)};
         Controls.Add(tabs);
@@ -98,7 +99,7 @@ internal sealed class VrOptions : Form {
                 scaleValue.Text=scale.Value+"%";
                 if(!updating) {scaleTimer.Stop();scaleTimer.Start();}
             };
-            FormClosing+=(s,e)=>ApplySize();
+            FormClosing+=(s,e)=>{if(scaleTimer.Enabled)ApplySize();};
         }
         if(setFade!=null) {
             gazeFade.Text=Word("Fade wrist panel when looking away","视线移开时渐隐腕上面板");
@@ -138,6 +139,8 @@ internal sealed class VrOptions : Form {
             ui.Get("cancel")+"  "+panel.WorkspaceBindingLabel("cancel");
         update();connectionTimer.Tick+=(s,e)=>update();
         ButtonIn(keys,3,"OVR Advanced Settings",openOvrAdvanced);
+        if(panel.WorkspaceToggleConversation!=null)
+            ToggleIn(keys,4,ui.Get("vrHandsFreeMode"),s=>s.VrReplyDirect,null,null,panel.WorkspaceToggleConversation);
         ChoiceIn(appearance,1,ui.Get("appearance"),DesktopTheme.Choices.Select(key=>ui.Get("theme."+key)).ToArray(),
             s=>Math.Max(0,Array.IndexOf(DesktopTheme.Choices,s.DesktopAppearance)),(s,i)=>s.DesktopAppearance=DesktopTheme.Choices[i],save);
     }
@@ -162,13 +165,16 @@ internal sealed class VrOptions : Form {
         Close();
     }
     void ToggleIn(TableLayoutPanel page,int row,string title,Func<Settings,bool> read,Action<Settings,bool> write,
-        Func<Action<Settings>,bool> save) {
+        Func<Action<Settings>,bool> save,Action guardedToggle=null) {
         var toggle=new ThemeSwitch {Dock=DockStyle.Fill,Text=title,Checked=read(settings())};
         toggle.CheckedChanged+=(s,e)=>{
             if(updating)return;
-            if(save(next=>write(next,toggle.Checked)))return;
+            if(guardedToggle!=null) {
+                if(toggle.Checked!=read(settings()))guardedToggle();
+            } else if(save(next=>write(next,toggle.Checked)))return;
             updating=true;try {toggle.Checked=read(settings());} finally {updating=false;}
         };
+        syncControls+=config=>{if(toggle.Checked!=read(config))toggle.Checked=read(config);};
         page.Controls.Add(toggle,0,row);
     }
     void ChoiceIn(TableLayoutPanel page,int row,string title,string[] choices,Func<Settings,int> read,Action<Settings,int> write,
@@ -180,6 +186,7 @@ internal sealed class VrOptions : Form {
             if(save(next=>write(next,picker.SelectedIndex)))return;
             updating=true;try {picker.SelectedIndex=read(settings());} finally {updating=false;}
         };
+        syncControls+=config=>{int value=read(config);if(picker.SelectedIndex!=value)picker.SelectedIndex=value;};
         var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,52));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));
@@ -296,6 +303,17 @@ internal sealed class VrOptions : Form {
         }
     }
     void RefreshConnection() {
+        if(!updating) {
+            updating=true;
+            try {
+                var config=settings();
+                enabled.Checked=config.VrOverlayEnabled;
+                gazeFade.Checked=config.VrPanelGazeFade;
+                if(resizePanel!=null&&!scaleTimer.Enabled&&!scale.Capture)
+                    scale.Value=VrPanel.PanelScale(config.VrPanelScale);
+                if(syncControls!=null)syncControls(config);
+            } finally {updating=false;}
+        }
         string state=OverlaySummary(enabled.Checked);
         if(connection.Text!=state) connection.Text=state;
         recall.Enabled=enabled.Checked;

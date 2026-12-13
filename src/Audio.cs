@@ -112,23 +112,32 @@ public sealed class Recorder : IDisposable {
         } catch(Exception ex) { failure=ex; }
     }
     public bool Finished { get { return capture != null && capture.IsCompleted; } }
-    public byte[] Stop() {
+    internal void FinishCapture() {
         stopping=true;
         if(capture!=null) capture.GetAwaiter().GetResult();
         Release();
         if(failure!=null) throw failure;
-        lock(pcm) return Wav(pcm.ToArray());
+    }
+    public byte[] Stop() {
+        FinishCapture();
+        lock(pcm) return Wav(pcm.GetBuffer(),24000,(int)pcm.Length);
     }
     public static byte[] Wav(byte[] data) {
         return Wav(data,24000);
     }
     internal static byte[] Wav(byte[] data,int rate) {
-        using(var stream=new MemoryStream()) using(var writer=new BinaryWriter(stream)) {
-            writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(36+data.Length);
+        return Wav(data,rate,data.Length);
+    }
+    internal static byte[] Wav(byte[] data,int rate,int length) {
+        if(length<0||length>data.Length)throw new ArgumentOutOfRangeException("length");
+        // Write into the final array. Never include unused capacity or old tail audio.
+        var wave=new byte[checked(44+length)];
+        using(var stream=new MemoryStream(wave,true)) using(var writer=new BinaryWriter(stream)) {
+            writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(36+length);
             writer.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16); writer.Write((short)1); writer.Write((short)1);
             writer.Write(rate); writer.Write(rate*2); writer.Write((short)2); writer.Write((short)16);
-            writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(data.Length); writer.Write(data);
-            return stream.ToArray();
+            writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(length); writer.Write(data,0,length);
+            return wave;
         }
     }
     void Release() {

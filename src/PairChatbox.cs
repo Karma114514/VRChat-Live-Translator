@@ -25,6 +25,9 @@ internal sealed partial class PairWindow {
             bool output=i==ResultSide;
             button.Visible=output;
             button.Enabled=ChatboxTicket(i)>=0;
+            var theme=DesktopTheme.Current;
+            button.BackColor=button.Enabled?theme.Primary:theme.Button;
+            button.ForeColor=button.Enabled?theme.OnPrimary:theme.Disabled;
             bool tooLong=button.Enabled&&VrcChatbox.Validate(VrcChatbox.Normalize(editors[i].Text))==ChatboxResult.TooLong;
             string caption=stacked?"":ui.Get(tooLong?"chatboxEditShort":"chatboxSendShort");
             int width=output?(stacked?48:Math.Max(86,button.CaptionWidth(caption,"",true))):0;

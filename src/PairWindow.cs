@@ -223,8 +223,9 @@ internal sealed partial class PairWindow : Form {
         PlaceActionButton(toolsButton,inset,bottom-2*row,width,row);
         PlaceActionButton(settingsButton,inset,bottom-row,width,row);
     }
+    int retryRevision=-1;
     void RefreshTranslateCaption() {
-        translate.Text=ui.Get("translate")+(stacked||footerWrapped?"":"  ·  Ctrl+Enter");
+        translate.Text=ui.Get(retryRevision==revision?"translateRetry":"translate")+(stacked||footerWrapped?"":"  ·  Ctrl+Enter");
     }
 
     bool arrangingFooter,arrangingLanguageHeader,workspaceRefreshQueued;
@@ -281,9 +282,10 @@ internal sealed partial class PairWindow : Form {
             }
             bool wrapTools=shot+hear>available;
             int options=translationOptionsButton.CaptionWidth(ui.Get("translationOptionsShort"),"",true);
-            int wideTranslate=InterfaceCaption.Width(ui.Get("translate")+"  ·  Ctrl+Enter",translate.Font)+26;
+            int captionWidth=Math.Max(InterfaceCaption.Width(ui.Get("translate"),translate.Font),InterfaceCaption.Width(ui.Get("translateRetry"),translate.Font));
+            int wideTranslate=captionWidth+InterfaceCaption.Width("  ·  Ctrl+Enter",translate.Font)+26;
             footerWrapped=stacked||available<shot+hear+options+wideTranslate+170;
-            int shortTranslate=InterfaceCaption.Width(ui.Get("translate"),translate.Font)+26;
+            int shortTranslate=captionWidth+26;
             bool optionsTextOnly=options+shortTranslate>available;
             if(optionsTextOnly) options=translationOptionsButton.CaptionWidth(ui.Get("translationOptionsShort"),"",false);
             translationOptionsButton.TextOnly=optionsTextOnly;
@@ -619,8 +621,10 @@ internal sealed partial class PairWindow : Form {
             copies[i].Enabled=editors[i].TextLength>0&&(i==source||currentResult||!HasSource())&&!composing;
         RefreshSituation();
         translate.Enabled=CanTranslateSource()&&!composing;
-        translate.BackColor=available?DesktopTheme.Current.Primary:DesktopTheme.Current.Button;
-        translate.ForeColor=available?DesktopTheme.Current.OnPrimary:DesktopTheme.Current.Disabled;
+        RefreshTranslateCaption();
+        bool primary=available&&translate.Enabled&&request==null&&!currentResult;
+        translate.BackColor=primary?DesktopTheme.Current.Primary:DesktopTheme.Current.Button;
+        translate.ForeColor=primary?DesktopTheme.Current.OnPrimary:translate.Enabled?DesktopTheme.Current.Text:DesktopTheme.Current.Disabled;
         translate.AccessibleDescription=available?"":ui.Get("setupTranslationUnavailable");
         SetTooltipText(translate,available?ui.Get("translateShortcut"):translate.AccessibleDescription);
         UpdateQuickCopy();
@@ -791,7 +795,8 @@ internal sealed partial class PairWindow : Form {
         }
         if(Visible&&!String.IsNullOrEmpty(translated)) {
             int result=translatedSide;
-            resultReveal.Run(0,1,210,v=>{
+            resultReveal.Run(0,1,165,v=>{
+                if(!currentResult||result!=translatedSide||editors[result].IsDisposed)return;
                 var theme=DesktopTheme.Current;
                 var a=theme.Muted;var b=theme.Text;
                 editors[result].ForeColor=Color.FromArgb((int)(a.R+(b.R-a.R)*v),(int)(a.G+(b.G-a.G)*v),(int)(a.B+(b.B-a.B)*v));
@@ -883,7 +888,10 @@ internal sealed partial class PairWindow : Form {
         } finally {
             if(ReferenceEquals(request,token)) request=null;
             token.Dispose();
-            if(Current(ticket)) UpdateActions();
+            if(Current(ticket)) {
+                if(!currentResult) retryRevision=ticket;
+                UpdateActions();
+            }
         }
     }
     bool Current(int ticket) { return !IsDisposed&&!Disposing&&revision==ticket; }

@@ -200,7 +200,7 @@ internal sealed partial class VrPanel {
         switch(name) {
             case "record":return locale().Get("recordTool");
             case "confirm":return Word("Confirm send","确认发送");
-            case "redo":return Word("Speak again","重说");
+            case "redo":return locale().Get("replySpeakAgain");
             case "revise":return locale().Get("vrReplyRevise");
             case "cancel":return locale().Get("vrReplyCancel");
             case "conversation":return Word("Toggle conversation","切换对话模式");
@@ -328,6 +328,8 @@ internal sealed partial class VrPanel {
             var values=new Dictionary<string,VrBinding>(config.VrBindings??VrWorkspaceRules.Defaults());
             if(value==null) values.Remove(action);
             else values[action]=value;
+            if(action=="redo"||action=="confirm"||action=="cancel"||action=="record")
+                config.VrGuidedReplies=0;
             config.VrBindings=values;
         })?"":locale().Get("saveFailed");
     }
@@ -605,7 +607,7 @@ internal sealed partial class VrPanel {
         int y=0;
         for(int i=0;i<entries.Length;i++) {
             bool focused=entries[i].Id==active;
-            int height=focused?146:!workspaceBrowsing&&i==1?82:!workspaceBrowsing&&i==2?76:67;
+            int height=focused?146:99;
             workspaceLines.Add(new WorkspaceLine {Entry=entries[i],Top=y,Height=height,Focused=focused});
             y+=height+7;
         }
@@ -661,28 +663,32 @@ internal sealed partial class VrPanel {
         var clip=g.Save();g.SetClip(feedView);
         for(int i=0;i<workspaceLines.Count;i++) {
             var row=workspaceLines[i];
-            int offset=i==0&&!workspaceBrowsing?(int)Math.Min(0,(now-workspaceAnimationAt-265)/30):0;
+            float remaining=Math.Max(0,1-(now-workspaceAnimationAt)/190f);
+            int offset=i==0&&!workspaceBrowsing&&row.Focused?-(int)Math.Round(8*remaining*remaining):0;
             var area=new Rectangle(feedView.Left,feedView.Top+row.Top-(int)workspaceScroll+offset,feedView.Width,row.Height);
             if(!feedView.IntersectsWith(area))continue;
             var entry=row.Entry;
             float alpha=row.Focused?1:workspaceBrowsing?.71f:i==1?.89f:i==2?.79f:.71f;
-            Surface(g,area,BlendWorkspace(row.Focused?theme.Result:theme.Panel,theme.Background,alpha),
-                BlendWorkspace(theme.Border,theme.Background,alpha),11);
+            if(row.Focused) Surface(g,area,theme.Result,theme.Border,11);
+            else if(i>0&&!workspaceLines[i-1].Focused) {
+                using(var line=new Pen(theme.Border)) g.DrawLine(line,area.X+16,area.Top-3,area.Right-16,area.Top-3);
+            }
             Label(g,entry.Caption(locale()),rubyFont,BlendWorkspace(theme.Muted,theme.Background,alpha),
-                new Rectangle(area.X+13,area.Top+3,area.Width-35,28),false);
+                new Rectangle(area.X+16,area.Top+7,area.Width-35,25),false);
             bool originalOnly=settings().ListenDisplay==ListenPreferences.Displays[2]&&entry.Source==VrHistorySource.Listening;
             bool bilingual=settings().ListenDisplay==ListenPreferences.Displays[0]||entry.Source!=VrHistorySource.Listening;
             string text=originalOnly?entry.Original:entry.TranslationText(locale());
             int right=row.Focused?62:14;
-            var main=new Rectangle(area.X+13,area.Top+29,area.Width-right-13,row.Focused?69:22);
-            var original=new Rectangle(main.X,row.Focused?area.Top+107:area.Top+47,main.Width,row.Focused?29:20);
-            bool needDetail=row.Focused&&(VrText.Measure(g,text,resultFont,main.Width).Height>main.Height||
+            var main=new Rectangle(area.X+16,area.Top+(row.Focused?38:30),area.Width-right-16,row.Focused?66:31);
+            int bodyHeight=row.Focused?VrText.Measure(g,text,resultFont,main.Width).Height:0;
+            var original=new Rectangle(main.X,area.Top+(row.Focused?(bodyHeight>48?107:89):62),main.Width,28);
+            bool needDetail=row.Focused&&(bodyHeight>main.Height||
                 bilingual&&!VrText.CaptionFits(g,entry.Original,labelFont,original));
-            if(needDetail)original.Width-=129;
+            if(needDetail) {original.Y=area.Top+107;original.Width-=129;}
             if(row.Focused) VrText.Draw(g,text,resultFont,main,theme.Text,VrText.Wrapped);
             else VrText.Draw(g,text,labelFont,main,BlendWorkspace(theme.Text,theme.Background,alpha),System.Windows.Forms.TextFormatFlags.SingleLine);
             if(bilingual) {
-                var font=row.Focused?labelFont:compactRubyFont;
+                var font=row.Focused?labelFont:rubyFont;
                 Label(g,WorkspaceSnippet(g,entry.Original,font,original),font,BlendWorkspace(theme.Muted,theme.Background,alpha),original,false);
             }
             if(row.Focused) {
@@ -765,7 +771,9 @@ internal sealed partial class VrPanel {
             },primary:settings().VrReplyDirect);
             WorkspaceButton(g,new Rectangle(435+shift,483,37,43),"","optionsDown",theme,
                 ()=>{conversationDrawer=!conversationDrawer;copyDrawer=false;WorkspaceRefresh();});
-            WorkspaceButton(g,new Rectangle(482+shift,483,43,43),"",frame.Listening?"stop":"listen",theme,ListenClick,primary:frame.Listening,
+            string listeningLabel=locale().Get(frame.Listening?"listenStop":"listenStart");
+            int listenWidth=Math.Min(752-10-482-shift,Math.Max(123,50+VrText.Measure(g,listeningLabel,labelFont,500).Width));
+            WorkspaceButton(g,new Rectangle(482+shift,483,listenWidth,43),listeningLabel,frame.Listening?"stop":"listen",theme,ListenClick,primary:frame.Listening,
                 tooltip:frame.ListenCaption);
             WorkspaceButton(g,new Rectangle(752,483,46,43),"","capture",theme,()=>BeginOverlayCapture(false),CanStartCapture(frame),
                 tooltip:locale().Get("vrCaptureFull"));
@@ -783,7 +791,7 @@ internal sealed partial class VrPanel {
             string tooltip=hovered>=0&&hovered<workspaceControls.Count?workspaceControls[hovered].Hint:null;
             string text=hint.Length>0?hint:!String.IsNullOrEmpty(tooltip)?tooltip:settings().VrReplyDirect&&CaptureCaptionPosition.Completed?
                 Word("Microphone active · automatic text reply","麦克风常开 · 自动发送译文"):
-                frame.Listening?frame.ListenCaption:frame.Status;
+                frame.Listening?"":frame.Status;
             Label(g,text,rubyFont,theme.Muted,new Rectangle(23,532,821,25),false);
         }
         if(workspaceChoices!=null) {
@@ -831,7 +839,7 @@ internal sealed partial class VrPanel {
         if(!WorkspacePageOpen&&capturePanelText==null&&!historyOpen) {
             int before=workspaceRevision,selected=workspaceSelected;
             BuildWorkspaceLines(now);
-            if(before!=workspaceRevision||selected!=workspaceSelected||now-workspaceAnimationAt<265)updateNeeded=true;
+            if(before!=workspaceRevision||selected!=workspaceSelected||now-workspaceAnimationAt<190)updateNeeded=true;
         }
     }
 #if VR_LAYOUT_TEST

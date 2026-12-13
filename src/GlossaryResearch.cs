@@ -104,14 +104,21 @@ public sealed partial class Api {
             HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false)) {
             response.EnsureSuccessStatusCode();
             const int limit=8*1024*1024;
-            using(var source=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-            using(var body=new MemoryStream()) {
-                var buffer=new byte[8192];
-                for(int read;(read=await source.ReadAsync(buffer,0,buffer.Length,token).ConfigureAwait(false))!=0;) {
-                    if(body.Length+read>limit) throw new InvalidDataException();
-                    body.Write(buffer,0,read);
+            try {
+                using(CancelStreamingRead(response,token))
+                using(var source=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                using(var body=new MemoryStream()) {
+                    var buffer=new byte[8192];
+                    for(int read;(read=await source.ReadAsync(buffer,0,buffer.Length,token).ConfigureAwait(false))!=0;) {
+                        if(body.Length+read>limit) throw new InvalidDataException();
+                        body.Write(buffer,0,read);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    return Json.Read<object[]>(Encoding.UTF8.GetString(body.GetBuffer(),0,(int)body.Length));
                 }
-                return Json.Read<object[]>(Encoding.UTF8.GetString(body.GetBuffer(),0,(int)body.Length));
+            } catch(Exception) {
+                token.ThrowIfCancellationRequested();
+                throw;
             }
         }
     }

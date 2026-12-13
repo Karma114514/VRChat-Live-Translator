@@ -43,7 +43,9 @@ internal sealed class ListenOrt : IDisposable {
         if(handle==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         return handle;
     }
-    internal ListenOrt(string model,int inputCount,params string[] outputNames) {
+    internal ListenOrt(string model,int inputCount,params string[] outputNames)
+        : this(model,inputCount,true,outputNames) {}
+    internal ListenOrt(string model,int inputCount,bool cacheMemoryPattern,params string[] outputNames) {
         inputs=new IntPtr[inputCount];names=new IntPtr[inputCount];pins=new GCHandle[inputCount];
         outputs=new IntPtr[outputNames.Length];resultNames=new IntPtr[outputNames.Length];
         try {
@@ -58,6 +60,7 @@ internal sealed class ListenOrt : IDisposable {
             IntPtr options=IntPtr.Zero;
             try {
                 Check(Slot<MakeOptions>(10)(out options));
+                if(!cacheMemoryPattern)Check(Slot<DisableMemPattern>(17)(options));
                 Check(Slot<SetInt>(24)(options,1));Check(Slot<SetInt>(25)(options,1));
                 using(var stream=typeof(ListenOrt).Assembly.GetManifestResourceStream(model))
                 using(var data=new MemoryStream()) {
@@ -175,6 +178,7 @@ internal sealed class ListenOrt : IDisposable {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr ErrorText(IntPtr status);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void ReleaseOrt(IntPtr ptr);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr MakeOptions(out IntPtr options);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr DisableMemPattern(IntPtr options);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr MakeEnv(int level,string log,out IntPtr env);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr SetInt(IntPtr options,int value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr MakeSession(IntPtr env,byte[] bytes,UIntPtr size,IntPtr options,out IntPtr session);

@@ -94,6 +94,8 @@ internal sealed class PairSetupWindow : Form {
     readonly Label keyLabel=Style.Label("",11,Style.Text);
     readonly Label microphoneLabel=Style.Label("",11,Style.Text);
     readonly Label status=Style.Label("",10,Style.Muted);
+    readonly Button billing;
+    bool insufficientBalance;
     readonly TextBox trialInput,trialOutput;
     readonly Label trialInputLabel,trialOutputLabel;
     string trialSample="";
@@ -153,10 +155,20 @@ internal sealed class PairSetupWindow : Form {
         if(!onboarding) layout.Controls.Add(heading,0,0);
         instructions.AutoSize=false;
         instructions.Dock=DockStyle.Fill;
-        layout.Controls.Add(instructions,0,1);
+        var guidance=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        guidance.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        guidance.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        guidance.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        instructions.TextAlign=ContentAlignment.MiddleLeft;
+        instructions.Margin=new Padding(4,0,5,0);
+        billing=PairUi.Action("",()=>OpenProviderPage(BillingUrl()));
+        billing.Anchor=AnchorStyles.Right;
+        guidance.Controls.Add(instructions,0,0);
+        guidance.Controls.Add(billing,1,0);
+        layout.Controls.Add(guidance,0,1);
         if(onboarding) layout.RowStyles[2].Height=0;
         else layout.Controls.Add(Field(appLabel,appLanguage),0,2);
-        help=PairUi.Action("",OpenKeyPage);
+        help=PairUi.Action("",()=>OpenProviderPage("https://platform.deepseek.com/api_keys"));
         help.Width=162;
         var keyEntry=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty };
         keyEntry.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -247,8 +259,13 @@ internal sealed class PairSetupWindow : Form {
         };
         key.TextChanged+=(s,e)=>{
             if(testing!=null) return;
+            if(insufficientBalance) SetBillingLink(false);
             if(onboarding) {verifiedTrialProfile=null;ResetProviderTrial();}
-            else UpdatePrimary();
+            else {
+                status.Text=String.IsNullOrWhiteSpace(key.Text)&&Result.Translation.IsConfigured
+                    ?ui.Get("keepProvider"):ui.Get("sampleNotice");
+                UpdatePrimary();
+            }
         };
         if(onboarding) microphone.SelectedIndexChanged+=(s,e)=>UpdateMicrophoneSetupNotice();
         Shown+=(s,e)=>{ appLanguage.Focus(); if(!onboarding) RefreshMicrophones(); };
@@ -275,7 +292,7 @@ internal sealed class PairSetupWindow : Form {
         versionLabel.Margin=Padding.Empty;
         general.Controls.Add(versionLabel,0,3);
         var apiPanel=Category(apiTab,67,54,52,52,-1);
-        apiPanel.Controls.Add(instructions,0,0);
+        apiPanel.Controls.Add(old.GetControlFromPosition(0,1),0,0);
         apiPanel.Controls.Add(old.GetControlFromPosition(0,5),0,1);
         advanced.Anchor=AnchorStyles.Left;
         apiPanel.Controls.Add(advanced,0,2);
@@ -314,7 +331,7 @@ internal sealed class PairSetupWindow : Form {
         choosingLanguage=first;
         var page=first?languagePage:providerPage;
         SwitchPage(page,first?-18:18);
-        AcceptButton=first?next:primary;
+        AcceptButton=first?next:providerFailed?retryProvider:primary;
         if(first) appLanguage.Focus();
         else key.Focus();
     }
@@ -480,6 +497,7 @@ internal sealed class PairSetupWindow : Form {
         heading.Text=ui.Get(onboarding?"translationSetup":"settings");
         Text=onboarding?Program.SetupTitle(ui):ui.Get("appTitle")+" · "+heading.Text;
         instructions.Text=ui.Get(onboarding?"setupInstructions":"settingsInstructions");
+        SetBillingLink(insufficientBalance);
         appLabel.Text=appLanguage.AccessibleName=ui.Get("appLanguage");
         if(onboarding) {
             languageHeading.Text=ui.Get("chooseAppLanguage");
@@ -523,10 +541,27 @@ internal sealed class PairSetupWindow : Form {
             retryProvider.Width=retryWidth;
             retryProvider.Visible=providerFailed;
             if(providerFailed) retryProvider.CreateControl();
+            if(activePage==providerPage) AcceptButton=providerFailed?retryProvider:primary;
+            var theme=DesktopTheme.Current;
+            retryProvider.BackColor=providerFailed?theme.Primary:theme.Panel;
+            retryProvider.ForeColor=providerFailed?theme.OnPrimary:Style.Text;
+            primary.BackColor=providerFailed?theme.Panel:theme.Primary;
+            primary.ForeColor=providerFailed?Style.Text:theme.OnPrimary;
         } else primary.Width=Math.Min(190,Math.Max(154,TextRenderer.MeasureText(primary.Text,primary.Font).Width+14));
     }
-    void OpenKeyPage() {
-        try { Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys"){ UseShellExecute=true }); }
+    string BillingUrl() {
+        if(insufficientBalance) return "https://platform.deepseek.com/top_up";
+        return ui.Code.StartsWith("zh-",StringComparison.Ordinal)
+            ?"https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+            :"https://api-docs.deepseek.com/quick_start/pricing/";
+    }
+    void SetBillingLink(bool balance) {
+        insufficientBalance=balance;
+        billing.Text=ui.Get(balance?"setupBalance":"setupPricing");
+        billing.Width=TextRenderer.MeasureText(billing.Text,billing.Font).Width+24;
+    }
+    void OpenProviderPage(string url) {
+        try { Process.Start(new ProcessStartInfo(url){ UseShellExecute=true }); }
         catch { status.Text=ui.Get("browserFailed"); }
     }
     int microphoneScan;
@@ -627,6 +662,8 @@ internal sealed class PairSetupWindow : Form {
 
         var cancellation=new CancellationTokenSource(TimeSpan.FromSeconds(18));
         testing=cancellation;
+        SetBillingLink(false);
+        bool invalidKey=false;
         SetTesting(true);
         status.Text=ui.Get("testing");
         try {
@@ -649,7 +686,11 @@ internal sealed class PairSetupWindow : Form {
         } catch(HttpRequestException) {
             if(!IsDisposed) status.Text=ui.Get("deepSeekNetworkFailed");
         } catch(ApiResponseException ex) {
-            if(!IsDisposed) status.Text=onboarding&&ex.Status==401?ui.Get("setupTrialInvalidKey"):ex.Message;
+            if(!IsDisposed) {
+                invalidKey=ex.Status==401;
+                if(ex.Status==402) SetBillingLink(true);
+                status.Text=invalidKey?ui.Get("setupTrialInvalidKey"):ex.Message;
+            }
         } catch(InvalidOperationException ex) {
             if(!IsDisposed) status.Text=ex.Message;
         } catch {
@@ -661,11 +702,13 @@ internal sealed class PairSetupWindow : Form {
                 if(onboarding&&TrialResult==null) {providerTested=true;providerFailed=true;}
                 SetTesting(false);
                 UpdatePrimary();
+                if(invalidKey) {key.Focus();key.SelectAll();}
+                else if(onboarding&&providerFailed) retryProvider.Focus();
             }
         }
     }
     void SetTesting(bool busy) {
-        foreach(Control control in new Control[]{appLanguage,key,trialInput,primary,secondary,advanced,back,retryProvider,microphone,categories})
+        foreach(Control control in new Control[]{appLanguage,key,trialInput,primary,secondary,advanced,back,retryProvider,microphone,categories,help,billing})
             if(control!=null) control.Enabled=!busy;
     }
     protected override void Dispose(bool disposing) {

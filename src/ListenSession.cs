@@ -182,7 +182,7 @@ internal sealed class ListenSession {
     }
     internal static void FollowSource(Settings settings,ListenSignal signal,
         Action<int,string,CancellationToken> connect,CancellationToken token) {
-        if(settings.ListenMode=="device") {connect(0,settings.ListenDevice,token);return;}
+        if(settings.ListenMode=="device") {ConnectSource(0,settings.ListenDevice,signal,connect,token);return;}
         string name=settings.ListenMode=="vrchat"?"VRChat":settings.ListenProcess;
         while(!token.IsCancellationRequested) {
             int pid=ListenCapture.FindProcess(name);
@@ -200,12 +200,41 @@ internal sealed class ListenSession {
                 try {
                     process.EnableRaisingEvents=true;
                     if(!process.HasExited) {
-                        signal.Reset(ListenSignalPhase.Connecting);
-                        connect(pid,null,lost.Token);
+                        ConnectSource(pid,null,signal,connect,lost.Token);
                     }
                 } catch(Exception) {
                     if(!lost.IsCancellationRequested) throw;
                 } finally {process.Exited-=exited;}
+            }
+        }
+    }
+    // Reopen only the original endpoint or the still-running process. Never
+    // substitute the default device, and never retry a permission failure.
+    static readonly int[] ReopenDelay={250,750,1500,2500};
+    static bool AudioSourceInterrupted(int error) {
+        return error==unchecked((int)0x88890004)|| // AUDCLNT_E_DEVICE_INVALIDATED
+            error==unchecked((int)0x88890026)||    // AUDCLNT_E_RESOURCES_INVALIDATED
+            error==unchecked((int)0x88890010)||    // AUDCLNT_E_SERVICE_NOT_RUNNING
+            error==unchecked((int)0x80070490);     // endpoint temporarily missing
+    }
+    static void ConnectSource(int pid,string device,ListenSignal signal,Action<int,string,CancellationToken> connect,CancellationToken token) {
+        int attempt=0;
+        while(!token.IsCancellationRequested) {
+            signal.Reset(ListenSignalPhase.Connecting);
+            long start=Stopwatch.GetTimestamp();
+            try {connect(pid,device,token);return;}
+            catch(Exception error) {
+                if(token.IsCancellationRequested)return;
+                if(!AudioSourceInterrupted(error.HResult))throw;
+                int level;bool heard;
+                bool connected=signal.Read(out level,out heard)==ListenSignalPhase.Connected;
+                // A stale device selected at startup should report immediately. During
+                // a reset Windows may temporarily remove a previously active endpoint.
+                if(!connected&&attempt==0&&error.HResult==unchecked((int)0x80070490))throw;
+                if(connected&&Stopwatch.GetTimestamp()-start>=10L*Stopwatch.Frequency)attempt=0;
+                if(attempt>=ReopenDelay.Length)throw;
+                signal.Reset(ListenSignalPhase.Connecting);
+                if(token.WaitHandle.WaitOne(ReopenDelay[attempt++]))return;
             }
         }
     }

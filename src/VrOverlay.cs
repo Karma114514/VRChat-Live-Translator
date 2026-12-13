@@ -161,7 +161,8 @@ internal sealed class VrOverlayFrame {
     internal int CaptionGeneration,CaptionDisplay;
     public string ReplyLabel="",ReplyOriginal="",ReplyText="",ReplyHint="",ReplyRetryLabel="";
     public string ReplyOutputLabel="";
-    public bool ReplyCanCancel,ReplyCanRetry;
+    internal VrReplyDraft Recovery;
+    public bool ReplyCanCancel,ReplyCanRetry,ReplyGuide,ReplyFailed;
     public int ReplyTicket=-1;
     public bool Listening,KeepListenPair;
     public int ChatboxTicket=-1,ReviseTicket=-1,VoiceTicket=-1;
@@ -286,7 +287,7 @@ internal sealed partial class VrPanel : IDisposable {
         timer.Tick+=(s,e)=>Tick();
     }
     public void Start() { retryAt=0;timer.Start();Tick(); }
-    internal void StartAfterLaunch() {retryAt=clock.ElapsedMilliseconds+460;timer.Start();}
+    internal void StartAfterLaunch() {retryAt=clock.ElapsedMilliseconds+460;timer.Interval=460;timer.Start();}
     public void RefreshSize() {Tick();}
     public void Stop() {timer.Stop();Disconnect();SetHistoryOpen(false);FailureStep=VrFailureStep.None;FailureCode=null;}
     public void Suspend(bool suspend) {
@@ -388,6 +389,7 @@ internal sealed partial class VrPanel : IDisposable {
                 retryAt=now+3500;
                 if(quittingServer!=0&&VrRuntime.FindServer()==quittingServer) return;
                 runtime=new VrRuntime(true,quittingServer);
+                timer.Interval=33;
                 quittingServer=0;
                 step=VrFailureStep.Panel;
                 handle=runtime.CreatePanel(Width,Height,meters:desiredWidth);
@@ -544,7 +546,13 @@ internal sealed partial class VrPanel : IDisposable {
             FailureCode=vrError==null?"0x"+ex.HResult.ToString("X8"):"SteamVR #"+vrError.ErrorCode;
             retryAt=now+3500;
             Disconnect(true);
-        } finally {inTick=false;}
+        } finally {
+            inTick=false;
+            // While SteamVR is unavailable the frame loop has nothing to draw.
+            // Wake at the existing retry deadline, including after a server quit.
+            if(runtime==null&&!disposed&&timer.Enabled)
+                timer.Interval=(int)Math.Max(33L,Math.Min(3500L,retryAt-clock.ElapsedMilliseconds));
+        }
     }
     void ResetGrabInput() {
         pointerGrabButton=0;pointerLostAt=-1;

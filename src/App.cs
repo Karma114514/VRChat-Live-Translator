@@ -105,6 +105,16 @@ public class InputBox : TextBox {
         SendMessage(Handle,0xb6,IntPtr.Zero,new IntPtr(target-FirstLine));
     }
     int wheel;
+    int lastFirst=-1,lastLines,lastPage,lastSelection,lastLength;
+    void NotifyViewChange() {
+        if(ViewChanged==null||!IsHandleCreated||Disposing||IsDisposed)return;
+        // A composited editor repaints its siblings too. Do not trigger another paint
+        // from that pass unless the native viewport or the selection actually moved.
+        int first=FirstLine,lines=LineCount,page=PageLines,start=SelectionStart,length=SelectionLength;
+        if(first==lastFirst&&lines==lastLines&&page==lastPage&&start==lastSelection&&length==lastLength)return;
+        lastFirst=first;lastLines=lines;lastPage=page;lastSelection=start;lastLength=length;
+        ViewChanged();
+    }
     public void ScrollWheel(int delta) {
         wheel+=delta;
         int steps=wheel/SystemInformation.MouseWheelScrollDelta;
@@ -123,7 +133,7 @@ public class InputBox : TextBox {
             Composing=false;
             if(CompositionEnded!=null) CompositionEnded(this,EventArgs.Empty);
         }
-        if(ViewChanged!=null&&(m.Msg==0xf||m.Msg==0xb6||m.Msg==0x115||m.Msg==0x5||m.Msg==0x100||m.Msg==0xc||m.Msg==0xb1)) ViewChanged();
+        if(m.Msg==0xf||m.Msg==0xb6||m.Msg==0x115||m.Msg==0x5||m.Msg==0x100||m.Msg==0xc||m.Msg==0xb1) NotifyViewChange();
     }
 }
 sealed class PremiseBox : TextBox {

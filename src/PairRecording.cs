@@ -253,9 +253,14 @@ internal sealed partial class PairWindow {
             var ending=capture;
             capture=null;
             // Device I/O and driver cleanup stay off the window's message thread.
-            byte[] wave=await Task.Run(()=>{ using(ending) return ending.Stop(); });
+            byte[] wave=await Task.Run(()=>{
+                using(ending) {
+                    if(session.Turn==null)return ending.Stop();
+                    ending.FinishCapture();
+                    return session.Turn.Wave();
+                }
+            });
             if(!VoiceActive(session)) return;
-            if(session.Turn!=null) wave=session.Turn.Wave();
             if(wave.Length<44+12000) { status.Text=ui.Get("recordingTooShort"); return; }
             if(ending.Peak<0.0001) { status.Text=ui.Get("recordingSilent"); return; }
             await ProcessRecordedWave(session,snapshot,wave,first,second);
@@ -332,6 +337,7 @@ internal sealed partial class PairWindow {
         if(session.RevisionInstruction) {
             var draft=session.Conversation;
             if(!IsCurrentVrReply(draft)||draft.Side!=fixedSide)return;
+            status.Text=ui.Get("translating");
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
                 timeout.CancelAfter(TimeSpan.FromSeconds(18));
                 try {
@@ -361,6 +367,9 @@ internal sealed partial class PairWindow {
     async Task ProcessVrTranscript(RecordingSession session,Settings snapshot,string transcript,PairLanguage from,PairLanguage to) {
         var draft=session.Conversation;
         if(!IsCurrentVrReply(draft)) return;
+        // Retain the transcript and its original direction even when translation times out.
+        draft.Original=transcript;
+        draft.Side=session.VrSourceSide;
         status.Text=ui.Get("translating");
         try {
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
@@ -368,13 +377,15 @@ internal sealed partial class PairWindow {
                 string result=await api.TranslateVrMicrophone(snapshot,transcript,from,to,ui,timeout.Token);
                 timeout.Token.ThrowIfCancellationRequested();
                 if(!VoiceActive(session)||!IsCurrentVrReply(draft)) return;
-                draft.Original=transcript;
                 ApplyDetectedText(session.VrSourceSide,transcript,result,fromVoice:true);
                 draft.SetTranslation(session.VrSourceSide,result);
                 draft.HistoryId=replyHistoryId;
             }
         } catch(Exception ex) {
-            if(VoiceActive(session)&&IsCurrentVrReply(draft)) status.Text=RecordingTranslationError(ex);
+            if(VoiceActive(session)&&IsCurrentVrReply(draft)) {
+                status.Text=RecordingTranslationError(ex);
+                if(status.Text==ui.Get("vrMicrophoneLanguageMismatch",from.Name(ui)))draft.Side=-1;
+            }
         }
     }
     async Task ProcessTranscript(RecordingSession session,Settings snapshot,string transcript,PairLanguage first,PairLanguage second) {
@@ -397,7 +408,8 @@ internal sealed partial class PairWindow {
             if(!VoiceActive(session)) return;
             pendingDirectionVoiceArm=session.SendArm;ShowVoiceChoices(transcript);
             if(ex.Message==ui.Get("glossaryUnapplied")) pendingStatus=ex.Message;
-        } catch {
+        } catch(Exception ex) {
+            pendingStatus=RecordingTranslationError(ex)+" · "+pendingStatus;
             // A recorded transcript remains available even if translation or direction detection failed.
             if(!VoiceActive(session)) return;
             pendingDirectionVoiceArm=session.SendArm;ShowVoiceChoices(transcript);

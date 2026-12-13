@@ -89,6 +89,7 @@ public class Settings {
     public int DesktopListenShortcut;
     public bool VrOverlayEnabled;
     public bool VrWorkspaceConfigured;
+    public int VrGuidedReplies;
     public int VrCaptionHold=5;
     public VrCaptionProfile VrCaptionPosition=new VrCaptionProfile();
     public int VrScreenshotCountdown=3;
@@ -543,7 +544,7 @@ public sealed partial class Api : IDisposable {
                     if(!response.IsSuccessStatusCode) {
                         int status=(int)response.StatusCode;
                         string failure;
-                        using(token.Register(response.Dispose))
+                        using(CancelStreamingRead(response,token))
                             failure=await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                         if(ui!=null) throw new ApiResponseException(ErrorMessage(status,failure,ui),status);
                         throw new InvalidOperationException("日文朗读："+ErrorMessage(status,failure));
@@ -569,11 +570,22 @@ public sealed partial class Api : IDisposable {
             throw new InvalidOperationException("百炼未返回可用的朗读音频地址。");
         return new UriBuilder(uri){Scheme="https",Port=-1}.Uri;
     }
+    // After ResponseHeadersRead, .NET Framework can ignore cancellation in a
+    // pending body read. Closing the connection can itself block for ~500 ms.
+    // Keep that work off the UI thread which cancelled playback or search.
+    static CancellationTokenRegistration CancelStreamingRead(HttpResponseMessage response,CancellationToken token) {
+        return token.Register(()=>ThreadPool.QueueUserWorkItem(_=>{
+            try {response.Dispose();}
+            catch(IOException) {}
+            catch(ObjectDisposedException) {}
+            catch(System.Net.WebException) {}
+        }));
+    }
     static async Task<byte[]> ReadSpeech(HttpResponseMessage response,CancellationToken token,bool pcm) {
             if(response.Content.Headers.ContentLength>MaxSpeechBytes)
                 throw new InvalidOperationException("朗读音频过大，无法播放。");
 
-            using(token.Register(response.Dispose))
+            using(CancelStreamingRead(response,token))
             using(var input=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
             using(var audio=new MemoryStream()) {
                 var buffer=new byte[8192];
