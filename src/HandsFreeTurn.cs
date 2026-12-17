@@ -61,6 +61,7 @@ internal sealed class HandsFreeTurn {
     readonly MemoryStream speech=new MemoryStream();
     int loud,quiet,lastVoice;
     bool complete;
+    internal Action Completed;
     internal HandsFreeTurn(ListeningReference reference) {this.reference=reference;}
     internal bool HasSpeech {get {lock(sync) return lastVoice>0;}}
     internal bool Complete {get {lock(sync) return complete;}}
@@ -87,7 +88,11 @@ internal sealed class HandsFreeTurn {
             } else speech.Write(audio,0,audio.Length);
             if(voiced) {lastVoice=(int)speech.Length;quiet=0;}
             else if(++quiet>=7) complete=true;
+            if(!complete)return;
         }
+        // Only the block that closes this turn signals the UI. Never invoke it under the PCM lock.
+        var notify=Completed;
+        if(notify!=null) notify();
     }
     internal byte[] Wave() {
         lock(sync) {

@@ -29,14 +29,26 @@ internal sealed partial class PairWindow {
         settings=next;
         if(vrPanel!=null) vrPanel.WorkspaceRefresh();
         if(current.DesktopAppearance!=next.DesktopAppearance)ApplyAppearance(DesktopTheme.FromId(next.DesktopAppearance));
-        if(current.VrReplyDirect&&!next.VrReplyDirect&&IsCurrentVrReply(vrReply)&&vrReply.Direct&&
-            !vrReply.TextSubmitted&&vrReply.CanCancel)CancelVrReply();
+        ReconcileAutomaticReply(current);
         if(current.ListenMode!=next.ListenMode||current.ListenDevice!=next.ListenDevice||
             current.ListenProcess!=next.ListenProcess||current.ListenSourceLanguage!=next.ListenSourceLanguage) {
             if(listenSession!=null) {StopListening();restartListening=true;}
             UpdateListening();
         } else if(current.ListenDisplay!=next.ListenDisplay) UpdateListening();
         return true;
+    }
+    void ReconcileAutomaticReply(Settings previous) {
+        var draft=vrReply;
+        if(!IsCurrentVrReply(draft)||!draft.Direct||!draft.CanCancel||draft.VoiceStarted)return;
+        bool changedInput=previous.DeviceId!=settings.DeviceId||previous.DeviceName!=settings.DeviceName;
+        bool changedOutput=previous.VoiceSendOutput!=settings.VoiceSendOutput||
+            previous.VrReplyOutput=="both"&&settings.VrReplyOutput!="both";
+        bool preparing=draft.Stage==VrReplyStage.Sending;
+        if((!settings.VrReplyDirect&&(!draft.TextSubmitted||preparing))||
+            (changedInput&&voice!=null&&voice.Conversation==draft)||
+            (changedOutput&&preparing&&draft.SendsVoice)) {
+            CancelVrReply();
+        } else if(changedOutput) draft.DisablePendingVoice();
     }
     void ToggleWorkspaceConversation() {
         if(!settings.VrReplyDirect&&(settings.VrCaptionPosition==null||!settings.VrCaptionPosition.Completed)) {
@@ -119,12 +131,19 @@ internal sealed partial class PairWindow {
             if(session!=null&&session.HandsFree&&session.CanStop)CancelVrReply();
             return;
         }
-        if(session!=null||sending!=null||!settings.VrWorkspaceConfigured)return;
+        if(session!=null||!settings.VrWorkspaceConfigured||request!=null||screenshotOperation!=null||debounce.Enabled||IsComposing())return;
         if(vrPanel==null||!vrPanel.ConversationAvailable||!VrVoiceReady()||pendingVoiceText!=null)return;
-        if(now<workspaceResumeAt||IsCurrentVrReply(vrReply)&&now<vrReply.Expires)return;
+        if(now<workspaceResumeAt)return;
+        var receipt=IsCurrentVrReply(vrReply)&&now<vrReply.Expires?vrReply:null;
+        if(receipt!=null&&!receipt.SentAutomatically)return;
         InvalidatePending();
         string output=HasVoiceOutput&&settings.VrReplyOutput=="both"?"both":"text";
         vrReply=new VrReplyDraft(revision,true,output);
+        if(receipt!=null) {
+            vrReply.LastReceipt=receipt.Feedback;
+            vrReply.LastSentText=receipt.Translation;
+            vrReply.LastReceiptUntil=receipt.Expires;
+        }
         StartRecording(null,false,vrReply,true);
     }
     long workspaceOutputQuietAt;

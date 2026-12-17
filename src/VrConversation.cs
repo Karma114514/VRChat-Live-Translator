@@ -70,7 +70,7 @@ public sealed class VrCaptionProfile {
 
 internal sealed class VrReplyDraft {
     internal readonly int Revision;
-    internal readonly string Output;
+    internal string Output {get;private set;}
     internal bool Direct;
     internal int Side=-1, Ticket=-1;
     internal int HistoryId;
@@ -78,6 +78,11 @@ internal sealed class VrReplyDraft {
     internal VrReplyStage Stage=VrReplyStage.Recording;
     internal long Expires=long.MaxValue;
     internal long StoppedAt;
+    // A receipt is display-only. Never copy the previous draft, ticket or send state.
+    internal string LastReceipt="",LastSentText="";
+    internal long LastReceiptUntil;
+    internal bool SentAutomatically {get {return Direct&&Stage==VrReplyStage.Finished&&
+        (!SendsText||TextSubmitted)&&(!SendsVoice||VoiceStarted);}}
     internal bool TextSubmitted,VoiceStarted,CountedConfirmation;
     internal const int FamiliarAfter=3;
     internal bool ShowGuide(int count) {
@@ -95,6 +100,9 @@ internal sealed class VrReplyDraft {
     internal VrReplyDraft(int revision,bool direct,string output) {
         Revision=revision;Direct=direct;
         Output=output=="voice"||output=="both"?output:"text";
+    }
+    internal void DisablePendingVoice() {
+        if(Direct&&Output=="both"&&!TextSubmitted&&!VoiceStarted) Output="text";
     }
     internal bool SendsText {get {return Output!="voice";}}
     internal bool SendsVoice {get {return Output!="text";}}
@@ -332,6 +340,11 @@ internal sealed partial class PairWindow {
         }
         switch(draft.Stage) {
             case VrReplyStage.Recording:
+                if(voice!=null&&voice.Conversation==draft&&voice.HandsFree&&
+                    vrConversationClock.ElapsedMilliseconds<draft.LastReceiptUntil&&!voice.Turn.HasSpeech) {
+                    frame.ReplyText=draft.LastReceipt;
+                    frame.ReplyOriginal=draft.LastSentText;
+                }
                 frame.ReplyHint=ui.Get(voice!=null&&voice.RevisionInstruction?"vrReplyReviseSpeak":"stopRecording");
                 break;
             case VrReplyStage.Working: frame.ReplyHint=ui.Get(draft.Original.Length==0?"recognizing":"translating");break;
@@ -352,15 +365,20 @@ internal sealed class VrListeningCaptionQueue {
     const int MinimumDisplayMilliseconds=1250, MaximumReadyAgeSeconds=8;
     int generation=-1,mode=-1,current;
     long currentSince;
+    internal long ShownAt {get;private set;}
+    internal long VisibleUntil {get;private set;}
+    bool hasTranslation;
 
-    internal void Reset() {generation=mode=-1;current=0;currentSince=0;}
-    internal ListenSession.Line Select(IList<ListenSession.Line> lines,int session,int display,long now,DateTime wall) {
+    internal void Reset() {
+        generation=mode=-1;current=0;currentSince=0;
+        ShownAt=VisibleUntil=0;hasTranslation=false;
+    }
+    internal ListenSession.Line Select(IList<ListenSession.Line> lines,int session,int display,long now,DateTime wall,int hold=5) {
         if(lines==null) {Reset();return null;}
         if(generation!=session) {Reset();generation=session;}
         if(mode!=display) {
-            // Reuse the current line when changing its display mode, without revisiting older lines.
+            // A mode change may hide a pending transcript, but never rewind to an older number.
             mode=display;
-            if(current>0) current--;
             currentSince=now-MinimumDisplayMilliseconds;
         }
         ListenSession.Line shown=null,next=null;
@@ -374,18 +392,30 @@ internal sealed class VrListeningCaptionQueue {
             if(wall-line.ReceivedAt.AddSeconds(ready)>TimeSpan.FromSeconds(MaximumReadyAgeSeconds)) continue;
             if(next==null||line.Number<next.Number) next=line;
         }
-        if(next==null||shown!=null&&now-currentSince<MinimumDisplayMilliseconds) return shown;
-        current=next.Number;currentSince=now;
-        return next;
+        if(next!=null&&(shown==null||now-currentSince>=MinimumDisplayMilliseconds)) {
+            ShownAt=now;
+            VisibleUntil=now+Math.Max(3,Math.Min(8,hold))*1000;
+            hasTranslation=false;
+            current=next.Number;currentSince=now;shown=next;
+        }
+        // A slow translation can arrive as its own original fades. Give just that
+        // line a reading window. Do not postpone the next turn or replay history.
+        if(shown!=null&&!hasTranslation&&shown.State==ListenSession.LineState.Translated&&
+            !String.IsNullOrWhiteSpace(shown.Translation)) {
+            hasTranslation=true;
+            if(display!=2&&VisibleUntil<now+MinimumDisplayMilliseconds) {
+                if(now>=VisibleUntil) ShownAt=now;
+                VisibleUntil=now+Math.Max(3,Math.Min(8,hold))*1000;
+            }
+        }
+        return shown;
     }
 }
 
 internal sealed partial class VrPanel {
     readonly VrConversationLayer captionLayer=new VrConversationLayer("caption",VrCaptionProfile.LowerLane,VrCaptionProfile.LowerHeight);
     readonly VrConversationLayer replyLayer=new VrConversationLayer("reply",VrCaptionProfile.UpperLane,VrCaptionProfile.UpperHeight);
-    string captionShownKey="";
     readonly VrListeningCaptionQueue captionQueue=new VrListeningCaptionQueue();
-    long captionShownAt,captionUntil;
     int replyCueTicket=-1;
     string replyCue="",replyHelp="";
     Settings cueSettings;
@@ -432,20 +462,14 @@ internal sealed partial class VrPanel {
         if(!show) {HideConversation();return;}
         try {
             var caption=settings().VrConversationHud?
-                captionQueue.Select(frame.CaptionLines,frame.CaptionGeneration,frame.CaptionDisplay,now,DateTime.Now):null;
+                captionQueue.Select(frame.CaptionLines,frame.CaptionGeneration,frame.CaptionDisplay,now,DateTime.Now,settings().VrCaptionHold):null;
             if(caption==null) {
                 if(!settings().VrConversationHud||!frame.Listening) captionQueue.Reset();
                 captionLayer.Hide(runtime);
-                captionShownKey="";
             } else {
-                string key=frame.CaptionGeneration.ToString()+":"+caption.Number;
-                if(key!=captionShownKey) {
-                    captionShownKey=key;captionShownAt=now;
-                    captionUntil=now+Math.Max(3,Math.Min(8,settings().VrCaptionHold))*1000;
-                }
-                if(now>=captionUntil) captionLayer.Hide(runtime);
+                if(now>=captionQueue.VisibleUntil) captionLayer.Hide(runtime);
                 else {
-                    float alpha=MotionTween.Enabled?Math.Min(1f,Math.Min((now-captionShownAt+25)/145f,(captionUntil-now)/260f)):1f;
+                    float alpha=MotionTween.Enabled?Math.Min(1f,Math.Min((now-captionQueue.ShownAt+25)/145f,(captionQueue.VisibleUntil-now)/260f)):1f;
                     string text=frame.CaptionDisplay==2||String.IsNullOrWhiteSpace(caption.Translation)?caption.Original:caption.Translation;
                     string original=frame.CaptionDisplay==0&&text!=caption.Original?caption.Original:"";
                     string speaker=ListenSpeakers.Caption(caption.Speaker,locale(),caption.SpeakerAlias);
@@ -495,7 +519,6 @@ internal sealed partial class VrPanel {
     }
     void CloseConversationLayers(VrRuntime session) {
         VisibleRecovery=null;VisibleReplyTicket=-1;conversationAvailable=false;
-        captionShownKey="";
         captionQueue.Reset();
         replyCueTicket=-1;replyCue="";replyHelp="";cueSettings=null;
         captionLayer.Close(session);replyLayer.Close(session);
@@ -538,6 +561,49 @@ internal sealed class VrConversationLayer {
         if(Math.Abs(alpha-opacity)>.025f) {runtime.SetPanelAlpha(handle,opacity);alpha=opacity;}
         if(!Visible) {runtime.Show(handle);Visible=true;}
     }
+    // Keep the approved lane and type size for ordinary messages. Only compact a
+    // long sentence when even the standard wrapped label would be truncated.
+    static void Sentence(Graphics g,string text,Font font,Color color,Rectangle area,bool center) {
+        if(!VrText.CaptionFits(g,text,font,area)) {
+            for(int size=27;size>=19;size-=2) {
+                using(var smaller=new Font(font.FontFamily,size,font.Style,GraphicsUnit.Pixel)) {
+                    if(size==19||VrText.CaptionFits(g,text,smaller,area)) {
+                        VrPanel.Label(g,text,smaller,color,area,center);return;
+                    }
+                }
+            }
+        }
+        VrPanel.Label(g,text,font,color,area,center);
+    }
+    // Borrow space between the two text rows only, never from the other speaker
+    // or the controller hint. The ordinary one-line reading stays unchanged.
+    static bool LongPair(Graphics g,string text,string detail,Font secondary,Color ink,Color muted,Rectangle body,int detailHeight,bool center) {
+        if(detail.Length==0||VrText.CaptionFits(g,detail,secondary,new Rectangle(0,0,body.Width,detailHeight)))return false;
+        foreach(int size in new[]{29,25,22,20,19,18,17,16}) {
+            using(var first=new Font("Segoe UI",size,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var second=new Font("Segoe UI",Math.Max(15,Math.Min(19,size-3)),GraphicsUnit.Pixel)) {
+                // Two unusually long lines may need a condensed setting. Preserve
+                // glyph height, and leave the full text available in history.
+                for(int extra=0;extra<=(size==16?36:0);extra+=6) {
+                    int width=body.Width*(100+extra)/100;
+                    int h1=VrText.Measure(g,text,first,width).Height;
+                    int h2=VrText.Measure(g,detail,second,width).Height;
+                    if(h1+h2>body.Height)continue;
+                    var state=g.Save();
+                    try {
+                        g.SetClip(body);
+                        g.TranslateTransform(body.X,body.Y);
+                        g.ScaleTransform(body.Width/(float)width,1);
+                        int split=body.Height-h2;
+                        VrPanel.Label(g,text,first,ink,new Rectangle(0,0,width,split),center);
+                        VrPanel.Label(g,detail,second,muted,new Rectangle(0,split,width,h2),center);
+                    } finally {g.Restore(state);}
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     internal static Bitmap Draw(int height,string title,string text,string original,string hint,bool reply,string cue="",string send="") {
         var bitmap=new Bitmap(Width,height,PixelFormat.Format32bppArgb);
         var paper=Color.FromArgb(247,16,30,26);
@@ -554,13 +620,16 @@ internal sealed class VrConversationLayer {
             string detail=original;
             if(!reply) {
                 if(title.Length>0) detail=detail.Length==0?title:title+"  ·  "+detail;
-                VrPanel.Label(g,text,main,ink,new Rectangle(32,detail.Length==0?16:12,Width-64,detail.Length==0?height-32:height-57),true);
+                if(LongPair(g,text,detail,secondary,ink,muted,new Rectangle(33,11,Width-66,height-22),38,true))return bitmap;
+                Sentence(g,text,main,ink,new Rectangle(32,detail.Length==0?16:12,Width-64,detail.Length==0?height-32:height-61),true);
                 if(detail.Length>0) VrPanel.Label(g,detail,secondary,muted,new Rectangle(33,height-49,Width-66,38),true);
                 return bitmap;
             }
             VrPanel.Label(g,title,heading,muted,new Rectangle(28,12,Width-56,24),false);
-            VrPanel.Label(g,text,main,ink,new Rectangle(28,36,Width-56,66),false);
             bool hasCue=cue.Length>0&&send.Length>0;
+            int bottom=hasCue?height-55:hint.Length>0?height-50:height-11;
+            bool paired=LongPair(g,text,detail,secondary,ink,muted,new Rectangle(28,36,Width-56,bottom-36),29,false);
+            if(!paired)Sentence(g,text,main,ink,new Rectangle(28,36,Width-56,detail.Length==0?bottom-36:66),false);
             int available=Width-56;
             if(hasCue) {
                 int key=Math.Min(340,Math.Max(42,VrText.Measure(g,cue,heading,340).Width+20));
@@ -573,9 +642,9 @@ internal sealed class VrConversationLayer {
                 VrPanel.Label(g,send,heading,paper,new Rectangle(keyCap.Right,chip.Top,name+6,chip.Height),true);
                 available=chip.Left-44;
             }
-            if(detail.Length>0) {
-                int top=VrText.Measure(g,text,main,Width-56).Height<=50?91:103;
-                VrPanel.Label(g,detail,secondary,muted,new Rectangle(28,top,Width-56,29),false);
+            if(!paired&&detail.Length>0) {
+                int top=VrText.Measure(g,text,main,Width-56).Height<=50?91:102;
+                VrPanel.Label(g,detail,secondary,muted,new Rectangle(28,top,Width-56,Math.Min(29,bottom-top)),false);
             }
             if(hint.Length>0) {
                 var bounds=new Rectangle(28,height-50,available,36);

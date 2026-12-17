@@ -156,6 +156,7 @@ internal sealed partial class PairWindow {
                     if(ListenCapture.FindVrChat()==0) {result="voiceSendNoGame";return;}
                     result=await Task.Run(()=>VoiceRouteProblem(job.Device),token);
                     if(result!=null) return;
+                    token.ThrowIfCancellationRequested();
                     if(job.Conversation!=null&&(!IsCurrentVrReply(job.Conversation)||vrPanel==null||!vrPanel.ConversationAvailable)) {
                         result="voiceSendExpired";return;
                     }
@@ -212,7 +213,9 @@ internal sealed partial class PairWindow {
         if(microphone!=null) {next.DeviceId=microphone.Id;next.DeviceName=microphone.Name;}
         try {next.Save();}
         catch {status.Text=ui.Get("saveFailed");return false;}
+        var previous=settings;
         settings=next;
+        ReconcileAutomaticReply(previous);
         return true;
     }
     void OpenVoiceOutput() {

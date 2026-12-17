@@ -40,9 +40,9 @@ internal sealed class VrHistoryEntry {
         return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,
             Speaker,SpeakerAlias,screenshot,favorite,favoriteFile,OriginalLanguage,TranslationLanguage);
     }
-    internal VrHistoryEntry WithListeningResult(string translation,ListenSession.LineState state) {
+    internal VrHistoryEntry WithListeningResult(string translation,ListenSession.LineState state,bool historyOnly=false) {
         return new VrHistoryEntry(Id,Source,Original,translation,ListenGeneration,ListenNumber,state,Speaker,SpeakerAlias,
-            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage,historyOnly:HistoryOnly);
+            originalLanguage:OriginalLanguage,translationLanguage:TranslationLanguage,historyOnly:HistoryOnly||historyOnly);
     }
     internal VrHistoryEntry WithSpeaker(int speaker,string alias) {
         return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,speaker,alias,
@@ -201,7 +201,7 @@ internal sealed class VrHistory {
         if(index>=0) {
             var entry=entries[index];
             if(entry.ListenState==line.State&&entry.Translation==line.Translation) return;
-            entries[index]=entry.WithListeningResult(line.Translation,line.State);
+            entries[index]=entry.WithListeningResult(line.Translation,line.State,line.HistoryOnly);
             NotifyChanged();
         } else if((line.State==ListenSession.LineState.Pending||line.Recovered)&&!string.IsNullOrWhiteSpace(line.Original)) {
             int newer=line.HistoryOnly?entries.FindLastIndex(item=>item.Source==VrHistorySource.Listening&&

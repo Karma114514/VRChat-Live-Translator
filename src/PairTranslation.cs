@@ -190,6 +190,7 @@ public sealed partial class Api {
     internal async Task<string> TranslateIncoming(Settings settings,string source,PairLanguage target,InterfaceText ui,
         CancellationToken token,PairLanguage requiredSource=null,PairCondition[] conditions=null,GlossaryCategory[] categories=null) {
         if(String.IsNullOrWhiteSpace(source)) return "";
+        token.ThrowIfCancellationRequested();
         if(requiredSource!=null&&!CouldBeListeningLanguage(source,requiredSource)) return null;
         if(PairTooLong(source)) throw new ArgumentException(ui.Get("textTooLong"));
         conditions=conditions??PairCondition.Read(settings);
@@ -316,6 +317,7 @@ public sealed partial class Api {
 
     async Task<VoiceTranslation> TranslatePairContent(Settings settings,string source,PairLanguage from,
         PairLanguage to,InterfaceText ui,string detection,CancellationToken token,bool spoken=false,bool fixedVoice=false) {
+        token.ThrowIfCancellationRequested();
         bool detect=detection!=null;
         if(from==null||to==null||from==to||to==PairLanguage.Auto) throw new ArgumentException("Choose a fixed target distinct from the source.");
         if(String.IsNullOrWhiteSpace(source)) return new VoiceTranslation(null,"");
@@ -465,6 +467,7 @@ public sealed partial class Api {
 
     async Task<Dictionary<string,object>> RequestPair(Settings settings,string instructions,string payload,
         InterfaceText ui,CancellationToken token) {
+        token.ThrowIfCancellationRequested();
         var request=CompletionBody(settings.Translation,new[]{
             new{role="system",content=instructions},
             new{role="user",content=payload}

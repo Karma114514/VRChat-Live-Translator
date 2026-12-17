@@ -15,10 +15,11 @@ internal static class ScreenshotTextDetector {
     // without reserving extra peak-sized buffers for shape-specific patterns.
     static readonly Lazy<ListenOrt> model=new Lazy<ListenOrt>(()=>
         new ListenOrt("VRCTranslate.Screenshot.Detector",1,cacheMemoryPattern:false,outputNames:new[]{"fetch_name_0"}));
-    static readonly object gate=new object();
+    static readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
     static readonly float[] mean={.485f,.456f,.406f},deviation={.229f,.224f,.225f};
 
     internal static Rectangle[] Detect(Bitmap source,CancellationToken token) {
+        token.ThrowIfCancellationRequested();
         // Run on the original image's aspect ratio. The model accepts dimensions divisible by 32.
         double scale=Math.Min(1.6,Math.Min(1536d/Math.Max(source.Width,source.Height),
             Math.Sqrt(1500000d/((double)source.Width*source.Height))));
@@ -31,19 +32,40 @@ internal static class ScreenshotTextDetector {
             }
             var data=Pixels(input,token,mean,deviation);
             var scores=new float[width*height];
-            lock(gate) {
+            gate.Wait(token);
+            try {
                 token.ThrowIfCancellationRequested();
                 var net=model.Value;
                 try {
                     net.SetInput(0,"x",data,data.Length*sizeof(float),new long[]{1,3,height,width},1);
                     net.Evaluate(new[]{scores},true);
                 } finally {net.ClearInput(0);}
-            }
+            } finally {gate.Release();}
             return Regions(scores,width,height,source.Size,token);
         }
     }
 
+    // A tiny detector island in a flat gap can trigger an entire extra page
+    // request. Reject only boxes with no visible variation over ALL their pixels.
+    internal static bool ContainsInk(Bitmap frame,Rectangle box,CancellationToken token) {
+        token.ThrowIfCancellationRequested();
+        if((long)box.Width*box.Height>4096)return true;
+        int r0=255,g0=255,b0=255,r1=0,g1=0,b1=0;
+        for(int y=box.Top;y<box.Bottom;y++) for(int x=box.Left;x<box.Right;x++) {
+            var pixel=frame.GetPixel(x,y);
+            r0=Math.Min(r0,pixel.R);r1=Math.Max(r1,pixel.R);
+            g0=Math.Min(g0,pixel.G);g1=Math.Max(g1,pixel.G);
+            b0=Math.Min(b0,pixel.B);b1=Math.Max(b1,pixel.B);
+            if(r1-r0>1||g1-g0>1||b1-b0>1)return true;
+        }
+        return false;
+    }
     internal static float[] Pixels(Bitmap image,CancellationToken token,float[] mean,float[] deviation) {
+        token.ThrowIfCancellationRequested();
+        // Evaluate the exact original expression once per possible byte value.
+        var table=new float[3*256];
+        for(int c=0;c<3;c++) for(int i=0;i<256;i++)
+            table[256*c+i]=(i/255f-mean[c])/deviation[c];
         int w=image.Width,h=image.Height,plane=w*h;
         var data=new float[3*plane];
         var bitmap=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
@@ -52,8 +74,11 @@ internal static class ScreenshotTextDetector {
             for(int y=0;y<h;y++) {
                 token.ThrowIfCancellationRequested();
                 Marshal.Copy(IntPtr.Add(bitmap.Scan0,bitmap.Stride*y),row,0,row.Length);
-                for(int x=0;x<w;x++) for(int c=0;c<3;c++)
-                    data[c*plane+y*w+x]=(row[3*x+c]/255f-mean[c])/deviation[c];
+                for(int x=0,index=y*w;x<w;x++,index++) {
+                    data[index]=table[row[3*x]];
+                    data[plane+index]=table[256+row[3*x+1]];
+                    data[2*plane+index]=table[512+row[3*x+2]];
+                }
             }
             return data;
         } finally {image.UnlockBits(bitmap);}
@@ -100,16 +125,22 @@ internal static class ScreenshotLineReader {
     static readonly Lazy<ListenOrt> model=new Lazy<ListenOrt>(()=>
         new ListenOrt("VRCTranslate.Screenshot.Reader",1,"fetch_name_0"));
     static readonly Lazy<string[]> dictionary=new Lazy<string[]>(LoadDictionary);
-    static readonly object gate=new object();
+    static readonly SemaphoreSlim gate=new SemaphoreSlim(1,1);
     static readonly float[] normalize={.5f,.5f,.5f};
 
-    internal static string[] Read(Bitmap frame,Rectangle[] anchors,CancellationToken token,double[] confidence=null) {
-        var text=new string[anchors.Length];
-        lock(gate) {
+    internal static string[] Read(Bitmap frame,Rectangle[] anchors,CancellationToken token,double[] confidence=null,
+        int[] indices=null,string[] existing=null) {
+        var text=existing??new string[anchors.Length];
+        if(anchors.Length==0)return text;
+        gate.Wait(token);
+        try {
+            token.ThrowIfCancellationRequested();
             var net=model.Value;
             var symbols=dictionary.Value;
-            for(int i=0;i<anchors.Length;i++) {
+            int count=indices==null?anchors.Length:indices.Length;
+            for(int n=0;n<count;n++) {
                 token.ThrowIfCancellationRequested();
+                int i=indices==null?n:indices[n];
                 var box=anchors[i];
                 int visualWidth=Math.Max(24,Math.Min(1024,(int)Math.Ceiling(48d*box.Width/box.Height)));
                 int width=Math.Max(48,(visualWidth+7)/8*8);
@@ -128,7 +159,7 @@ internal static class ScreenshotLineReader {
                     } finally {net.ClearInput(0);}
                 }
             }
-        }
+        } finally {gate.Release();}
         return text;
     }
     static string[] LoadDictionary() {
@@ -168,6 +199,7 @@ internal sealed class ScreenshotTextRegions {
     readonly string[] lines;
     readonly bool[] readByRegion;
     readonly Rectangle[] bounds;
+    readonly Dictionary<int,Rectangle> joinedInk=new Dictionary<int,Rectangle>();
     readonly List<ScreenOcrBlock> remaining=new List<ScreenOcrBlock>();
 
     internal ScreenshotTextRegions(Size size,Rectangle[] anchors) {
@@ -187,6 +219,7 @@ internal sealed class ScreenshotTextRegions {
                 var text=pageBlocks.SelectMany(block=>block.Text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries))
                     .Select(line=>line.Trim()).Where(line=>line.Length>0).ToArray();
                 if(text.Length==1) {
+                    if(TryReadJoinedLabel(candidates,box,text[0])) continue;
                     var nearby=Enumerable.Range(0,Anchors.Length).Where(id=>NearLine(Anchors[id],box))
                         .OrderByDescending(id=>LineScore(Anchors[id],box)).ToArray();
                     bool unique=nearby.Length>0&&(nearby.Length==1||
@@ -219,6 +252,30 @@ internal sealed class ScreenshotTextRegions {
             remaining.AddRange(pageBlocks.Select(block=>new ScreenOcrBlock(block.Text)));
         }
     }
+    // A short word, suffix or number is sometimes detected as a second island
+    // touching the same line. Only bind it when an independent OCR box encloses
+    // both centres, the baselines agree, and neither verified crop disagrees.
+    bool TryReadJoinedLabel(int[] ids,RectangleF box,string text) {
+        if(ids.Length!=2||!text.Any(Char.IsWhiteSpace))return false;
+        int a=ids[0],b=ids[1];
+        var left=Anchors[a];var right=Anchors[b];
+        int h=Math.Min(left.Height,right.Height);
+        if(left.X>=right.X||Math.Abs(left.Bottom-right.Bottom)>h*.3||
+            Math.Max(left.Height,right.Height)>h*1.4||Math.Abs(right.Left-left.Right)>h*.45||
+            Math.Min(left.Width,right.Width)>h*1.5||Math.Max(left.Width,right.Width)<h*2||
+            !box.Contains(left.Left+left.Width*.5f,left.Top+left.Height*.5f)||
+            !box.Contains(right.Left+right.Width*.5f,right.Top+right.Height*.5f)) return false;
+        var area=Rectangle.Union(left,right);
+        if(box.Width>area.Width*1.15||box.Height>area.Height*1.35||joinedInk.ContainsKey(a)||joinedInk.ContainsKey(b))return false;
+        var words=text.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+        if(words.Length!=2||!words.All(word=>word.Any(Char.IsLetterOrDigit)))return false;
+        if((lines[a]!=null&&lines[a]!=words[0])||(lines[b]!=null&&lines[b]!=words[1]))return false;
+        lines[a]=text;
+        lines[b]=""; // Already represented by the first row. Never request it again.
+        readByRegion[a]=readByRegion[b]=true;
+        bounds[a]=joinedInk[a]=area;
+        return true;
+    }
     internal int[] Unread() {return Enumerable.Range(0,lines.Length).Where(id=>lines[id]==null).ToArray();}
     internal bool NeedsProof() {
         return Anchors.Length<=36&&(remaining.Count!=0||lines.Any(line=>line==null)||
@@ -244,6 +301,14 @@ internal sealed class ScreenshotTextRegions {
             bounds[i]=Anchors[i];
         }
     }
+    internal void ExcludeBlankCrops(Bitmap frame,double[] confidence,CancellationToken token) {
+        for(int i=0;i<lines.Length;i++) {
+            if(lines[i]!=null||confidence[i]>=.75||ScreenshotTextDetector.ContainsInk(frame,Anchors[i],token)) continue;
+            // Keep raw detector geometry and any existing read. Do not ask the
+            // provider to read a crop that contains only a flat background.
+            lines[i]="";readByRegion[i]=true;
+        }
+    }
     internal void FillReliableLocalLines(string[] proof,double[] confidence) {
         if(proof==null) return;
         for(int i=0;i<lines.Length;i++) {
@@ -260,7 +325,14 @@ internal sealed class ScreenshotTextRegions {
             int id=ids[n];
             if(lines[id]!=null||second[n]==null||secondConfidence[n]<.90) continue;
             string key=Flat(second[n]);
-            if(key.Length<3||!key.All(c=>c>='a'&&c<='z'||IsCjk(c))) continue;
+            if(key.Length<3) continue;
+            if(!key.All(c=>c>='a'&&c<='z'||IsCjk(c))) {
+                // Mixed-script labels and numbered signs need two complete reads.
+                // Flat() would erase a decimal point, a sign or a unit separator.
+                if(confidence[id]>=.90&&key.Any(Char.IsLetter)&&
+                    String.Equals(first[id],second[n],StringComparison.Ordinal)) ReadSheet(id,second[n]);
+                continue;
+            }
             if(first[id]==null) {
                 if(secondConfidence[n]>=.965) ReadSheet(id,second[n]);
                 continue;
@@ -326,9 +398,12 @@ internal sealed class ScreenshotTextRegions {
     }
     internal ScreenOcrBlock[] Finish() {
         var output=new List<ScreenOcrBlock>();
-        for(int id=0;id<lines.Length;id++) if(lines[id]!=null)
+        for(int id=0;id<lines.Length;id++) if(!String.IsNullOrEmpty(lines[id])) {
+            Rectangle ink;
+            if(!joinedInk.TryGetValue(id,out ink)) ink=Anchors[id];
             output.Add(new ScreenOcrBlock(lines[id],Api.MapScreenshotBox(new[]{0,0,1000,1000},bounds[id],Size),
-                inkBox:InsetToSourcePixels(Anchors[id],Size)));
+                inkBox:InsetToSourcePixels(ink,Size)));
+        }
         foreach(var block in remaining) {
             if(block.DisplayBox==null&&CoveredText(block.Text,output)) continue;
             if(block.DisplayBox!=null&&output.Any(existing=>existing.DisplayBox!=null&&Flat(existing.Text)==Flat(block.Text)&&

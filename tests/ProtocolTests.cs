@@ -79,6 +79,9 @@ internal static class ProtocolTests {
         await CheckIncomingSpeech();
         await CheckFixedVrMicrophone();
         await CheckFixedListeningSession();
+        await CheckSlowIncomingTranslation();
+        await CheckCancelledRequests();
+        await CheckScreenshotBatchRecovery();
         CheckSpeakerAndVoiceSend();
         CheckListenSignal();
         CheckListeningProcessSelection();
@@ -410,6 +413,20 @@ internal static class ProtocolTests {
         queue.Reset();
         Check(queue.Select(entries,12,0,10000,start.AddSeconds(20))==null,
             "Expired lines are retained in history instead of replaying as fresh HUD captions");
+        var slow=new ListenSession.Line(7,start,"waiting",.1,target);
+        queue.Select(new[]{slow},13,0,0,start,3);
+        var translated=slow.WithResult("刚到的翻译",3.4,ListenSession.LineState.Translated);
+        Check(queue.Select(new[]{translated},13,0,3400,start.AddSeconds(3.4),3)==translated&&
+            queue.VisibleUntil>=4650,"A current translation arriving after the original fades gets a reading window");
+        long expiry=queue.VisibleUntil;
+        queue.Select(new[]{translated.WithSpeaker(2)},13,0,4000,start.AddSeconds(4),3);
+        Check(queue.VisibleUntil==expiry,"A speaker correction cannot prolong or resurrect a caption");
+        var next=new ListenSession.Line(8,start.AddSeconds(4),"next",.1,target);
+        Check(queue.Select(new[]{translated,next},13,0,4100,start.AddSeconds(4.1),3)==next&&
+            queue.Select(new[]{translated,next},13,1,4150,start.AddSeconds(4.15),3)==null,
+            "A late translation never delays the new turn or replays after a display-mode switch");
+        Check(queue.Select(new[]{translated.ForHistory()},14,0,5000,start.AddSeconds(5))==null,
+            "A completed history-only entry cannot reappear after resetting the caption queue");
     }
 
     static void CheckListeningProcessSelection() {
@@ -610,6 +627,80 @@ internal static class ProtocolTests {
         signal.Reset(ListenSignalPhase.Waiting);
         Check(signal.Read(out level,out heard)==ListenSignalPhase.Waiting&&level==0&&!heard,
             "Losing the selected process also clears its former audio level");
+    }
+    sealed class SlowIncomingHandler : HttpMessageHandler {
+        internal int Asr,Translations;
+        internal readonly TaskCompletionSource<bool> Release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            string raw;
+            if(request.Content is MultipartFormDataContent) {
+                raw=Json.Write(new{text="We are going to the station in group "+Interlocked.Increment(ref Asr)});
+            } else {
+                int index=Interlocked.Increment(ref Translations);
+                if(index==1) await Task.WhenAny(Release.Task,Task.Delay(6000,token)).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                raw=Json.Write(new{choices=new[]{new{message=new{content=Json.Write(new{source_matches=true,lines=new[]{"第"+index+"组"}})}}}});
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(raw)};
+        }
+    }
+    static async Task CheckSlowIncomingTranslation() {
+        int rate;
+        var audio=ListeningFixture(out rate);
+        foreach(string source in new[]{"","en"}) {
+            var handler=new SlowIncomingHandler();
+            var settings=new Settings {ListenSpeakers=false,ListenSourceLanguage=source,
+                Recognition=Profile("http://127.0.0.1:1/asr","test",""),
+                Translation=Profile("http://127.0.0.1:1/mt","test","")};
+            var finished=new List<ListenSession.Line>();
+            var desktop=new List<ListenSession.Line>();
+            var history=new VrHistory();
+            using(var api=new Api(handler)) {
+                var run=new ListenSession(settings,PairLanguage.Get("zh-Hans"),new InterfaceText("en"),api,m=>{},line=>{
+                    lock(finished) {
+                        PairWindow.UpdateIncomingListening(desktop,line);
+                        history.UpdateListening(1,line);
+                        if(line.State!=ListenSession.LineState.Translated)return;
+                        finished.Add(line);
+                        if(line.Number==3) handler.Release.TrySetResult(true);
+                    }
+                },contextApiOverride:api);
+                await run.Run((feed,t)=>{for(int n=0;n<3;n++)feed(audio,audio.Length,rate);},null);
+            }
+            Check(handler.Asr==3&&handler.Translations==3&&finished.Select(l=>l.Number).SequenceEqual(new[]{2,3,1})&&
+                finished[2].HistoryOnly&&!finished[0].HistoryOnly&&!finished[1].HistoryOnly,
+                "A slow incoming translation yields to new replies without duplicating requests ("+source+")");
+            Check(desktop.Select(l=>l.Number).SequenceEqual(new[]{1,2,3})&&desktop[0].HistoryOnly&&
+                history.Entries.Select(l=>l.ListenNumber).SequenceEqual(new[]{3,2,1})&&history.Entries[2].HistoryOnly&&
+                history.Entries[2].Translation=="第1组"&&PairWindow.SelectVrListeningLine(desktop,1,DateTime.Now).Number==3,
+                "Delayed speech updates the same desktop and wrist records without taking the current caption");
+        }
+    }
+    static async Task CheckCancelledRequests() {
+        var settings=new Settings();
+        settings.Recognition=settings.Ocr=settings.Speech=settings.Translation=Profile("http://127.0.0.1:1/mock","model","");
+        settings.Speech.Voice="mock";
+        var handler=new SlowIncomingHandler();
+        handler.Release.TrySetResult(true);
+        using(var api=new Api(handler)) {
+            var gone=new CancellationToken(true);
+            var ui=new InterfaceText("en");
+            var en=PairLanguage.Get("en");var fr=PairLanguage.Get("fr");
+            int stopped=0;
+            foreach(var op in new Func<Task>[]{
+                ()=>api.TranslatePair(settings,"Hello",en,fr,ui,gone),
+                ()=>api.TranslateIncoming(settings,"Hello",fr,ui,gone),
+                ()=>api.Transcribe(settings,Wave,ui,gone,en),
+                ()=>api.SynthesizeSpeech(settings.Speech,"Hello",ui,gone),
+                ()=>api.RecognizeScreenshot(settings,new byte[1],ui,gone),
+                ()=>api.TranslateScreenshotLayout(settings,new VrCaptureInput(new byte[1],null),
+                    new[]{new ScreenOcrBlock("Hello")},fr,ui,gone)
+            }) {
+                try {await op();} catch(OperationCanceledException) {stopped++;}
+            }
+            Check(stopped==6&&handler.Translations==0&&handler.Asr==0,
+                "Already cancelled text, listening, recording, speech and screenshot requests never reach the transport");
+        }
     }
     static async Task CheckFixedListeningSession() {
         var heard=new System.Collections.Concurrent.ConcurrentQueue<ListenSession.Line>();
@@ -1743,6 +1834,12 @@ internal static class ProtocolTests {
             Check(anchors.Length==3&&anchors[0].Contains(110,73)&&anchors[1].Contains(115,116)&&anchors[2].Contains(580,116),
                 "Bundled detector anchors three neighboring lines independently on the source frame");
             var proof=ScreenshotLineReader.Read(original,anchors,CancellationToken.None);
+            var confidenceByAnchor=new double[anchors.Length];
+            var partialRead=ScreenshotLineReader.Read(original,anchors,CancellationToken.None,confidenceByAnchor,new[]{2});
+            Check(partialRead[0]==null&&partialRead[1]==null&&partialRead[2]==proof[2]&&
+                confidenceByAnchor[0]==0&&confidenceByAnchor[2]>0&&
+                ScreenshotLineReader.Read(original,anchors,CancellationToken.None,confidenceByAnchor,new[]{1,0},partialRead).SequenceEqual(proof),
+                "Partial OCR and later full verification preserve the original anchor index");
             Check(proof.SequenceEqual(new[]{"Main railway station","Departures","Tickets"}),
                 "Bundled reader verifies individual crops without inferring their positions from cloud text");
             using(var crop=original.Clone(new Rectangle(20,35,440,60),original.PixelFormat)) {
@@ -1997,6 +2094,67 @@ internal static class ProtocolTests {
             return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(payload,Encoding.UTF8,"application/json")};
         }
         static string Tag(string text,string box) {return "<|ref|>text<|/ref|><|det|>[["+box+"]]<|/det|>"+text+"\n";}
+    }
+    sealed class PartialBatchHandler : HttpMessageHandler {
+        internal int Calls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            ++Calls;
+            string value="{}";
+            if(Calls>1) {
+                var packet=Json.Read<Dictionary<string,object>>(await request.Content.ReadAsStringAsync());
+                var messages=(System.Collections.IList)packet["messages"];
+                var lines=Json.Read<string[]>(Json.Str(Json.Obj(messages[1]),"content"));
+                bool split=lines.Length>1&&lines.Contains("Row 1");
+                value=Json.Write(new{lines=split?new string[0]:lines.Select(s=>s.Replace("Row","Ligne")).ToArray()});
+            }
+            var raw=Json.Write(new{choices=new[]{new{message=new{content=value}}}});
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(raw)};
+        }
+    }
+    static async Task CheckScreenshotBatchRecovery() {
+        var input=new VrCaptureInput(new byte[]{1},null);
+        var settings=new Settings{Translation=Profile("http://127.0.0.1:1/mock","model","")};
+        var handler=new PartialBatchHandler();
+        var rows=Enumerable.Range(0,42).Select(i=>new ScreenOcrBlock("Row "+(i+1),new[]{10,i*20,90,i*20+18})).ToArray();
+        using(var api=new Api(handler)) {
+            var result=await api.TranslateScreenshotLayout(settings,input,rows,PairLanguage.Get("fr"),new InterfaceText("en"),CancellationToken.None);
+            Check(handler.Calls<16&&ReferenceEquals(result.Capture,input)&&result.Blocks.Length==rows.Length&&
+                rows.Select((r,i)=>result.Blocks[i].Translation=="Ligne "+(i+1)&&result.Blocks[i].Box.SequenceEqual(r.Box)).All(x=>x),
+                "One malformed block cannot force single-row requests for the rest of a capture or move a translation");
+        }
+        using(var frame=new Bitmap(96,26)) {
+            using(var g=Graphics.FromImage(frame))g.Clear(Color.FromArgb(45,54,67));
+            var bounds=new Rectangle(2,2,60,14);
+            frame.SetPixel(3,3,Color.FromArgb(46,54,66));
+            var flat=new ScreenshotTextRegions(frame.Size,new[]{bounds});
+            flat.ExcludeBlankCrops(frame,new[]{.1},CancellationToken.None);
+            var uncertain=new ScreenshotTextRegions(frame.Size,new[]{bounds});
+            uncertain.ExcludeBlankCrops(frame,new[]{.85},CancellationToken.None);
+            Check(flat.Anchors.Single()==bounds&&flat.Unread().Length==0&&flat.Finish().Length==0&&
+                uncertain.Unread().SequenceEqual(new[]{0}),"Skip only unread weak blank crops, retaining raw geometry and possible text");
+            Check(!ScreenshotTextDetector.ContainsInk(frame,bounds,CancellationToken.None),
+                "A near-uniform gap cannot trigger a cloud reading sheet");
+            frame.SetPixel(bounds.Right-1,bounds.Bottom-1,Color.FromArgb(45,57,67));
+            Check(ScreenshotTextDetector.ContainsInk(frame,bounds,CancellationToken.None),
+                "Even one low-contrast stroke on the final pixel keeps the region");
+        }
+        var anchors=new[]{new Rectangle(10,20,120,30),new Rectangle(131,21,23,28)};
+        var words=new ScreenshotTextRegions(new Size(1000,1000),anchors);
+        words.ReadPage(new[]{new ScreenOcrBlock("Quai 7",new[]{12,20,152,50})});
+        Check(words.Unread().Length==0&&words.Finish().Single().Text=="Quai 7"&&
+            words.Finish().Single().InkBox.SequenceEqual(new[]{10,20,154,50}),
+            "One close, aligned label keeps its suffix inside the measured ink bounds");
+        var separate=new ScreenshotTextRegions(new Size(1000,1000),new[]{anchors[0],new Rectangle(184,21,23,28)});
+        separate.ReadPage(new[]{new ScreenOcrBlock("Quai 7",new[]{12,20,207,50})});
+        Check(separate.Unread().Length!=0,"A page box cannot join separate signs across a gap");
+        foreach(string label in new[]{"Porte 2","出口 3","Выход 7","محطة ٤","Giriş 5","प्लेटफ़ॉर्म २"}) {
+            var region=new ScreenshotTextRegions(new Size(1000,1000),new[]{anchors[0]});
+            region.VerifyCropVariants(new[]{label},new[]{.94},new[]{0},new[]{label},new[]{.97});
+            Check(region.Finish().Single().Text==label,"Matching independent crops keep the exact label "+label);
+        }
+        var conflict=new ScreenshotTextRegions(new Size(1000,1000),anchors);
+        conflict.VerifyCropVariants(new[]{"Area 1.2","-91"},new[]{.99,.99},new[]{0,1},new[]{"Area 12","91"},new[]{.99,.99});
+        Check(conflict.Unread().Length==2,"Decimal and sign conflicts must not be accepted as an agreement");
     }
     static async Task CheckScreenshotRecovery() {
         var ui=new InterfaceText("zh-Hans");
@@ -2468,14 +2626,19 @@ internal static class ProtocolTests {
         var echo=pcm(playback);var spoken=pcm(mic);
         reference.Observe(playback,playback.Length,24000);
         var turn=new HandsFreeTurn(reference);
+        int stopped=0;
+        turn.Completed=()=>{stopped++;};
         turn.Observe(echo);turn.Observe(echo);
         Check(!turn.HasSpeech&&turn.Wave().Length==44,"Incoming playback alone does not open a hands-free reply");
         var overlaid=pcm(playback.Zip(mic,(a,b)=>a+b).ToArray());
         turn.Observe(overlaid);turn.Observe(overlaid);
         Check(turn.HasSpeech,"A real mic signal over the remote audio is retained");
-        for(int i=0;i<7;i++)turn.Observe(silence);
+        for(int i=0;i<6;i++)turn.Observe(silence);
+        Check(stopped==0&&!turn.Complete,"Six silent blocks do not cut off the end of an utterance");
+        turn.Observe(silence);
         var wave=turn.Wave();
         turn.Observe(spoken);
+        Check(stopped==1,"The audio thread signals completion exactly once, including late PCM callbacks");
         Check(turn.Complete&&wave.SequenceEqual(turn.Wave()),"Samples after the pause cannot extend or reopen a submitted turn");
         reference.Reset();
         var next=new HandsFreeTurn(reference);
@@ -2490,6 +2653,20 @@ internal static class ProtocolTests {
             "Subtitle setup saves group adjustments and scales the distance between the two rows");
     }
     static void CheckReplyRecovery() {
+        var sent=new VrReplyDraft(1,true,"text");
+        sent.FeedbackFor(VrReplyStage.Finished,"done",100);
+        Check(!sent.SentAutomatically,"A duplicate suppressed by the chatbox is not a new successful submission");
+        sent.TextSubmitted=true;
+        Check(sent.SentAutomatically&&sent.Expires==2200&&!sent.CanSubmit(-1,101),
+            "A successful text turn can rearm independently of its receipt without reusing a send ticket");
+        var voice=new VrReplyDraft(2,true,"both"){TextSubmitted=true};
+        voice.Stage=VrReplyStage.Sending;voice.VoiceStarted=true;
+        Check(!voice.SentAutomatically,"The next hands-free capture stays blocked during speech playback");
+        voice.FeedbackFor(VrReplyStage.Finished,"done",200);
+        Check(voice.SentAutomatically,"A finished automatic voice reply releases the draft gate");
+        var changed=new VrReplyDraft(3,true,"both");
+        changed.DisablePendingVoice();
+        Check(!changed.SendsVoice&&changed.SendsText,"Switching off speech in flight retains the pending text only");
         var draft=new VrReplyDraft(3,true,"both");
         draft.FeedbackFor(VrReplyStage.Failed,"recognition",100);
         Check(!draft.Recoverable,"Empty recognition cannot be retranslated");
@@ -2536,6 +2713,17 @@ internal static class ProtocolTests {
         Check(!next.ShowGuide(0),"Completed replies have no gesture hints");
     }
     static void CheckVrWorkspaceCaptions() {
+#if VR_LAYOUT_TEST
+        int checkedLines=0,clippedLines=0;
+        string primary=String.Concat(Enumerable.Repeat("明日も一緒に夜景を見に行こう。",12)).Substring(0,144);
+        string detail=String.Concat(Enumerable.Repeat("明天也一起去看夜景吧。",16)).Substring(0,144);
+        VrText.CaptionTest=(label,area,fit)=>{checkedLines++;if(!fit)clippedLines++;};
+        try {
+            using(var replyImage=VrConversationLayer.Draw(VrCaptionProfile.UpperHeight,"我的回复 · 待确认",primary,detail,"缩短",true,"L3 ×2","发送"))
+            using(var incomingImage=VrConversationLayer.Draw(VrCaptionProfile.LowerHeight,"说话人 2",detail,primary,"",false,"",""))
+                Check(checkedLines>=4&&clippedLines==0,"Both caption lanes fit a long bilingual pair while reply controls remain visible");
+        } finally {VrText.CaptionTest=null;}
+#endif
         var problems=new List<string>();
         const BindingFlags privateFields=BindingFlags.Instance|BindingFlags.NonPublic;
         Action<VrPanel,string,object> set=(panel,name,value)=>typeof(VrPanel).GetField(name,privateFields).SetValue(panel,value);

@@ -67,6 +67,9 @@ internal sealed class ListenSession {
         internal Line WithResult(string translation,double total,LineState state) {
             return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,translation,total,state,Speaker,SpeakerAlias,SourceLanguage,Recovered,HistoryOnly);
         }
+        internal Line ForHistory() {
+            return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,Translation,TotalSeconds,State,Speaker,SpeakerAlias,SourceLanguage,Recovered,true);
+        }
         internal Line WithSpeaker(int speaker,string alias="") {
             return new Line(Number,ReceivedAt,Original,DecodeSeconds,Target,Translation,TotalSeconds,State,speaker,alias,SourceLanguage,Recovered,HistoryOnly);
         }
@@ -89,7 +92,9 @@ internal sealed class ListenSession {
     readonly InterfaceText ui;
     readonly Api api;
     readonly Api contextApiOverride;
-    Api contextApi;
+    Api contextApi,overflowApi;
+    int lastLiveTranslation;
+    long translationResumeAt;
     readonly Action<string> state;
     readonly Action<Line> display;
     readonly Action<int,string,double> measure;
@@ -159,6 +164,7 @@ internal sealed class ListenSession {
         } finally {
             lock(speakerLifetime) if(speakerModel!=null) speakerModel.Dispose();
             if(contextApi!=null) contextApi.Dispose();
+            if(overflowApi!=null) overflowApi.Dispose();
             queue.Dispose();
             translations.Dispose();
             lock(lifetime) {disposed=true;stop.Dispose();}
@@ -448,7 +454,7 @@ internal sealed class ListenSession {
         try {
             if(token.IsCancellationRequested||clip.Stream!=Volatile.Read(ref captureStream)) return;
             // Use a separate connection pool so this retry cannot occupy a live request slot.
-            var service=contextApiOverride??(contextApi??(contextApi=new Api()));
+            var service=contextApiOverride??(api.DefaultTransport?(contextApi??(contextApi=new Api())):api);
             using(var recognition=CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 recognition.CancelAfter(1500);
                 if(measure!=null) measure(clip.Number,"recognition_retry_context",clip.Age);
@@ -472,6 +478,7 @@ internal sealed class ListenSession {
             lock(retryGate) {
                 if(token.IsCancellationRequested||clip.Stream!=Volatile.Read(ref captureStream)) return;
                 bool historyOnly=clip.Number<nextClip;
+                if(!historyOnly) lastLiveTranslation=Math.Max(lastLiveTranslation,clip.Number);
                 if(measure!=null) measure(clip.Number,historyOnly?"recognition_context_history":"recognition_context_live",clip.Age);
                 display(new Line(clip.Number,clip.ReceivedAt,original,decoded,target,translation,clip.Age,lineState,
                     settings.ListenSpeakers?ListenSpeakers.Unknown:ListenSpeakers.Disabled,recovered:true,historyOnly:historyOnly));
@@ -523,41 +530,77 @@ internal sealed class ListenSession {
         if(measure!=null) measure(job.Clip.Number,reason,age-job.Line.DecodeSeconds);
         if(source==null) display(job.Line.WithResult("",age,LineState.Interrupted));
     }
+    // Keep the normal path serial. Only a stalled incoming translation can open a
+    // second slot. Recognition, retries and outgoing replies retain their own order.
+    const int SlowTranslationMs=500;
     async Task Translate(CancellationToken token) {
+        Task done=Task.FromResult(0);
+        var slots=new[]{done,done};
+        var starts=new long[2];
         try {
             foreach(var job in translations.GetConsumingEnumerable(token)) {
-                double began=job.Clip.Age;
-                if(began-job.Line.DecodeSeconds>MaxQueueAgeSeconds) {
+                int busy=slots[0].IsCompleted?1:0;
+                if(!slots[busy].IsCompleted) {
+                    int remaining=SlowTranslationMs-(int)((Stopwatch.GetTimestamp()-starts[busy])*1000/Stopwatch.Frequency);
+                    if(remaining>0) await Task.WhenAny(slots[busy],Task.Delay(remaining,token)).ConfigureAwait(false);
+                }
+                // A rate-limit response pauses dispatch for both slots, including a
+                // queued job that was already waiting for the other request.
+                long pause;
+                while((pause=Interlocked.Read(ref translationResumeAt)-Stopwatch.GetTimestamp())>0)
+                    await Task.Delay((int)(pause*1000/Stopwatch.Frequency)+1,token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if(job.Clip.Age-job.Line.DecodeSeconds>MaxQueueAgeSeconds||job.Clip.Stream!=Volatile.Read(ref captureStream)) {
                     InterruptTranslation(job,"translation_queue_expired");continue;
                 }
-                try {
-                    if(measure!=null) measure(job.Clip.Number,"translation_queue",began-job.Line.DecodeSeconds);
-                    using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
-                        timeout.CancelAfter(12000);
-                        var translation=await api.TranslateIncoming(settings,job.Line.Original,target,ui,timeout.Token,source,
-                            Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries)).ConfigureAwait(false);
-                        if(translation==null) {
-                            if(measure!=null) measure(job.Clip.Number,"language_filtered",job.Clip.Age);
-                            continue;
-                        }
-                        if(measure!=null) measure(job.Clip.Number,"translation_request",job.Clip.Age-began);
-                        if(!token.IsCancellationRequested) {
-                            var line=job.Line;
-                            if(source!=null) line=PublishOriginal(line,job.Speaker,token);
-                            display(line.WithResult(translation,job.Clip.Age,String.IsNullOrWhiteSpace(translation)?
-                                LineState.NoTranslation:LineState.Translated));
-                        }
-                    }
-                } catch(Exception ex) {
-                    if(token.IsCancellationRequested) break;
-                    if(source==null) display(job.Line.WithResult("",job.Clip.Age,LineState.Failed));
-                    if(ex is ApiResponseException) {
-                        state(ui.Get("listenApiFailed",ex.Message));
-                        if(token.WaitHandle.WaitOne(2800)) break;
-                    } else state(ui.Get("listenApiFailed",ui.Get("listenRequestFailed")));
-                }
+                int slot=slots[0].IsCompleted?0:1;
+                await slots[slot].ConfigureAwait(false);
+                // Separate connection group on Framework so a slow request and its
+                // successor cannot both occupy the recognizer's two HTTP connections.
+                Api client=slot==0||!api.DefaultTransport?api:(overflowApi??(overflowApi=new Api()));
+                starts[slot]=Stopwatch.GetTimestamp();
+                slots[slot]=TranslateOne(job,client,token);
+                if(!slots[0].IsCompleted&&!slots[1].IsCompleted)
+                    await Task.WhenAny(slots).ConfigureAwait(false);
             }
         } catch(OperationCanceledException) {if(!token.IsCancellationRequested) throw;}
+        await Task.WhenAll(slots).ConfigureAwait(false);
+    }
+    async Task TranslateOne(TranslationJob job,Api client,CancellationToken token) {
+        double began=job.Clip.Age;
+        try {
+            if(measure!=null) measure(job.Clip.Number,"translation_queue",began-job.Line.DecodeSeconds);
+            using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                timeout.CancelAfter(12000);
+                var translation=await client.TranslateIncoming(settings,job.Line.Original,target,ui,timeout.Token,source,
+                    Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries)).ConfigureAwait(false);
+                if(translation==null) {
+                    if(measure!=null) measure(job.Clip.Number,"language_filtered",job.Clip.Age);
+                    return;
+                }
+                if(measure!=null) measure(job.Clip.Number,"translation_request",job.Clip.Age-began);
+                lock(retryGate) {
+                    if(token.IsCancellationRequested) return;
+                    var line=job.Line;
+                    if(line.Number<lastLiveTranslation||job.Clip.Stream!=Volatile.Read(ref captureStream)) line=line.ForHistory();
+                    else lastLiveTranslation=line.Number;
+                    if(source!=null) line=PublishOriginal(line,job.Speaker,token);
+                    if(!token.IsCancellationRequested) display(line.WithResult(translation,job.Clip.Age,String.IsNullOrWhiteSpace(translation)?
+                        LineState.NoTranslation:LineState.Translated));
+                }
+            }
+        } catch(Exception ex) {
+            if(token.IsCancellationRequested) return;
+            if(ex is ApiResponseException)
+                Interlocked.Exchange(ref translationResumeAt,Stopwatch.GetTimestamp()+Stopwatch.Frequency*28/10);
+            lock(retryGate) {
+                if(token.IsCancellationRequested) return;
+                var line=job.Line;
+                if(line.Number<lastLiveTranslation||job.Clip.Stream!=Volatile.Read(ref captureStream)) line=line.ForHistory();
+                if(source==null) display(line.WithResult("",job.Clip.Age,LineState.Failed));
+                if(!line.HistoryOnly) state(ui.Get("listenApiFailed",ex is ApiResponseException?ex.Message:ui.Get("listenRequestFailed")));
+            }
+        }
     }
     internal static string RemoveOverlap(string prior,string next) {
         if(String.IsNullOrEmpty(prior)||String.IsNullOrEmpty(next)) return next;

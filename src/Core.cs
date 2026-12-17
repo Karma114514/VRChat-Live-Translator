@@ -284,7 +284,9 @@ internal sealed class TranslationPreferences {
 }
 public sealed partial class Api : IDisposable {
     private readonly HttpClient http;
-    public Api() : this(new HttpClientHandler {AllowAutoRedirect=false}) { }
+    // An injected handler (including an offline one) must be used for every request.
+    internal readonly bool DefaultTransport;
+    public Api() : this(new HttpClientHandler {AllowAutoRedirect=false}) {DefaultTransport=true;}
     public Api(HttpMessageHandler handler) {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         http = new HttpClient(handler); http.Timeout = TimeSpan.FromSeconds(60);
@@ -396,9 +398,13 @@ public sealed partial class Api : IDisposable {
         } catch {request.Dispose();throw;}
     }
     private async Task<string> Post(EndpointSettings profile,HttpContent content,string service,CancellationToken token,InterfaceText ui=null) {
+        if(token.IsCancellationRequested) {content.Dispose();token.ThrowIfCancellationRequested();}
         using (var request=CreateRequest(profile,content,service,ui)) {
+            token.ThrowIfCancellationRequested();
             using (var response = await http.SendAsync(request, token).ConfigureAwait(false)) {
+                token.ThrowIfCancellationRequested();
                 var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 if (!response.IsSuccessStatusCode) {
                     int status=(int)response.StatusCode;
                     throw new ApiResponseException(ErrorMessage(status,raw,ui??new InterfaceText("zh-Hans")),status);
@@ -487,6 +493,7 @@ public sealed partial class Api : IDisposable {
     }
     internal async Task<string> Transcribe(Settings s,byte[] wave,InterfaceText ui,CancellationToken token,PairLanguage language=null,
         bool allowEmpty=false) {
+        token.ThrowIfCancellationRequested();
         var body=new MultipartFormDataContent();
         var file=new ByteArrayContent(wave);
         file.Headers.ContentType=new MediaTypeHeaderValue("audio/wav");
@@ -516,6 +523,7 @@ public sealed partial class Api : IDisposable {
         return SynthesizeSpeech(settings.Speech,text,null,cancellation);
     }
     internal async Task<byte[]> SynthesizeSpeech(EndpointSettings speech,string text,InterfaceText ui,CancellationToken cancellation) {
+        cancellation.ThrowIfCancellationRequested();
         if(String.IsNullOrWhiteSpace(text)||text.Length>OnlineSpeechMaxLength)
             throw new InvalidOperationException("日文朗读文本长度超出范围。");
         if(String.IsNullOrWhiteSpace(speech.Voice))
@@ -541,6 +549,7 @@ public sealed partial class Api : IDisposable {
                 }
                 using(var request=CreateRequest(speech,body,ui==null?"日文朗读":ui.Get("readAloud"),ui))
                 using(var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false)) {
+                    token.ThrowIfCancellationRequested();
                     if(!response.IsSuccessStatusCode) {
                         int status=(int)response.StatusCode;
                         string failure;
@@ -637,6 +646,7 @@ public sealed partial class Api : IDisposable {
         return text;
     }
     public async Task<string> RecognizeImage(Settings s,byte[] png,CancellationToken token) {
+        token.ThrowIfCancellationRequested();
         var body=new StringContent(Json.Write(OcrBody(s,png)),Encoding.UTF8,"application/json");
         return ParseOcr(await Post(s.Ocr,body,"截图识字",token).ConfigureAwait(false));
     }
@@ -647,6 +657,7 @@ public sealed partial class Api : IDisposable {
         return ValidateScreenshotText(ReadCompletion(raw,ui.Get("imageText")),ui);
     }
     async Task<string> RequestScreenshotOcr(Settings settings,byte[] png,InterfaceText ui,bool native,string layoutPrompt,CancellationToken token) {
+        token.ThrowIfCancellationRequested();
         var profile=settings.Ocr;
         HttpContent body;
         if(native) {

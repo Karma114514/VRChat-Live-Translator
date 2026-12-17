@@ -13,6 +13,7 @@ using Size=System.Drawing.Size;
 namespace VrLanguage {
 internal static class LocalScreenshotOcr {
     internal static async Task<ScreenOcrBlock[]> Recognize(byte[] png,IEnumerable<string> preferred,CancellationToken token) {
+        token.ThrowIfCancellationRequested();
         try {
             var available=OcrEngine.AvailableRecognizerLanguages;
             var requested=preferred.Where(code=>!String.IsNullOrEmpty(code)&&code!="auto").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -82,7 +83,13 @@ internal static class LocalScreenshotOcr {
     }
     static async Task<T> Finish<T>(IAsyncOperation<T> operation,CancellationToken token) {
         try {
-            while(operation.Status==AsyncStatus.Started) await Task.Delay(12,token).ConfigureAwait(false);
+            if(operation.Status==AsyncStatus.Started) {
+                var ready=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using(token.Register(()=>ready.TrySetCanceled())) {
+                    operation.Completed=(result,status)=>ready.TrySetResult(true);
+                    await ready.Task.ConfigureAwait(false);
+                }
+            }
             token.ThrowIfCancellationRequested();
             return operation.GetResults();
         } finally {

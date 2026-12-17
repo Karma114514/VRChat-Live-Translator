@@ -239,9 +239,19 @@ internal sealed partial class PairWindow {
         UpdateActions();
         RunRecording(session,snapshot,languages[0],languages[1]);
     }
+    void ArmHandsFreeStop(RecordingSession session) {
+        session.Turn.Completed=()=>{
+            try {
+                BeginInvoke((Action)(()=>{
+                    if(VoiceActive(session)&&session.Capture!=null&&session.CanStop) FinishRecording(session);
+                }));
+            } catch(InvalidOperationException) { } // Window closing. The timer remains the fallback.
+        };
+    }
     async void RunRecording(RecordingSession session,Settings snapshot,PairLanguage first,PairLanguage second) {
         Recorder capture=null;
         try {
+            if(session.HandsFree) ArmHandsFreeStop(session);
             capture=await Task.Run(()=>OpenCapture(snapshot,session.Cancel.Token,session.Turn));
             if(!VoiceActive(session)) return;
             if(capture==null) { status.Text=ui.Get("microphoneUnavailable"); return; }
