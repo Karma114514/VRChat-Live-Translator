@@ -106,19 +106,15 @@ internal sealed class VrPlacement {
 }
 
 internal sealed class VrInputFocus {
-    long entered=-1,lastAim=-1;
+    long lastAim=-1;
     public bool Active {get;private set;}
     public bool Update(long now,bool aimed,bool captured,bool dashboard) {
         if(dashboard) {Reset();return false;}
-        if(aimed) {
-            if(entered<0) entered=now;
-            lastAim=now;
-        } else entered=-1;
-        if(Active) Active=captured||lastAim>=0&&now-lastAim<=380;
-        else Active=aimed&&now-entered>=50;
+        if(aimed) lastAim=now;
+        Active=aimed||Active&&(captured||lastAim>=0&&now-lastAim<=380);
         return Active;
     }
-    public void Reset() {entered=lastAim=-1;Active=false;}
+    public void Reset() {lastAim=-1;Active=false;}
 }
 
 internal static class VrGazeFade {
@@ -465,9 +461,14 @@ internal sealed partial class VrPanel : IDisposable {
                 VrTransform head;
                 TrackingState=runtime.Pose(0,out head)?VrTrackingState.Recalled:VrTrackingState.NoHeadPose;
             } else TrackingState=tracked?VrTrackingState.Wrist:VrTrackingState.NoWristPose;
+            // Evaluate the ray before fading. A wrist panel that is already dim
+            // must still be able to wake up when the user points at it.
+            step=VrFailureStep.Pointer;
+            bool pointerTracked=false;
+            int aiming=(tracked||recalled)&&!workspaceHidden&&!dashboard?AimedHand(device,out pointerTracked):0;
             VrTransform headPose;
             bool fade=config.VrPanelGazeFade&&tracked&&!placement.Editing&&!recalled&&!dashboard&&pressed==0&&
-                captureGuide==null&&captureCountdown==0&&calibrationDraft==null;
+                aiming==0&&captureGuide==null&&captureCountdown==0&&calibrationDraft==null;
             float target=fade&&runtime.Pose(0,out headPose)?VrGazeFade.Target(headPose,hand*boundOffset):1;
             float opacity=VrGazeFade.Step(panelAlpha,target,now-fadeAt);
             fadeAt=now;
@@ -520,15 +521,13 @@ internal sealed partial class VrPanel : IDisposable {
                 VisibleConfirmed=!imageMissing&&runtime.IsShown(handle);
             }
             step=VrFailureStep.Pointer;
-            bool pointerTracked=false;
-            int aiming=(tracked||recalled)&&(!dashboard||interactive)?AimedHand(device,out pointerTracked):0;
-            PointerState=dashboard&&!interactive?VrPointerState.Dashboard:
+            PointerState=dashboard?VrPointerState.Dashboard:
                 TrackingState!=VrTrackingState.Wrist&&TrackingState!=VrTrackingState.Recalled?VrPointerState.Waiting:
                 !pointerTracked?VrPointerState.NoPose:aiming!=0?VrPointerState.OnPanel:VrPointerState.Outside;
             if(pressed!=0&&now-pressedAt>2200) {pressed=0;workspaceDrag=workspaceTrackDrag=false;}
             bool guideDragging=captureGuide!=null&&captureGuide.IsDragging;
-            if(panelAlpha<.12f) inputFocus.Reset();
-            bool wantsInput=panelAlpha>=.12f&&!guideDragging&&inputFocus.Update(now,aiming!=0,pressed!=0||placement.Holding,dashboard&&!interactive);
+            if(guideDragging||panelAlpha<.12f) inputFocus.Reset();
+            bool wantsInput=panelAlpha>=.12f&&!guideDragging&&inputFocus.Update(now,aiming!=0,pressed!=0||placement.Holding,dashboard);
             if(wantsInput!=interactive) {
                 runtime.Interactive(handle,wantsInput);
                 interactive=wantsInput;
@@ -688,7 +687,7 @@ internal sealed partial class VrPanel : IDisposable {
     int AimedHand(uint anchored,out bool tracked) {
         tracked=false;
         int opposite=runtime.Hand(anchored)==1?2:1;
-        for(int i=0;i<(placement.Editing?2:1);i++) {
+        for(int i=0;i<(placement.Editing||recalled?2:1);i++) {
             int candidate=i==0?opposite:3-opposite;
             uint index=runtime.Device(candidate);
             VrTransform hand;

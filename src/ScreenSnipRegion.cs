@@ -64,6 +64,12 @@ internal sealed class ScreenSnipRegion : Form {
         var desktop=SystemInformation.VirtualScreen;
         return (long)desktop.Width*desktop.Height<=MaxDesktopPixels?desktop:Screen.FromPoint(Cursor.Position).Bounds;
     }
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
+
+    internal static Bitmap CaptureAfterMinimize(Rectangle desktop) {
+        DwmFlush();
+        return CaptureDesktop(desktop);
+    }
     internal static Bitmap CaptureDesktop(Rectangle desktop) {
         var image=new Bitmap(desktop.Width,desktop.Height,PixelFormat.Format24bppRgb);
         try {

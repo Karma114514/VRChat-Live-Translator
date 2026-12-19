@@ -56,6 +56,9 @@ internal static class ProtocolTests {
         CheckScreenshotLayout();
         CheckScreenshotArtwork();
         CheckVrScreenshotResultSurface();
+        var testContext=SynchronizationContext.Current;
+        try {CheckDesktopScreenshotRegion();}
+        finally {SynchronizationContext.SetSynchronizationContext(testContext);}
         CheckCaptureSceneDismissal();
         CheckMultilingualCaptions();
         CheckVrPageLayouts();
@@ -99,6 +102,7 @@ internal static class ProtocolTests {
         await CheckStella();
         CheckScreenshot();
         CheckVrGrip();
+        CheckVrInputFocus();
         CheckSteamVrQuit();
         CheckServerLifetime();
         CheckAudioReopen();
@@ -1116,6 +1120,23 @@ internal static class ProtocolTests {
         if(offset!=packet.Length) throw new FormatException("Unexpected Chatbox packet tail");
         return result;
     }
+    static void CheckVrInputFocus() {
+        var focus=new VrInputFocus();
+        Check(focus.Update(10,true,false,false),
+            "The first ray hit enables SteamVR mouse input without a second frame");
+        Check(focus.Update(50,false,false,false)&&!focus.Update(391,false,false,false),
+            "Pointer focus tolerates brief tracking loss and releases off the panel");
+        focus.Update(400,true,false,false);
+        Check(focus.Update(900,false,true,false),
+            "A held control retains focus when dragged outside the overlay");
+        Check(!focus.Update(910,true,true,true)&&!focus.Active,
+            "The dashboard takes over even when the wrist panel was interactive");
+        Check(!focus.Update(920,false,true,false)&&focus.Update(930,true,false,false),
+            "Returning from the dashboard requires a fresh hit");
+        focus.Reset();
+        Check(!focus.Update(940,false,false,false),
+            "A hidden panel cannot retain an earlier pointer focus");
+    }
     static void CheckVrGrip() {
         uint none=VrRuntime.NoDevice;
         Check(VrPanel.GripPointerDevice(2,1,2)==2&&VrPanel.GripPointerDevice(1,2,2)==none&&
@@ -1655,6 +1676,34 @@ internal static class ProtocolTests {
         }
     }
 
+    static void CheckDesktopScreenshotRegion() {
+        var screen=new Rectangle(-1920,0,1920,1040);
+        var small=new Rectangle(-1520,18,90,80);
+        var bar=DesktopScreenshotRegionWindow.ToolbarBounds(small,new Size(180,40),screen);
+        Check(screen.Contains(bar)&&!small.IntersectsWith(bar)&&bar.Top==small.Bottom+4,
+            "Screenshot toolbar stays on a negative-coordinate screen beside a small crop");
+        using(var frame=new Bitmap(320,160))
+        using(var graphics=Graphics.FromImage(frame)) {
+            graphics.Clear(Color.CadetBlue);
+            var result=new VrCaptureResult(new[]{new VrCaptureBlock("Original","Translated",box:new[]{180,190,750,650})},
+                "English","",new VrCaptureInput(VrCaptureInput.Freeze(frame),null));
+            var selection=new Rectangle(120,160,320,160);
+            using(var window=new DesktopScreenshotRegionWindow(result,new InterfaceText("en"),selection)) {
+                var picture=window.Controls.OfType<System.Windows.Forms.PictureBox>().Single();
+                var button=window.Controls.OfType<System.Windows.Forms.Panel>().Single().Controls.OfType<System.Windows.Forms.Button>()
+                    .First(control=>control.Text=="Original");
+                var rendered=picture.Image;
+                var click=button.GetType().GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic);
+                click.Invoke(button,new object[]{EventArgs.Empty});
+                var originalImage=picture.Image;
+                click.Invoke(button,new object[]{EventArgs.Empty});
+                Check(new Rectangle(window.Left+picture.Left,window.Top+picture.Top,picture.Width,picture.Height)==selection&&
+                    rendered!=originalImage&&ReferenceEquals(rendered,picture.Image)&&
+                    ((Bitmap)originalImage).GetPixel(0,0).ToArgb()==Color.CadetBlue.ToArgb(),
+                    "Desktop screenshot toggles artwork at unchanged physical screen coordinates");
+            }
+        }
+    }
     static void CheckVrScreenshotResultSurface() {
         var ui=new InterfaceText("zh-Hans");
         var state=new VrOverlayFrame();

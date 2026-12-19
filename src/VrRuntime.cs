@@ -341,6 +341,9 @@ internal sealed class VrRuntime : IDisposable {
         }
     }
     [StructLayout(LayoutKind.Sequential)] struct VrAxis { internal float X,Y; }
+    // OpenVR IVROverlay_028 flags.
+    const int VisibleInDashboard=1<<15, InteractiveIfVisible=1<<16, SendSmoothScroll=1<<17, MultiCursor=1<<28;
+
     public ulong CreatePanel(uint width,uint height,string key="karma114514.vrctranslate.panel",float meters=VrPanel.WidthMeters) {
         ulong handle;
         Check(Slot<Create>(overlay,1)(key,"VRC Translate",out handle));
@@ -349,8 +352,10 @@ internal sealed class VrRuntime : IDisposable {
             var scale=new VrScale {X=width,Y=height};
             Check(Slot<OverlayScale>(overlay,52)(handle,ref scale));
             Check(Slot<OverlayInt>(overlay,50)(handle,1));
-            Check(Slot<OverlayFlag>(overlay,11)(handle,32768,true)); // VisibleInDashboard
-            Check(Slot<OverlayFlag>(overlay,11)(handle,131072,true));
+            Check(Slot<OverlayFlag>(overlay,11)(handle,VisibleInDashboard,true));
+            Check(Slot<OverlayFlag>(overlay,11)(handle,SendSmoothScroll,true));
+            // The free hand of a wrist panel may be SteamVR's secondary laser.
+            Check(Slot<OverlayFlag>(overlay,11)(handle,MultiCursor,true));
             return handle;
         } catch {DestroyPanel(handle);throw;}
     }
@@ -385,7 +390,7 @@ internal sealed class VrRuntime : IDisposable {
     }
     public bool HasPointer(ulong handle) {return Slot<Shown>(overlay,54)(handle);}
     public void Interactive(ulong handle,bool active) {
-        Check(Slot<OverlayFlag>(overlay,11)(handle,65536,active));
+        Check(Slot<OverlayFlag>(overlay,11)(handle,InteractiveIfVisible,active));
     }
     public void Hide(ulong handle) {Slot<OverlayOp>(overlay,44)(handle);}
     public void DestroyPanel(ulong handle) {if(handle!=0) Slot<OverlayOp>(overlay,3)(handle);}

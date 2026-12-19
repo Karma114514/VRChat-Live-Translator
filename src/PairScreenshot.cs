@@ -12,6 +12,8 @@ internal sealed partial class PairWindow {
     ScreenSnipRegion screenshotOverlay;
     PairLanguage screenshotSourceLanguage;
     DesktopScreenshotResultWindow desktopScreenshotResult;
+    Form screenshotRegionResult;
+    Action restoreScreenshotWindow;
 
     bool CanRecognizeScreenshot() {
         return settings.Translation.IsConfigured&&
@@ -42,6 +44,9 @@ internal sealed partial class PairWindow {
         screenshotOperation=null;
         if(pending!=null) pending.Cancel();
         if(screenshotOverlay!=null&&!screenshotOverlay.IsDisposed) screenshotOverlay.Close();
+        var restore=restoreScreenshotWindow;
+        restoreScreenshotWindow=null;
+        if(restore!=null) restore();
     }
     void CancelScreenshotFromWindow() {
         CancelScreenshot();
@@ -53,8 +58,9 @@ internal sealed partial class PairWindow {
     }
     async void BeginScreenshot() {
         if(settingsOpen||voice!=null||resourcesDisposed||IsComposing()) return;
-        if(screenshotOverlay!=null) {CancelScreenshotFromWindow();return;}
+        if(screenshotOperation!=null||screenshotOverlay!=null) {CancelScreenshotFromWindow();return;}
         if(!CanRecognizeScreenshot()) {status.Text=ui.Get("screenshotConfigure");return;}
+        if(screenshotRegionResult!=null) screenshotRegionResult.Close();
         if(desktopScreenshotResult!=null) desktopScreenshotResult.Close();
         InvalidatePending();
         var operation=new CancellationTokenSource();
@@ -65,16 +71,24 @@ internal sealed partial class PairWindow {
         var second=languages[1];
         status.Text=ui.Get("screenshotSelect");
         UpdateActions();
+        var previousState=WindowState;
+        WindowState=FormWindowState.Minimized;
+        Action restore=()=>{
+            if(!resourcesDisposed&&!IsDisposed&&WindowState==FormWindowState.Minimized)
+                WindowState=previousState;
+        };
+        restoreScreenshotWindow=restore;
+        bool showingRegion=false;
         try {
             var desktop=ScreenSnipRegion.GetCaptureBounds();
             byte[] png;
-            using(var frame=await Task.Run(()=>ScreenSnipRegion.CaptureDesktop(desktop))) {
+            Rectangle selected;
+            using(var frame=await Task.Run(()=>ScreenSnipRegion.CaptureAfterMinimize(desktop),token)) {
                 if(!ScreenshotCurrent(operation)) return;
-                Rectangle selected;
                 using(var overlay=new ScreenSnipRegion(desktop,frame,ui.Get("screenshotSelect"))) {
                     screenshotOverlay=overlay;
                     try {
-                        if(overlay.ShowDialog(this)!=DialogResult.OK) {
+                        if(overlay.ShowDialog()!=DialogResult.OK) {
                             if(ScreenshotCurrent(operation)) status.Text=ui.Get("screenshotCancelled");
                             return;
                         }
@@ -82,12 +96,13 @@ internal sealed partial class PairWindow {
                     } finally { screenshotOverlay=null; }
                 }
                 if(!ScreenshotCurrent(operation)) return;
-                if(WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal;
                 status.Text=ui.Get("screenshotRecognizing");
                 png=await Task.Run(()=>ScreenSnipRegion.EncodeRegion(frame,selected),token);
             }
             if(!ScreenshotCurrent(operation)) return;
-            await TranslateCapturedImage(operation,snapshot,png,first,second);
+            selected.Offset(desktop.Location);
+            await TranslateCapturedImage(operation,snapshot,png,first,second,selected,restore);
+            showingRegion=screenshotRegionResult!=null;
         } catch(OperationCanceledException) {
             if(ScreenshotCurrent(operation)) status.Text=ui.Get("screenshotTimeout");
         } catch(ApiResponseException ex) {
@@ -99,12 +114,17 @@ internal sealed partial class PairWindow {
         } catch {
             if(ScreenshotCurrent(operation)) status.Text=ui.Get("screenshotFailed");
         } finally {
-            if(screenshotOperation==operation) screenshotOperation=null;
+            if(screenshotOperation==operation) {
+                if(!showingRegion) restore();
+                restoreScreenshotWindow=null;
+                screenshotOperation=null;
+            }
             operation.Dispose();
             if(!resourcesDisposed&&!IsDisposed) UpdateActions();
         }
     }
-    async Task TranslateCapturedImage(CancellationTokenSource operation,Settings snapshot,byte[] png,PairLanguage first,PairLanguage second) {
+    async Task TranslateCapturedImage(CancellationTokenSource operation,Settings snapshot,byte[] png,PairLanguage first,PairLanguage second,
+        Rectangle selected,Action restore) {
         if(!snapshot.Ocr.IsConfigured) snapshot.Ocr=QuickPresets.ScreenshotRecognition(snapshot.Translation.Key());
         ScreenOcrBlock[] blocks;
         var capture=new VrCaptureInput(png,null);
@@ -156,7 +176,21 @@ internal sealed partial class PairWindow {
             if(!ScreenshotCurrent(operation)) return;
             ApplyDetectedText(resultSide,result.Original,result.Translation,fromScreenshot:true,detectedScreenshotSource:detected,
                 screenshot:result);
-            ShowDesktopScreenshot(result,replyHistoryId);
+            int id=replyHistoryId;
+            if(!Array.Exists(result.Blocks,VrCaptureArtwork.Positioned)) {
+                restore();
+                ShowDesktopScreenshot(result,id);
+                return;
+            }
+            var region=new DesktopScreenshotRegionWindow(result,ui,selected);
+            screenshotRegionResult=region;
+            region.FormClosed+=(s,e)=>{
+                if(screenshotRegionResult==region) screenshotRegionResult=null;
+                restore();
+            };
+            region.ShowDetails=()=>{region.Close();ShowDesktopScreenshot(result,id);};
+            try {region.Show();}
+            catch {screenshotRegionResult=null;region.Dispose();throw;}
         }
     }
     void ShowDesktopScreenshot(VrCaptureResult result,int id) {
@@ -164,7 +198,11 @@ internal sealed partial class PairWindow {
         var window=new DesktopScreenshotResultWindow(result,ui,()=>vrHistory.ToggleFavorite(id),()=>vrHistory.IsFavorite(id));
         desktopScreenshotResult=window;
         window.FormClosed+=(s,e)=>{if(desktopScreenshotResult==window)desktopScreenshotResult=null;};
-        window.Show(this);
+        if(WindowState==FormWindowState.Minimized) {
+            window.ShowInTaskbar=true;
+            window.StartPosition=FormStartPosition.CenterScreen;
+            window.Show();
+        } else window.Show(this);
     }
     async Task<ScreenOcrBlock[]> ReadScreenshotBlocks(Settings snapshot,VrCaptureInput capture,PairLanguage first,PairLanguage second,
         InterfaceText locale,CancellationToken token) {

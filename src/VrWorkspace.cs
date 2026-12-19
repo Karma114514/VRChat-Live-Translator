@@ -828,7 +828,17 @@ internal sealed partial class VrPanel {
         if(ready) {
             if(runtime.ReadWorkspaceControls(workspaceSamples)) {
                 string action=workspaceInput.Read(WorkspaceBindings,workspaceSamples,now,WorkspacePhase());
-                if(action=="panel") {workspaceHidden=!workspaceHidden;if(workspaceHidden)runtime.Hide(handle);else runtime.Show(handle);WorkspaceRefresh();}
+                if(action=="panel") {
+                    workspaceHidden=!workspaceHidden;
+                    if(workspaceHidden) {
+                        if(interactive) runtime.Interactive(handle,false);
+                        interactive=false;inputFocus.Reset();
+                        mousePosition.Clear();pressed=0;
+                        PointerState=VrPointerState.Waiting;
+                        runtime.Hide(handle);
+                    } else runtime.Show(handle);
+                    WorkspaceRefresh();
+                }
                 else if(!workspaceHidden&&action!=null) {
                     if(action=="full"||action=="region") TriggerScreenshotShortcut(action=="region");
                     else if(action=="text"||action=="voice") SendPointedHistory(action=="voice");

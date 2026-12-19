@@ -1119,6 +1119,8 @@ internal sealed partial class PairWindow : Form {
     protected override void Dispose(bool disposing) {
         if(disposing&&!resourcesDisposed) {
             resourcesDisposed=true;
+            if(screenshotRegionResult!=null) screenshotRegionResult.Close();
+            if(desktopScreenshotResult!=null) desktopScreenshotResult.Close();
             CancelHistoryCopy();
             sidePanels.Dispose();
             CancelVoiceSend(false);
