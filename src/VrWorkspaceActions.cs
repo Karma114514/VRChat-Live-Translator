@@ -7,6 +7,7 @@ internal sealed partial class PairWindow {
     bool workspaceGameRunning;
     readonly ListeningReference listeningReference=new ListeningReference();
     void BindWorkspace(VrPanel panel) {
+        panel.SelectRecordingMode=ChooseRecordingMode;
         panel.SaveWorkspace=ApplyWorkspaceSettings;
         panel.WorkspaceLanguage=SelectLanguage;
         panel.WorkspaceSwap=()=>SwapLanguages(false);
@@ -26,6 +27,9 @@ internal sealed partial class PairWindow {
         change(next);
         try {next.Save();}
         catch {status.Text=ui.Get("saveFailed");return false;}
+        if(current.OriginalSpeech!=next.OriginalSpeech||current.SpeechLock!=next.SpeechLock) {
+            CancelVoiceSend(false);InvalidatePending();
+        }
         settings=next;
         if(vrPanel!=null) vrPanel.WorkspaceRefresh();
         if(current.DesktopAppearance!=next.DesktopAppearance)ApplyAppearance(DesktopTheme.FromId(next.DesktopAppearance));
@@ -77,6 +81,7 @@ internal sealed partial class PairWindow {
     void DispatchWorkspaceShortcut(string action) {
         if(resourcesDisposed||settingsOpen||showingOvrShortcut||voiceOutputSetupOpen||IsComposing())return;
         switch(action) {
+            case "mode":ChooseRecordingMode(!settings.OriginalSpeech,settings.SpeechLock);return;
             case "conversation":ToggleWorkspaceConversation();return;
             case "listen":ToggleVrListening();return;
             case "cancel":workspaceResumeAt=vrConversationClock.ElapsedMilliseconds+1500;CancelVrReply();return;
@@ -105,6 +110,7 @@ internal sealed partial class PairWindow {
     }
     void ToggleVrVoiceRevision() {
         var draft=vrReply;
+        if(draft!=null&&draft.Verbatim)return;
         if(voice!=null&&voice.RevisionInstruction) {FinishRecording(voice);return;}
         if(voice!=null||!IsCurrentVrReply(draft)||draft.Stage!=VrReplyStage.Ready||draft.TextSubmitted||!VrVoiceReady())return;
         draft.Direct=false;
@@ -140,6 +146,7 @@ internal sealed partial class PairWindow {
         string output=HasVoiceOutput&&settings.VrReplyOutput=="both"?"both":"text";
         vrReply=new VrReplyDraft(revision,true,output);
         if(receipt!=null) {
+            receipt.ReceiptFrom=null;vrReply.ReceiptFrom=receipt;
             vrReply.LastReceipt=receipt.Feedback;
             vrReply.LastSentText=receipt.Translation;
             vrReply.LastReceiptUntil=receipt.Expires;
@@ -157,6 +164,7 @@ internal sealed partial class PairWindow {
         return false;
     }
     string WorkspaceHistoryLanguage(VrHistoryEntry entry) {
+        if(entry.Verbatim)return entry.OriginalLanguage;
         return String.IsNullOrEmpty(entry.TranslationLanguage)||entry.TranslationLanguage=="auto"?languages[ResultSide].Code:entry.TranslationLanguage;
     }
     bool WorkspaceHistoryVoiceAvailable(VrHistoryEntry entry) {
@@ -164,7 +172,7 @@ internal sealed partial class PairWindow {
     }
     string SendWorkspaceHistory(VrHistoryEntry entry,bool synthesize) {
         if(entry.Source!=VrHistorySource.Reply||settingsOpen||voiceOutputSetupOpen||resourcesDisposed||vrPanel==null||vrPanel.WorkspacePageOpen)return "";
-        string text=entry.CopyBody(HistoryCopyPart.Translation);
+        string text=entry.Outgoing;
         if(String.IsNullOrWhiteSpace(text))return ui.Get("chatboxInvalid");
         if(ListenCapture.FindVrChat()==0)return ui.Get("voiceSendNoGame");
         if(synthesize) {
@@ -182,7 +190,7 @@ internal sealed partial class PairWindow {
     void ReadWorkspaceHistory(VrHistoryEntry entry) {
         string language=WorkspaceHistoryLanguage(entry);
         if(!StellaSupports(language)||!QuickPresets.CanReuseDeepSeekKey(settings.Translation))return;
-        string text=entry.CopyBody(HistoryCopyPart.Translation);
+        string text=entry.Outgoing;
         if(String.IsNullOrWhiteSpace(text))return;
         StopReadAloud();
         var next=new ReadAloudSession(ResultSide,text,language);

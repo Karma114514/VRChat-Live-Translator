@@ -401,9 +401,14 @@ internal sealed partial class VrPanel : IDisposable {
             bool dashboard=runtime.DashboardVisible;
             if(sceneDismissal!=null||sceneTranslation!=0) UpdateCaptureScene(now,dashboard);
             runtime.ReadPoses();
+            // During an anchored drag the wrist is hidden. Avoid building the workspace and polling unrelated actions.
+            if(captureFrameHidden&&captureGuide!=null&&captureGuide.IsDragging) {
+                UpdateCaptureGuide(now,dashboard,false);
+                return;
+            }
             var frame=snapshot();
             VrTransform conversationHead;
-            UpdateConversation(frame,now,!WorkspacePageOpen&&!workspaceHidden&&!dashboard&&capturePanelText==null&&
+            UpdateConversation(frame,now,WorkspaceConversationReady&&!workspaceHidden&&!dashboard&&capturePanelText==null&&
                 !captureFrameHidden&&runtime.Pose(0,out conversationHead));
             TickWorkspace(frame,dashboard,now);
             if(captureFrameHidden) {
@@ -419,6 +424,7 @@ internal sealed partial class VrPanel : IDisposable {
             int anchor=config.VrAnchorHand==2?2:1;
             uint device=runtime.Device(anchor);
             if(device==VrRuntime.NoDevice&&!recalled) {
+                if(sceneTools!=0)SceneEvents(dashboard);
                 TickCalibration(now,dashboard,false);
                 if(captureGuide!=null) {
                     UpdateCaptureGuide(now,dashboard,false);
@@ -466,6 +472,7 @@ internal sealed partial class VrPanel : IDisposable {
             step=VrFailureStep.Pointer;
             bool pointerTracked=false;
             int aiming=(tracked||recalled)&&!workspaceHidden&&!dashboard?AimedHand(device,out pointerTracked):0;
+            if(sceneTranslation!=0&&sceneTools!=0)SceneEvents(aiming!=0||pressed!=0||placement.Holding||dashboard);
             VrTransform headPose;
             bool fade=config.VrPanelGazeFade&&tracked&&!placement.Editing&&!recalled&&!dashboard&&pressed==0&&
                 aiming==0&&captureGuide==null&&captureCountdown==0&&calibrationDraft==null;
@@ -528,6 +535,7 @@ internal sealed partial class VrPanel : IDisposable {
             bool guideDragging=captureGuide!=null&&captureGuide.IsDragging;
             if(guideDragging||panelAlpha<.12f) inputFocus.Reset();
             bool wantsInput=panelAlpha>=.12f&&!guideDragging&&inputFocus.Update(now,aiming!=0,pressed!=0||placement.Holding,dashboard);
+            if(activeSceneHandle!=0){wantsInput=false;inputFocus.Reset();}
             if(wantsInput!=interactive) {
                 runtime.Interactive(handle,wantsInput);
                 interactive=wantsInput;
@@ -822,7 +830,7 @@ internal sealed partial class VrPanel : IDisposable {
             return;
         }
         if(target>=CalibrationOpen&&target<CalibrationAdjust+10) {ActOnCalibration(target);return;}
-        if(target>=CaptureViewMode&&target<=CaptureScene||target==CaptureHands) {CaptureActionClick(target);return;}
+        if(target>=CaptureViewMode&&target<=CaptureScene||target==CaptureSubmit||target==CaptureRetry||target==CaptureHands) {CaptureActionClick(target);return;}
         switch(target) {
             case HistoryOpen: SetHistoryOpen(true);break;
             case HistoryClose: SetHistoryOpen(false);break;

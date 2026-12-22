@@ -66,8 +66,10 @@ internal sealed class ScreenSnipRegion : Form {
     }
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
 
-    internal static Bitmap CaptureAfterMinimize(Rectangle desktop) {
-        DwmFlush();
+    internal static Bitmap CaptureAfterHide(Rectangle desktop,System.Threading.CancellationToken token) {
+        int hr=DwmFlush();
+        if(hr<0)System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(hr);
+        token.ThrowIfCancellationRequested();
         return CaptureDesktop(desktop);
     }
     internal static Bitmap CaptureDesktop(Rectangle desktop) {

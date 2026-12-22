@@ -101,12 +101,14 @@ internal sealed class VrCaptureGeometry {
     internal static Size DefaultFullScale(VrCaptureGeometry a,VrCaptureGeometry b) {
         var optical=CommonFrame(a,b);
         var available=CommonFrame(a,b,false);
-        // A rounded lens contour shouldn't reduce the height of the entire image. Use the
-        // centre column for vertical framing and retain the more selective horizontal default.
-        float vertical=Largest(available.Height/2,y=>a.Visible(0,y,true)&&a.Visible(0,-y,true)&&
-            b.Visible(0,y,true)&&b.Visible(0,-y,true));
-        return new Size(Math.Max(50,(int)Math.Round(94*optical.Width/available.Width)),
-            Math.Max(50,(int)Math.Round(196*vertical/available.Height)));
+        float side=.94f*Math.Min(optical.Width,optical.Height);
+        return new Size(Math.Max(1,(int)Math.Round(100*side/available.Width)),
+            Math.Max(1,(int)Math.Round(100*side/available.Height)));
+    }
+    internal static Size GuideExtent(Size canvas,Size scale,bool automatic) {
+        int w=Math.Max(1,canvas.Width*scale.Width/100),h=Math.Max(1,canvas.Height*scale.Height/100);
+        if(automatic)w=h=Math.Min(w,h);
+        return new Size(w,h);
     }
 
     internal static Rectangle FitImage(Rectangle area,Size image) {

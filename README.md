@@ -20,6 +20,8 @@
 
 </details>
 
+[**New in v0.4.92**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.92) · Send speech as recorded text, use square VR framing and keep subtitles active while browsing settings.
+
 ## What you can do
 
 1. **Cinematic subtitles and wrist history.** Follow incoming speech from VRChat, another program, or a playback device. Choose bilingual subtitles, original text, or translation, and calibrate their position, size, and opacity in the headset. The subtitles face you as you move them. Use the wrist panel to reread incoming conversation and open separate reply and screenshot histories.
@@ -75,6 +77,8 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 > **DeepSeek API キーは1つ。設定は数分。**
 > 翻訳には API の設定が必要です。DeepSeek API キーと利用可能な残高があれば、キーを貼り付けて「試しに翻訳」を押すだけです。同じキーでテキスト翻訳、音声認識、画像の文字認識、対応言語の Stella 読み上げを使えます。
 
+[**v0.4.92 の変更点**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.92) · 認識した原文の送信、正方形の自動撮影範囲、設定中の字幕表示に対応しました。
+
 ## できること
 
 1. **視界内字幕と手首パネル。** VRChat、ほかのアプリ、または再生デバイスから会話を聞き取ります。原文と訳文、原文のみ、訳文のみを選べます。字幕の位置・大きさ・不透明度はヘッドセット内で調整でき、位置を変えると字幕がこちらを向きます。聞き取った会話、自分の返事、撮影結果は手首パネルから見返せます。
@@ -129,6 +133,8 @@ Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party noti
 
 > **一把 DeepSeek API 密钥，几分钟配好。**
 > 翻译必须配置可用的 API。手上有 DeepSeek 密钥和可用余额时，粘贴密钥、点「试译」就行。文字翻译、语音识别、截图识字和支持语言的 Stella 朗读都用这把密钥。
+
+[**v0.4.92 更新说明**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.92) · 麦克风旁可选原话发送，VR 全屏自动取景改为正方形，浏览设置时可继续听译和查看字幕。
 
 ## 能做什么
 

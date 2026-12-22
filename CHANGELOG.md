@@ -4,6 +4,35 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.92 · VR 截图与原话发送 / VR capture and original speech
+
+### 简体中文
+
+- **VR 框选更流畅。** 拖动时只重绘变化的边框。全屏自动取景改为正方形，保留手动指定的宽高。原位工具栏移到画面上方，减少图片拦截点击的情况。
+- **截图结果直接操作。** 桌面截图前立即隐藏主窗口。切换原图或译图后，可复制或发送对应文字。识字位置不完整时仍在选区内显示译文。发送时若排版换行导致超限，会尝试合并换行，仍超过 144 个字符则提示，不会截断。
+- **录音可选原话发送。** 在麦克风旁展开录音模式，可在两种已选语言间自动检测或锁定一种。默认仍为翻译后发送。改善日语短句、姓名及语种标记冲突的处理。
+- **调整设置时继续对话。** 普通 VR 设置页面保留听译、字幕和手柄快捷键。编辑按键时暂停快捷键触发，校准时优先显示预览。
+
+下载 **VRCTranslate-v0.4.92-win-x64.zip**，完整解压后运行 **VRChatTranslator.exe**。升级时先退出旧版。发送文字需在 VRChat 开启 OSC。
+
+### English
+
+- **VR capture.** Dragging a selection redraws only its borders. Automatic full-view framing is now square. Explicit width and height settings are preserved. The toolbar sits above the image to reduce pointer conflicts.
+- **Screenshot actions.** The desktop window hides before capture. Switch images to copy or send the original or translated text. Unplaced translations stay in the selection. Extra OCR line breaks are folded when necessary. Messages over 144 characters are blocked without truncation.
+- **Send as spoken.** Open the microphone menu to send the transcript in either selected language or lock one language. Sending a translation remains the default. Improved checks for Japanese names, short replies and conflicting language tags.
+- **Keep talking in settings.** Listening, subtitles and shortcuts remain available while browsing ordinary VR settings. Key assignment and calibration retain their input safeguards.
+
+Extract the entire **VRCTranslate-v0.4.92-win-x64.zip** archive and run **VRChatTranslator.exe**. Exit the previous version before upgrading. Enable OSC in VRChat to send text.
+
+### 日本語
+
+- VR の範囲選択では枠線だけを描き直します。全画面の自動撮影範囲は正方形になり、幅と高さを両方指定した設定は維持されます。操作ボタンは画像の上に移動しました。
+- デスクトップ撮影の前にメイン画面を隠します。原画像と翻訳画像を切り替えて、表示中の文章をコピーまたは送信できます。
+- マイク横のメニューから、認識した原文をそのまま送信できます。選択した二言語の自動判定と一言語への固定に対応します。初期設定では引き続き訳文を送信します。
+- 通常の VR 設定画面でも、聞き取り、字幕、コントローラーのショートカットを利用できます。
+
+**確認状況 / Verification / 验证范围** — 1,097 automated checks passed, including local OSC loopback. Headset interaction and intermittent selection tilt still need in-game confirmation. 已通过 1,097 项自动化检查，含本机 OSC 回环。头显交互及偶发取景倾斜仍待游戏内确认。
+
 ## v0.4.87 · 首次试译、VR 回复与稳定性 / Setup, VR replies and stability
 
 ### English

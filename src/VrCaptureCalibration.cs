@@ -140,6 +140,13 @@ internal sealed partial class VrPanel {
             var size=profile.Scale(calibrationDefaults);
             if(index==4) profile.GuideOpacity=VrCaptionProfile.Clamp(profile.GuideOpacity+10*delta,20,100);
             else if(full) {
+                if(index==0||index==1) {
+                    // Freeze the effective square before the first independent axis adjustment.
+                    var actual=calibrationGuide.CurrentScale;
+                    size=actual;
+                    profile.Width=actual.Width;
+                    profile.Height=actual.Height;
+                }
                 switch(index) {
                     case 0: profile.Width=Math.Max(50,Math.Min(100,size.Width+2*delta));break;
                     case 1: profile.Height=Math.Max(50,Math.Min(100,size.Height+2*delta));break;
@@ -188,7 +195,7 @@ internal sealed partial class VrPanel {
         Label(g,draft.Profile.GuideOpacity+"%",buttonFont,theme.Muted,new Rectangle(530,238,244,52),true);
         if(calibrationGuide==null) CalibrationMessage(g,capturePanelText,new Rectangle(460,307,382,112),theme);
         var p=draft.Profile;
-        var size=p.Scale(calibrationDefaults);
+        var size=full&&calibrationGuide!=null?calibrationGuide.CurrentScale:p.Scale(calibrationDefaults);
         string[] fields=full?new[]{"vrCaptureWidth","vrCaptureHeight","vrCalibrationFullX","vrCalibrationFullY"}:
             new[]{"vrCalibrationLocalX","vrCalibrationLocalY"};
         int[] values=full?new[]{size.Width,size.Height,p.FullX,p.FullY}:new[]{p.LocalX,p.LocalY};

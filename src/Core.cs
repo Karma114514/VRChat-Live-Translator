@@ -96,6 +96,8 @@ public class Settings {
     public Dictionary<string,VrBinding> VrBindings;
     public bool VrConversationHud=true;
     public bool VrReplyDirect;
+    public bool OriginalSpeech;
+    public string SpeechLock="";
     public string VrReplyOutput="text";
     public bool VrCaptureShortcutDisabled;
     public bool VrShowCaptureTranslation;
@@ -492,7 +494,7 @@ public sealed partial class Api : IDisposable {
         return await Transcribe(s,wave,null,token).ConfigureAwait(false);
     }
     internal async Task<string> Transcribe(Settings s,byte[] wave,InterfaceText ui,CancellationToken token,PairLanguage language=null,
-        bool allowEmpty=false) {
+        bool allowEmpty=false,Action<string> detectedLanguage=null) {
         token.ThrowIfCancellationRequested();
         var body=new MultipartFormDataContent();
         var file=new ByteArrayContent(wave);
@@ -511,6 +513,7 @@ public sealed partial class Api : IDisposable {
             var root=Json.Read<Dictionary<string,object>>(result);
             object value;
             if(root!=null&&root.TryGetValue("text",out value)&&(value==null||value is string)) {
+                if(detectedLanguage!=null) detectedLanguage(Json.Str(root,"language"));
                 var text=(value as string??"").Trim();
                 if(allowEmpty||text.Length>0) return text;
             }

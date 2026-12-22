@@ -73,7 +73,7 @@ internal sealed partial class VrPanel {
             foreach(var entry in History.Entries) {
                 if(SaveWorkspace!=null&&entry.Source!=(screenshotHistory?VrHistorySource.Screenshot:VrHistorySource.Reply)) continue;
                 string translation=entry.TranslationText(ui);
-                bool send=WorkspaceSend!=null&&entry.Source==VrHistorySource.Reply&&!String.IsNullOrWhiteSpace(entry.Translation);
+                bool send=WorkspaceSend!=null&&entry.Source==VrHistorySource.Reply&&!String.IsNullOrWhiteSpace(entry.Outgoing);
                 var row=new HistoryRow(entry,translation,historyHeight,HistoryTextHeight(g,entry.Original),HistoryTextHeight(g,translation),send);
                 historyRows.Add(row);
                 historyHeight+=row.Height+HistoryGap;
@@ -179,7 +179,7 @@ internal sealed partial class VrPanel {
         return WorkspaceVoiceAvailable!=null&&WorkspaceVoiceAvailable(entry);
     }
     void SendHistoryEntry(VrHistoryEntry entry,bool voice) {
-        if(WorkspaceSend==null||entry.Source!=VrHistorySource.Reply||String.IsNullOrWhiteSpace(entry.Translation)) return;
+        if(WorkspaceSend==null||entry.Source!=VrHistorySource.Reply||String.IsNullOrWhiteSpace(entry.Outgoing)) return;
         string result=voice&&!CanSendHistoryVoice(entry)?locale().Get("voiceSendNoRoute"):WorkspaceSend(entry,voice);
         if(!String.IsNullOrEmpty(result)) Hint(result);
     }

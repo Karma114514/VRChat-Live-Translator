@@ -24,13 +24,27 @@ internal sealed partial class VrPanel {
     internal Action<VrHistoryEntry> WorkspaceRead;
     internal Func<List<InputDevice>> WorkspaceMicrophones=Recorder.Devices;
     internal bool WorkspacePageOpen {get {return SaveWorkspace!=null&&(!settings().VrWorkspaceConfigured||workspaceSettings||workspaceDetail!=null);}}
+    // Browsing settings does not suspend a conversation. Calibration owns the preview.
+    internal bool WorkspaceConversationReady {
+        get {return (SaveWorkspace==null||settings().VrWorkspaceConfigured)&&workspaceCaptionDraft==null&&calibrationDraft==null;}
+    }
+    internal bool WorkspaceKeysReady {
+        get {return WorkspaceConversationReady&&workspaceEditAction==null&&!placement.Editing;}
+    }
     bool UsesWorkspace(VrOverlayFrame frame) {
         return SaveWorkspace!=null;
     }
     bool workspaceSettings,workspaceBrowsing,workspaceDrag,workspaceTrackDrag,workspaceHidden;
     int workspaceStep,workspaceTab,workspaceSelected=-1,workspaceRevision=-1,workspaceTopEntry=-1,workspaceHeight;
     int workspacePointerY,workspacePressEntry=-1,workspaceDragDistance,workspacePressedSerial=-1,workspaceSerial;
-    bool copyDrawer,conversationDrawer;
+    bool copyDrawer,conversationDrawer,recordDrawer;
+    long recordOpened=-300;
+    void SetRecordDrawer(bool show) {
+        recordDrawer=show;
+        if(show){copyDrawer=conversationDrawer=false;recordOpened=MotionTween.Enabled?clock.ElapsedMilliseconds:-300;}
+        workspaceControls.Clear();WorkspaceRefresh();
+    }
+    internal Action<bool,string> SelectRecordingMode;
     long workspaceAccess,workspaceAnimationAt=-300;
     float workspaceScroll;
     string workspaceEditAction;
@@ -198,6 +212,7 @@ internal sealed partial class VrPanel {
     }
     internal string WorkspaceActionName(string name) {
         switch(name) {
+            case "mode":return locale().Get("recordMode");
             case "record":return locale().Get("recordTool");
             case "confirm":return Word("Confirm send","确认发送");
             case "redo":return locale().Get("replySpeakAgain");
@@ -765,7 +780,14 @@ internal sealed partial class VrPanel {
             if(frame.HasJapanese) WorkspaceButton(g,new Rectangle(248+shift,483,37,43),"","optionsDown",theme,
                 ()=>{copyDrawer=!copyDrawer;conversationDrawer=false;WorkspaceRefresh();});
             if(!frame.HasJapanese) shift-=43;
-            WorkspaceButton(g,new Rectangle(293+shift,483,139,43),Word("Conversation mode","对话模式"),"microphone",theme,()=>{
+            int micX=293+shift;
+            WorkspaceButton(g,new Rectangle(micX,483,46,43),"","microphone",theme,
+                ()=>{if(WorkspaceShortcut!=null)WorkspaceShortcut("record");},tooltip:locale().Get("recordTool"));
+            WorkspaceButton(g,new Rectangle(micX+48,483,37,43),"",recordDrawer?"optionsUp":"optionsDown",theme,
+                ()=>SetRecordDrawer(!recordDrawer),
+                primary:settings().OriginalSpeech,tooltip:locale().Get("recordMode"));
+            shift+=91;
+            WorkspaceButton(g,new Rectangle(293+shift,483,139,43),Word("Conversation mode","对话模式"),null,theme,()=>{
                 if(WorkspaceToggleConversation!=null)WorkspaceToggleConversation();
                 conversationDrawer=settings().VrReplyDirect;copyDrawer=false;WorkspaceRefresh();
             },primary:settings().VrReplyDirect);
@@ -773,30 +795,62 @@ internal sealed partial class VrPanel {
                 ()=>{conversationDrawer=!conversationDrawer;copyDrawer=false;WorkspaceRefresh();});
             string listeningLabel=locale().Get(frame.Listening?"listenStop":"listenStart");
             int listenWidth=Math.Min(752-10-482-shift,Math.Max(123,50+VrText.Measure(g,listeningLabel,labelFont,500).Width));
+            if(listenWidth<120)listeningLabel="";
             WorkspaceButton(g,new Rectangle(482+shift,483,listenWidth,43),listeningLabel,frame.Listening?"stop":"listen",theme,ListenClick,primary:frame.Listening,
                 tooltip:frame.ListenCaption);
             WorkspaceButton(g,new Rectangle(752,483,46,43),"","capture",theme,()=>BeginOverlayCapture(false),CanStartCapture(frame),
                 tooltip:locale().Get("vrCaptureFull"));
             WorkspaceButton(g,new Rectangle(806,483,46,43),"","captureRegion",theme,()=>BeginOverlayCapture(true),CanStartCapture(frame),
                 tooltip:locale().Get("vrCapturePartial"));
-            if(copyDrawer&&frame.HasJapanese)
-                WorkspaceOptionDrawer(g,theme,new Rectangle(126+shift,423,232,54),locale().Get("vrRomaji"),
+            if(recordDrawer)DrawRecordDrawer(g,theme,micX);
+            else if(copyDrawer&&frame.HasJapanese)
+                WorkspaceOptionDrawer(g,theme,new Rectangle(126+shift-91,423,232,54),locale().Get("vrRomaji"),
                     frame.AutoCopyRomaji,frame.AutoCopy,AutoCopyRomajiClick);
             else if(conversationDrawer)
                 WorkspaceOptionDrawer(g,theme,new Rectangle(293+shift,423,243,54),Word("Auto-send voice","自动发送语音"),
                     settings().VrReplyOutput=="both",settings().VrReplyDirect&&frame.CanConfigureAutoVoice,
                     ()=>ChangeWorkspace(s=>s.VrReplyOutput=s.VrReplyOutput=="both"?"text":"both"),
-                    frame.CanConfigureAutoVoice?null:locale().Get("voiceSendNoRoute"));
+                    frame.CanConfigureAutoVoice?locale().Get(settings().OriginalSpeech?"sameVoice":"translatedVoice"):locale().Get("voiceSendNoRoute"));
             int hovered=hoveredAction-WorkspaceStart;
             string tooltip=hovered>=0&&hovered<workspaceControls.Count?workspaceControls[hovered].Hint:null;
             string text=hint.Length>0?hint:!String.IsNullOrEmpty(tooltip)?tooltip:settings().VrReplyDirect&&CaptureCaptionPosition.Completed?
-                Word("Microphone active · automatic text reply","麦克风常开 · 自动发送译文"):
+                (settings().OriginalSpeech?locale().Get("recordTool")+" · "+locale().Get("sendOriginal"):Word("Microphone active · automatic text reply","麦克风常开 · 自动发送译文")):
                 frame.Listening?"":frame.Status;
             Label(g,text,rubyFont,theme.Muted,new Rectangle(23,532,821,25),false);
         }
         if(workspaceChoices!=null) {
             workspaceControls.Clear();
             DrawWorkspaceChoices(g,theme);
+        }
+    }
+    void DrawRecordDrawer(Graphics g,DesktopTheme theme,int x) {
+        var profile=settings();
+        var pair=PairLanguage.Defaults(profile,locale());
+        int h=profile.OriginalSpeech?233:161;
+        float rest=Math.Max(0,1-(clock.ElapsedMilliseconds-recordOpened)/180f);
+        var area=new Rectangle(Math.Min(x,343),475-h+(int)Math.Round(8*rest*rest*rest),510,h);
+        DrawWorkspaceDismiss(area,()=>SetRecordDrawer(false));
+        Surface(g,area,theme.Panel,theme.Border,12);
+        int left=area.Left+10,top=area.Top+6;
+        Label(g,locale().Get("recordMode"),labelFont,theme.Muted,new Rectangle(left,top,490,29),false);
+        Action<bool,string> choose=(original,code)=>{
+            SetRecordDrawer(original&&!profile.OriginalSpeech);
+            if(SelectRecordingMode!=null)SelectRecordingMode(original,code);
+            WorkspaceRefresh();
+        };
+        WorkspaceButton(g,new Rectangle(left,top+32,490,47),locale().Get("sendTranslated")+"   "+
+            pair[0].Name(locale())+" → "+pair[1].Name(locale()),null,theme,()=>choose(false,profile.SpeechLock),primary:!profile.OriginalSpeech);
+        WorkspaceButton(g,new Rectangle(left,top+86,490,47),locale().Get("sendOriginal"),null,theme,
+            ()=>choose(true,profile.SpeechLock),primary:profile.OriginalSpeech);
+        if(!profile.OriginalSpeech)return;
+        int dx=left;
+        foreach(var language in new[]{PairLanguage.Auto,pair[0],pair[1]}) {
+            var lang=language;
+            string code=lang==PairLanguage.Auto?"":lang.Code;
+            int width=lang==PairLanguage.Auto?95:190;
+            WorkspaceButton(g,new Rectangle(dx,top+145,width,65),lang==PairLanguage.Auto?locale().Get("speechAuto"):lang.Name(locale()),
+                null,theme,()=>choose(true,code),primary:(profile.SpeechLock??"")==code);
+            dx+=width+6;
         }
     }
     void WorkspaceOptionDrawer(Graphics g,DesktopTheme theme,Rectangle area,string label,bool active,bool enabled,Action toggle,string hint=null) {
@@ -822,8 +876,8 @@ internal sealed partial class VrPanel {
     }
     void TickWorkspace(VrOverlayFrame frame,bool dashboard,long now) {
         if(SaveWorkspace==null)return;
-        bool ready=settings().VrWorkspaceConfigured&&!WorkspacePageOpen&&!dashboard&&!placement.Editing;
-        bool handsFree=ready&&capturePanelText==null&&!historyOpen&&!workspaceHidden;
+        bool ready=WorkspaceKeysReady&&!dashboard;
+        bool handsFree=WorkspaceConversationReady&&!dashboard&&!placement.Editing&&capturePanelText==null&&!historyOpen&&!workspaceHidden;
         if(WorkspaceHandsFree!=null)WorkspaceHandsFree(handsFree);
         if(ready) {
             if(runtime.ReadWorkspaceControls(workspaceSamples)) {
@@ -849,7 +903,7 @@ internal sealed partial class VrPanel {
         if(!WorkspacePageOpen&&capturePanelText==null&&!historyOpen) {
             int before=workspaceRevision,selected=workspaceSelected;
             BuildWorkspaceLines(now);
-            if(before!=workspaceRevision||selected!=workspaceSelected||now-workspaceAnimationAt<190)updateNeeded=true;
+            if(recordDrawer&&now-recordOpened<200||before!=workspaceRevision||selected!=workspaceSelected||now-workspaceAnimationAt<190)updateNeeded=true;
         }
     }
 #if VR_LAYOUT_TEST

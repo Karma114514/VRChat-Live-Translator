@@ -538,3 +538,12 @@ translateRetry	Retry	重试	重試	再試行	재시도	Reintentar	Tentar de novo
 vrRestoreDraft	Review	恢复译文	恢復譯文	再確認	다시 확인	Revisar	Rever	Проверить	Prüfen	Revoir
 vrHandsFreeMode	Conversation · open mic & auto-send	对话模式 · 常开麦克风并自动发送	對話模式 · 持續收音並自動傳送	会話モード · 常時録音と自動送信	대화 모드 · 상시 마이크 및 자동 전송	Conversación · micrófono abierto y envío automático	Conversa · microfone aberto e envio automático	Разговор · микрофон включён и автоотправка	Gespräch · offenes Mikrofon und Auto-Versand	Conversation · micro ouvert et envoi auto
 vrHoldShort	Hold	长按	長按	長押し	길게	Mantén	Segure	Зажать	Halten	Maintenir
+recordMode	Recording mode	录音模式	錄音模式	録音モード	녹음 모드	Modo de grabación	Modo de gravação	Режим записи	Aufnahmemodus	Mode d’enregistrement
+sendOriginal	Send as spoken	原话发送	原話傳送	原文を送信	원문 보내기	Enviar original	Enviar original	Отправить оригинал	Original senden	Envoyer l’original
+sendTranslated	Send translation	翻译后发送	翻譯後傳送	訳文を送信	번역문 보내기	Enviar traducción	Enviar tradução	Отправить перевод	Übersetzung senden	Envoyer la traduction
+speechAuto	Auto	自动	自動	自動	자동	Auto	Auto	Авто	Auto	Auto
+speechUnclear	Language unclear. Speak again.	语种不确定，请重说	語種不確定，請重說	言語が不明です。もう一度話してください	언어가 불분명합니다. 다시 말하세요	Idioma dudoso. Repite.	Idioma incerto. Repita.	Язык неясен. Повторите.	Sprache unklar. Bitte wiederholen.	Langue incertaine. Répétez.
+referenceText	Reference	参考译文	參考譯文	参考訳	참고 번역	Referencia	Referência	Перевод	Referenz	Traduction
+sameVoice	Voice in the original language	按原话语言合成语音	按原話語言合成語音	原文の言語で読み上げ	원문 언어로 읽기	Voz en idioma original	Voz no idioma original	Озвучка оригинала	Original vorlesen	Lire l’original
+translatedVoice	Voice in the target language	按译文语言合成语音	按譯文語言合成語音	訳文の言語で読み上げ	번역 언어로 읽기	Leer traducción	Ler tradução	Озвучка перевода	Übersetzung vorlesen	Lire la traduction
+captureSendNoGame	Open VRChat before sending text	请先启动 VRChat，再发送文字	請先啟動 VRChat，再傳送文字	VRChat を起動してから送信してください	VRChat을 실행한 후 텍스트를 보내세요	Abre VRChat antes de enviar texto	Abra o VRChat antes de enviar texto	Откройте VRChat перед отправкой текста	Vor dem Senden VRChat öffnen	Ouvrez VRChat avant d’envoyer le texte

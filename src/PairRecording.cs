@@ -68,6 +68,9 @@ internal sealed partial class PairWindow {
     }
 
     void InitializeVoice() {
+        recordHost.Controls.Add(record);
+        recordHost.Controls.Add(recordArrow);
+        recordArrow.Click+=(s,e)=>ShowRecordingModes();
         record.Click+=(s,e)=>ToggleRecordingFromButton();
         voiceTick.Tick+=(s,e)=>{
             if(record.Visible&&record.RecordingWave&&MotionTween.Enabled) record.Invalidate();
@@ -135,20 +138,21 @@ internal sealed partial class PairWindow {
         UpdateRecordCaption();
     }
     void UpdateRecordCaption() {
+        recordArrow.AccessibleName=ui.Get("recordMode");
         record.SetCaption("","");
     }
     void MoveRecordIcon(int side) {
         var host=paneContents[side];
-        if(record.Parent==host) return;
-        var previous=record.Parent;
+        if(recordHost.Parent==host) return;
+        var previous=recordHost.Parent;
         if(previous!=null) previous.SuspendLayout();
         host.SuspendLayout();
         try {
-            if(previous!=null) previous.Controls.Remove(record);
-            recordColumns[side].Width=42;
+            if(previous!=null) previous.Controls.Remove(recordHost);
+            recordColumns[side].Width=78;
             recordColumns[1-side].Width=0;
             record.Dock=DockStyle.Fill;
-            host.Controls.Add(record,9,1);
+            host.Controls.Add(recordHost,9,1);
         } finally {
             host.ResumeLayout(true);
             if(previous!=null) previous.ResumeLayout(true);
@@ -313,7 +317,10 @@ internal sealed partial class PairWindow {
             status.Text=ui.Get("vrMicrophoneChooseLanguages");
             return;
         }
-        var microphoneLanguage=fixedSide<0?null:fixedSide==0?first:second;
+        bool original=snapshot.OriginalSpeech&&!session.RevisionInstruction&&!session.Situation&&session.Change==null;
+        if(original&&PairLanguage.VrMicrophoneSide(false,first,second)<0){status.Text=ui.Get("vrMicrophoneChooseLanguages");return;}
+        string reported=null;
+        var microphoneLanguage=original?PairLanguage.Get(snapshot.SpeechLock):fixedSide<0?null:fixedSide==0?first:second;
         string transcript;
         try {
             if(!snapshot.Recognition.IsConfigured) {
@@ -327,7 +334,7 @@ internal sealed partial class PairWindow {
             }
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                transcript=await api.Transcribe(snapshot,wave,ui,timeout.Token,microphoneLanguage);
+                transcript=await api.Transcribe(snapshot,wave,ui,timeout.Token,microphoneLanguage,detectedLanguage:code=>reported=code);
                 timeout.Token.ThrowIfCancellationRequested();
             }
         } catch(OperationCanceledException) {
@@ -344,6 +351,10 @@ internal sealed partial class PairWindow {
             return;
         }
         if(!VoiceActive(session)) return;
+        if(original) {
+            await ProcessOriginalSpeech(session,snapshot,transcript,reported,first,second);
+            return;
+        }
         if(session.RevisionInstruction) {
             var draft=session.Conversation;
             if(!IsCurrentVrReply(draft)||draft.Side!=fixedSide)return;

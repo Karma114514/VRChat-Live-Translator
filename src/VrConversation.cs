@@ -69,9 +69,11 @@ public sealed class VrCaptionProfile {
 }
 
 internal sealed class VrReplyDraft {
+    internal bool Unclear;
     internal readonly int Revision;
     internal string Output {get;private set;}
-    internal bool Direct;
+    internal bool Direct,Verbatim;
+    internal VrReplyDraft ReceiptFrom;
     internal int Side=-1, Ticket=-1;
     internal int HistoryId;
     internal string Original="", Translation="", Feedback="";
@@ -108,7 +110,7 @@ internal sealed class VrReplyDraft {
     internal bool SendsVoice {get {return Output!="text";}}
     internal bool TooLong {get {return SendsText&&!TextSubmitted&&
         VrcChatbox.Validate(VrcChatbox.Normalize(Translation))==ChatboxResult.TooLong;}}
-    internal bool CanRetry {get {return Side>=0&&Original.Length>0&&(Stage==VrReplyStage.Ready||Stage==VrReplyStage.Failed);}}
+    internal bool CanRetry {get {return !Verbatim&&Side>=0&&Original.Length>0&&(Stage==VrReplyStage.Ready||Stage==VrReplyStage.Failed);}}
     internal bool Recoverable {get {return CanRetry&&(Stage==VrReplyStage.Failed||TooLong)&&
         (!TextSubmitted||SendsVoice&&!VoiceStarted);}}
     internal bool CanCancel {get {return Stage!=VrReplyStage.Finished;}}
@@ -177,6 +179,7 @@ internal sealed partial class PairWindow {
             return;
         }
         draft.FeedbackFor(VrReplyStage.Failed,status.Text,vrConversationClock.ElapsedMilliseconds);
+        if(draft.Direct&&(draft.Unclear||status.Text==ui.Get("speechUnclear")))draft.Expires=vrConversationClock.ElapsedMilliseconds+1400;
     }
     void PublishVrReply(VrReplyDraft draft,bool automatic) {
         draft.Ready(++nextVrReplyTicket,vrConversationClock.ElapsedMilliseconds);
@@ -334,7 +337,8 @@ internal sealed partial class PairWindow {
         frame.ReplyRetryLabel=ui.Get(draft.TooLong?"vrReplyShorten":
             draft.Stage==VrReplyStage.Failed&&draft.Translation.Length>0?"vrRestoreDraft":"vrReplyRetry");
         frame.ReplyTicket=draft.Stage==VrReplyStage.Ready&&!draft.TooLong?draft.Ticket:-1;
-        if(draft.Feedback.Length>0&&draft.Stage!=VrReplyStage.Ready) {
+        if(draft.Verbatim&&draft.TextSubmitted)frame.ReplyLabel+=" · "+draft.Feedback;
+        else if(draft.Feedback.Length>0&&draft.Stage!=VrReplyStage.Ready) {
             frame.ReplyText=draft.Feedback;
             if(draft.Translation.Length>0)frame.ReplyOriginal=draft.Translation;
         }
@@ -342,8 +346,9 @@ internal sealed partial class PairWindow {
             case VrReplyStage.Recording:
                 if(voice!=null&&voice.Conversation==draft&&voice.HandsFree&&
                     vrConversationClock.ElapsedMilliseconds<draft.LastReceiptUntil&&!voice.Turn.HasSpeech) {
-                    frame.ReplyText=draft.LastReceipt;
-                    frame.ReplyOriginal=draft.LastSentText;
+                    bool original=draft.ReceiptFrom!=null&&draft.ReceiptFrom.Verbatim;
+                    frame.ReplyText=original?draft.LastSentText:draft.LastReceipt;
+                    frame.ReplyOriginal=original?draft.ReceiptFrom.Original:draft.LastSentText;
                 }
                 frame.ReplyHint=ui.Get(voice!=null&&voice.RevisionInstruction?"vrReplyReviseSpeak":"stopRecording");
                 break;
@@ -441,7 +446,7 @@ internal sealed partial class VrPanel {
     internal static bool ReplyEventAfterPaint(int when,int painted) {return unchecked(when-painted)>0;}
     internal bool ConversationAvailable {
         get {
-            try {return conversationAvailable&&runtime!=null&&!suspended&&settings().VrOverlayEnabled&&!WorkspacePageOpen&&
+            try {return conversationAvailable&&runtime!=null&&!suspended&&settings().VrOverlayEnabled&&WorkspaceConversationReady&&
                 CaptureCaptionPosition.Completed&&capturePanelText==null&&!runtime.DashboardVisible;}
             catch(ExternalException) {return false;}
             catch(InvalidOperationException) {return false;}

@@ -79,10 +79,21 @@ internal sealed partial class VrPanel {
     VrCaptureReader captureReader;
     int readerDragY;
     Bitmap captureOriginal,captureArtwork;
+    internal Func<string,bool,string> ScreenshotAction;
+    int artScroll;
+    void ScrollArtwork(int delta) {
+        if(captureImageOriginal||capturePaint==null)return;
+        int next=Math.Max(0,Math.Min(capturePaint.ScrollRange,artScroll+delta*VrText.Scale));
+        if(next==artScroll)return;
+        var old=captureArtwork;
+        captureArtwork=VrCaptureArtwork.Readable(captureResult,captureOriginal,old.Size,19*VrText.Scale,next,out capturePaint);
+        artScroll=next;old.Dispose();updateNeeded=true;
+    }
     int captureHistoryId;
     bool captureTextView,captureImageOriginal;
     bool? nextCapturePartial;
     string captureFeedback="";
+    long feedbackUntil;
     ulong sceneTranslation;
     VrOverlayTexture sceneTexture;
     bool captureSaveNear,scenePublishPending;
@@ -107,7 +118,7 @@ internal sealed partial class VrPanel {
         }
     }
     internal void TriggerScreenshotShortcut(bool partial) {
-        if(runtime!=null&&!suspended&&settings().VrOverlayEnabled&&settings().VrWorkspaceConfigured&&!WorkspacePageOpen&&
+        if(runtime!=null&&!suspended&&settings().VrOverlayEnabled&&settings().VrWorkspaceConfigured&&WorkspaceKeysReady&&
             !runtime.DashboardVisible&&CanStartCapture(snapshot()))
             BeginOverlayCapture(partial);
     }
@@ -239,6 +250,7 @@ internal sealed partial class VrPanel {
             ShowCapturePage(locale().Get("vrCaptureFrameTaken"));
             var input=new VrCaptureInput(png,focus,head,placement);
             if(!CaptureCurrent(operation,session)) return;
+            retryCapture=input;retryPartial=!guide.Full;
             var result=await TranslateCapture(input,token);
             if(!CaptureCurrent(operation,session)) return;
             SetCaptureThumbnail(null);
@@ -315,7 +327,7 @@ internal sealed partial class VrPanel {
         if(captureArtwork!=null) {captureArtwork.Dispose();captureArtwork=null;}
         captureHistoryId=0;nextCapturePartial=null;captureSaveNear=false;
         captureImageOriginal=false;captureTextView=false;captureFeedback="";
-        capturePaint=null;
+        retryCapture=null;capturePaint=sceneReport=null;artScroll=sceneScroll=0;
     }
     void OpenCaptureResult(VrCaptureResult result,int historyId) {
         ResetCaptureResult();
@@ -323,11 +335,10 @@ internal sealed partial class VrPanel {
         captureReader=new VrCaptureReader(result,buttonFont,labelFont,locale().Get("vrCaptureOther"));
         if(result.Png!=null) {
             captureOriginal=VrCaptureArtwork.Open(result.Png);
-            captureArtwork=VrCaptureArtwork.RenderRegions(result,captureOriginal,false,4096,out capturePaint);
+            captureArtwork=VrCaptureArtwork.Readable(result,captureOriginal,new Size(CaptureImageBounds().Width*VrText.Scale,CaptureImageBounds().Height*VrText.Scale),19*VrText.Scale,0,out capturePaint);
             if(!capturePaint.Complete) captureFeedback=CaptureCoverageCaption(locale(),capturePaint);
         }
-        captureTextView=captureOriginal==null||!result.Blocks.Any(VrCaptureArtwork.Positioned);
-        if(captureTextView&&captureOriginal!=null) {captureImageOriginal=true;captureFeedback=locale().Get("captureTextOnly");}
+        captureTextView=captureOriginal==null;
         ShowCapturePage("");
     }
     void OpenLiveCaptureResult(VrCaptureResult result,bool partial) {
@@ -358,12 +369,14 @@ internal sealed partial class VrPanel {
     }
     void CloseCaptureScene() {
         if(sceneTranslation!=0&&runtime!=null) runtime.DestroyPanel(sceneTranslation);
-        sceneTranslation=0;
+        if(sceneTools!=0&&runtime!=null)runtime.DestroyPanel(sceneTools);
+        sceneTools=activeSceneHandle=0;feedbackUntil=0;
+        sceneTranslation=0;scenePress=0;sceneMouse.Clear();
         if(sceneTexture!=null) {sceneTexture.Dispose();sceneTexture=null;}
     }
     internal static bool CanShowCaptureScene(VrCaptureResult result,bool live) {
         return live&&result!=null&&result.Capture!=null&&result.Capture.HeadAtShutter.HasValue&&
-            result.Capture.Placement.Valid&&result.Blocks.Any(VrCaptureArtwork.Positioned);
+            result.Capture.Placement.Valid&&!String.IsNullOrWhiteSpace(result.Translation);
     }
     void ToggleCaptureInView() {
         if(SaveCaptureInView==null) return;
@@ -406,13 +419,121 @@ internal sealed partial class VrPanel {
                     catch(InvalidOperationException) {UploadRawScene(data,(uint)w,(uint)h);}
                 } finally {data.Free();}
                 runtime.Show(sceneTranslation);
+                sceneTools=runtime.CreatePanel(ToolWidth,ToolHeight,"karma114514.vrctranslate.capture.tools",ToolMeters);
+                runtime.Position(sceneTools,SceneToolPose(placement),VrRuntime.NoDevice);
+                PaintSceneTools();
+                runtime.Show(sceneTools);
                 if(sceneDismissal!=null) sceneDismissal.Shown(clock.ElapsedMilliseconds);
             }
         } catch {CloseCaptureScene();captureFeedback=locale().Get("screenshotFailed");}
         updateNeeded=true;
     }
     Bitmap CaptureSceneImage(Size size) {
-        return new Bitmap(captureArtwork,size);
+        var surface=new Bitmap(size.Width,size.Height);
+        using(var g=Graphics.FromImage(surface)) {
+            if(captureImageOriginal)g.DrawImage(captureOriginal,new Rectangle(Point.Empty,size));
+            else using(var text=VrCaptureArtwork.Readable(captureResult,captureOriginal,size,Math.Max(19,size.Width/52f),sceneScroll,out sceneReport))
+                g.DrawImageUnscaled(text,0,0);
+        }
+        return surface;
+    }
+    const int ToolWidth=372,ToolHeight=60;
+    const float ToolMeters=.32f;
+    ulong sceneTools,activeSceneHandle;
+    readonly VrMousePosition sceneMouse=new VrMousePosition();
+    int sceneScroll,scenePress;
+    uint sceneCursor,sceneDevice;
+    VrCapturePaintReport sceneReport;
+    bool SceneScrollable {get{return !captureImageOriginal&&sceneReport!=null&&sceneReport.ScrollRange>0;}}
+    static PointF SceneToolOffset(SizeF meters) {
+        // Place the entire tool strip beyond the upper edge; center it on wide captures.
+        float x=meters.Width>.85f?0:Math.Max(0,(meters.Width-ToolMeters)/2);
+        return new PointF(x,meters.Height/2+ToolMeters*ToolHeight/ToolWidth/2+.022f);
+    }
+    internal static VrTransform SceneToolPose(VrCapturePlacement placement) {
+        var p=SceneToolOffset(placement.Meters);
+        return placement.World*VrTransform.At(p.X,p.Y,.002f);
+    }
+    static readonly int[] sceneCommands={CaptureOriginal,CaptureViewMode,CaptureSubmit,CaptureClose};
+    static readonly Rectangle[] toolBoxes={new Rectangle(0,0,168,60),new Rectangle(174,0,62,60),
+        new Rectangle(242,0,62,60),new Rectangle(310,0,62,60)};
+    internal static int SceneCommand(Point p) {
+        for(int i=0;i<toolBoxes.Length;i++)if(toolBoxes[i].Contains(p))return sceneCommands[i];
+        return 0;
+    }
+    void PaintSceneTools() {
+        var theme=DesktopTheme.FromId(settings().DesktopAppearance);
+        using(var surface=new Bitmap(ToolWidth,ToolHeight)) {
+            using(var g=Graphics.FromImage(surface)) {
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Button(g,toolBoxes[0],locale().Get(captureImageOriginal?"captureTranslatedShort":"captureOriginalShort"),false,theme);
+                int index=1;
+                foreach(var icon in new[]{"copy","send","clear"}) {
+                    var b=toolBoxes[index++];
+                    Surface(g,b,theme.Button,theme.Border,9);Icon(g,b,icon,theme,borderless:true);
+                }
+            }
+            var bytes=new byte[ToolWidth*ToolHeight*4];
+            VrOverlayTexture.ReadRgba(surface,bytes);
+            var pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);
+            try {runtime.Texture(sceneTools,pin.AddrOfPinnedObject(),ToolWidth,ToolHeight);}
+            finally {pin.Free();}
+        }
+    }
+    void SceneEvents(bool wristBusy) {
+        ulong aim=0;
+        for(int side=1;side<=2&&!wristBusy;side++) {
+            uint device=runtime.Device(side);
+            VrTransform pose,tip,grip;
+            if(!runtime.Pose(device,out pose))continue;
+            runtime.ControllerTransforms(device,side,out tip,out grip);
+            if(runtime.Intersects(sceneTools,pose*tip)){aim=sceneTools;break;}
+            if(SceneScrollable&&runtime.Intersects(sceneTranslation,pose*tip))aim=sceneTranslation;
+        }
+        if(aim!=activeSceneHandle) {
+            if(activeSceneHandle!=0)runtime.Interactive(activeSceneHandle,false);
+            if(aim==sceneTranslation||activeSceneHandle==sceneTranslation)runtime.PointerInput(sceneTranslation,aim==sceneTranslation);
+            if(aim!=0)runtime.Interactive(aim,true);
+            activeSceneHandle=aim;sceneMouse.Clear();scenePress=0;
+        }
+        VrEvent item;
+        for(int i=0;i<24&&runtime.Poll(sceneTranslation,out item);i++) {
+            if(aim!=sceneTranslation||item.Age>.45f||!SceneScrollable)continue;
+            if(item.Type==Scroll||item.Type==SmoothScroll) {
+                int next=Math.Max(0,Math.Min(sceneReport.ScrollRange,sceneScroll-(int)(item.Y*90)));
+                if(next!=sceneScroll){sceneScroll=next;RefreshScene();return;}
+            }
+        }
+        for(int i=0;i<24&&runtime.Poll(sceneTools,out item);i++) {
+            if(aim!=sceneTools||item.Age>.45f||item.Type==FocusLeave){scenePress=0;sceneMouse.Clear();continue;}
+            int action=SceneClick(item);
+            if(action==0)continue;
+            if(action==CaptureClose)InvalidateCaptureScene();
+            else {CaptureActionClick(action);if(action!=CaptureOriginal&&captureFeedback.Length>0)Hint(captureFeedback);}
+            return;
+        }
+    }
+    internal int SceneClick(VrEvent item) {
+        Point p;
+        if(item.Type<MouseMove||item.Type>MouseUp)return 0;
+        if(!sceneMouse.Read(item,ToolWidth,ToolHeight,item.Type==MouseMove,out p)){scenePress=0;return 0;}
+        if(item.Type==MouseMove||item.Button!=LeftButton)return 0;
+        int action=SceneCommand(p);
+        if(item.Type==MouseDown){scenePress=action;sceneCursor=item.Cursor;sceneDevice=item.Device;return 0;}
+        bool accept=scenePress==action&&sceneCursor==item.Cursor&&
+            (sceneDevice==item.Device||sceneDevice==VrRuntime.NoDevice||item.Device==VrRuntime.NoDevice);
+        scenePress=0;
+        return accept?action:0;
+    }
+    void RefreshScene() {
+        using(var bitmap=CaptureSceneImage(captureResult.Capture.Placement.TextureSize)){
+            var bytes=new byte[bitmap.Width*bitmap.Height*4];VrOverlayTexture.ReadRgba(bitmap,bytes);
+            var pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);
+            try {
+                if(sceneTexture==null) UploadRawScene(pin,(uint)bitmap.Width,(uint)bitmap.Height);
+                else {sceneTexture.Update(pin.AddrOfPinnedObject());runtime.Texture(sceneTranslation,sceneTexture);}
+            } finally {pin.Free();}
+        }
     }
     void UpdateCaptureScene(long now,bool dashboard) {
         var watch=gameSceneWatch;
@@ -430,6 +551,7 @@ internal sealed partial class VrPanel {
             if(runtime.Pose(0,out head)) tracked=head;
         }
         if(ApplyCaptureSceneMovement(now,stick,tracked)) return;
+
         if(watch==null||watch.Invalidated||watch.Sampling||now<watch.SampleAfter) return;
         if(stick) watch.NotifyLocomotion(now);
         watch.Sampling=true;watch.SampleAfter=now+125;
@@ -469,29 +591,29 @@ internal sealed partial class VrPanel {
         if(sceneTexture!=null) {sceneTexture.Dispose();sceneTexture=null;}
     }
     static readonly Rectangle captureImageArea=new Rectangle(16,73,848,425);
-    static readonly Rectangle captureSceneSwitch=new Rectangle(572,16,196,46);
+    static readonly Rectangle captureSceneSwitch=new Rectangle(208,16,196,46);
     Rectangle CaptureImageBounds() {
         return VrCaptureGeometry.FitImage(Rectangle.Inflate(captureImageArea,-8,-8),captureOriginal.Size);
     }
     Rectangle CaptureAction(int index) {
         switch(index) {
-            case 0:return new Rectangle(207,16,50,46);
-            case 1:return new Rectangle(267,16,captureTextView?50:138,46);
+            case 0:return new Rectangle(660,16,52,46);
+            case 1:return new Rectangle(490,16,160,46);
             case 2:return new Rectangle(651,508,208,43);
-            case 3:return new Rectangle(512,16,50,46);
+            case 3:return new Rectangle(418,16,50,46);
             case 4:
                 if(captureTextView) return new Rectangle(327,16,50,46);
                 var image=CaptureImageBounds();
                 return new Rectangle(Math.Max(captureImageArea.Left,image.Right-46),image.Top+5,41,41);
             case 5:return captureSceneSwitch;
+            case 6:return new Rectangle(722,16,52,46);
             default:return Rectangle.Empty;
         }
     }
     bool CaptureActionAvailable(int index) {
         switch(index) {
-            case 0:return captureOriginal!=null;
-            case 1:return captureTextView?captureHistoryId!=0&&CopyHistoryClick!=null:
-                captureOriginal!=null&&captureResult.Blocks.Any(VrCaptureArtwork.Positioned);
+            case 0:case 6:return ScreenshotAction!=null;
+            case 1:return captureOriginal!=null;
             case 2:return nextCapturePartial.HasValue&&overlayCapture==null;
             case 3:return captureOriginal!=null&&captureHistoryId!=0;
             case 4:return captureOriginal!=null;
@@ -499,13 +621,39 @@ internal sealed partial class VrPanel {
             default:return false;
         }
     }
+    const int CaptureSubmit=105,CaptureRetry=106;
+    VrCaptureInput retryCapture;
+    bool retryPartial;
+    static readonly Rectangle RetryButton=new Rectangle(334,235,212,49);
+    async void RetryCapture() {
+        if(retryCapture==null||runtime==null||overlayCapture!=null)return;
+        var op=new CancellationTokenSource();
+        var session=runtime;
+        overlayCapture=op;
+        ShowCapturePage(locale().Get("screenshotRecognizing"));
+        try {
+            var result=await TranslateCapture(retryCapture,op.Token);
+            if(!CaptureCurrent(op,session))return;
+            SetCaptureThumbnail(null);
+            OpenLiveCaptureResult(result,retryPartial);
+        } catch(Exception ex) {
+            if(CaptureCurrent(op,session))ShowCapturePage(ex is OperationCanceledException?locale().Get("screenshotTimeout"):locale().Get("screenshotFailed"));
+        } finally {
+            if(overlayCapture==op){overlayCapture=null;op.Dispose();updateNeeded=true;}
+        }
+    }
     void CaptureActionClick(int action) {
-        if(action==CaptureViewMode) {captureTextView=!captureTextView;captureSaveNear=false;}
-        else if(action==CaptureOriginal) {
-            if(captureTextView) {
-                var entry=History.Entries.FirstOrDefault(item=>item.Id==captureHistoryId);
-                if(entry!=null) captureFeedback=locale().Get(CopyHistoryClick(entry)?"copied":"clipboardBusy");
-            } else captureImageOriginal=!captureImageOriginal;
+        if(action==CaptureRetry){RetryCapture();return;}
+        if(action==CaptureViewMode||action==CaptureSubmit) {
+            bool original=captureTextView?!settings().VrShowCaptureTranslation:captureImageOriginal;
+            if(ScreenshotAction!=null&&captureResult!=null) {
+                captureFeedback=ScreenshotAction(original?captureResult.Original:captureResult.Translation,action==CaptureSubmit)??"";
+                feedbackUntil=clock.ElapsedMilliseconds+3500;
+            }
+        } else if(action==CaptureOriginal) {
+            captureImageOriginal=!captureImageOriginal;
+            captureFeedback="";
+            if(sceneTranslation!=0){RefreshScene();PaintSceneTools();}
         }
         else if(action==CaptureNext&&nextCapturePartial.HasValue&&overlayCapture==null) {
             BeginOverlayCapture(nextCapturePartial.Value);
@@ -567,6 +715,10 @@ internal sealed partial class VrPanel {
                 bool chooseFraming=captureGuide!=null&&!captureGuide.Full;
                 var statusArea=captureThumbnail==null?new Rectangle(42,107,796,chooseFraming?348:409):
                     new Rectangle(42,card.Top+18,796,card.Height/2-36);
+                if(retryCapture!=null&&overlayCapture==null) {
+                    statusArea.Height=Math.Min(statusArea.Height,RetryButton.Top-statusArea.Top-4);
+                    Button(g,RetryButton,ui.Get("translateRetry"),false,theme);
+                }
                 Label(g,capturePanelText,buttonFont,theme.Text,statusArea,true);
                 if(captureThumbnail!=null) DrawCaptureThumbnail(g,theme,card);
                 if(chooseFraming)
@@ -575,21 +727,28 @@ internal sealed partial class VrPanel {
             return;
         }
         bool favorite=History!=null&&History.IsFavorite(captureHistoryId);
-        if(CaptureActionAvailable(0)) DrawCaptureIcon(g,0,captureTextView?"shotImage":"shotText",theme);
+        if(CaptureActionAvailable(0)) DrawCaptureIcon(g,0,"copy",theme);
+        if(CaptureActionAvailable(6)) DrawCaptureIcon(g,6,"send",theme);
         if(CaptureActionAvailable(3)) DrawCaptureIcon(g,3,favorite?"shotFavoriteOn":"shotFavorite",theme,favorite);
         if(CaptureActionAvailable(5)) SwitchButton(g,captureSceneSwitch,ui.Get("captureShowScene"),settings().VrCaptureInView,theme,compact:true);
         string detail=captureFeedback;
-        if(hoveredAction==CaptureViewMode) detail=ui.Get(captureTextView?"captureImage":"captureText");
+        if(hoveredAction==CaptureViewMode) detail=ui.Get("captureCopyText");
+        else if(hoveredAction==CaptureSubmit) detail=ui.Get("chatboxSendShort");
         else if(hoveredAction==CaptureSave) detail=ui.Get("captureSaveImages");
         else if(hoveredAction==CaptureFavorite) detail=ui.Get(favorite?"captureUnfavorite":"captureFavorite");
         else if(captureTextView&&hoveredAction==CaptureOriginal) detail=ui.Get("captureCopyText");
+        if(clock.ElapsedMilliseconds<feedbackUntil&&!String.IsNullOrEmpty(captureFeedback))detail=captureFeedback;
         if(!captureTextView) {
             var preview=captureImageOriginal?captureOriginal:captureArtwork;
             if(CaptureActionAvailable(1))
                 Button(g,CaptureAction(1),ui.Get(captureImageOriginal?"captureTranslatedShort":"captureOriginalShort"),false,theme);
             Surface(g,captureImageArea,theme.Panel,theme.Border,12);
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-            g.DrawImage(preview,CaptureImageBounds());
+            if(captureImageOriginal) g.DrawImage(preview,CaptureImageBounds());
+            else {
+                var state=g.Save();var location=CaptureImageBounds().Location;
+                g.ResetTransform();g.DrawImageUnscaled(preview,location.X*VrText.Scale,location.Y*VrText.Scale);g.Restore(state);
+            }
             DrawCaptureSave(g,theme);
         } else {
             if(CaptureActionAvailable(1)) DrawCaptureIcon(g,1,"copy",theme);
@@ -604,7 +763,7 @@ internal sealed partial class VrPanel {
     }
     void DrawCaptureIcon(Graphics g,int index,string icon,DesktopTheme theme,bool selected=false) {
         var area=CaptureAction(index);
-        Surface(g,area,hoveredAction==CaptureViewMode+index||selected?theme.Highlight:theme.Button,theme.Border,9);
+        Surface(g,area,hoveredAction==(index==6?CaptureSubmit:CaptureViewMode+index)||selected?theme.Highlight:theme.Button,theme.Border,9);
         Icon(g,area,icon,theme,borderless:true);
     }
     void DrawCaptureSave(Graphics g,DesktopTheme theme) {
@@ -625,6 +784,7 @@ internal sealed partial class VrPanel {
         captureSaveNear=nearby;updateNeeded=true;
     }
     void ScrollCaptureResult(VrEvent item) {
+        if(!captureTextView){ScrollArtwork((int)(item.Type==SmoothScroll?-86*item.Y:item.Y>0?-72:item.Y<0?72:0));return;}
         if(captureReader!=null&&captureReader.Scroll(item.Type==SmoothScroll?-86*item.Y:item.Y>0?-72:item.Y<0?72:0))
             updateNeeded=true;
     }
@@ -636,9 +796,11 @@ internal sealed partial class VrPanel {
     int CaptureHit(Point point) {
         if(hideButton.Contains(point)) return CaptureClose;
         if(calibrationRequired||calibrationDraft!=null) return CalibrationHit(point);
+        if(retryCapture!=null&&overlayCapture==null&&RetryButton.Contains(point))return CaptureRetry;
         if(captureReader==null) return captureGuide!=null&&!captureGuide.Full&&!captureGuide.IsDragging&&HandsButton.Contains(point)?CaptureHands:0;
+        if(CaptureActionAvailable(6)&&CaptureAction(6).Contains(point))return CaptureSubmit;
         for(int i=0;i<6;i++) if(CaptureActionAvailable(i)&&CaptureAction(i).Contains(point)) return CaptureViewMode+i;
-        if(!captureTextView) return 0;
+        if(!captureTextView) return !captureImageOriginal&&capturePaint.ScrollRange>0&&captureImageArea.Contains(point)?CaptureBody:0;
         if(CaptureTextToggle.Contains(point)) return CaptureToggle;
         if(captureReader.ScrollRange>0&&VrCaptureReader.TrackHit.Contains(point)) return CaptureTrack;
         if(VrCaptureReader.TextArea.Contains(point)) return CaptureBody;
@@ -656,7 +818,8 @@ internal sealed partial class VrPanel {
             if(captureReader.DragTrack(point.Y)) updateNeeded=true;
             pressedAt=now;
         } else if(pressed==CaptureBody) {
-            if(captureReader.Scroll(readerDragY-point.Y)) updateNeeded=true;
+            if(!captureTextView) ScrollArtwork((int)(readerDragY-point.Y));
+            else if(captureReader.Scroll(readerDragY-point.Y)) updateNeeded=true;
             readerDragY=point.Y;pressedAt=now;
         }
     }

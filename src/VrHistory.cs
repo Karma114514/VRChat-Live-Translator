@@ -19,6 +19,8 @@ internal sealed class VrHistoryEntry {
     internal readonly VrCaptureResult Screenshot;
     internal readonly bool Favorite;
     internal readonly bool Sent;
+    internal bool Verbatim;
+    internal string Outgoing {get{return Verbatim?Original:Translation;}}
     internal readonly bool HistoryOnly;
     internal readonly string FavoriteFile;
 
@@ -34,7 +36,7 @@ internal sealed class VrHistoryEntry {
     }
     internal VrHistoryEntry AsSent() {
         return new VrHistoryEntry(Id,Source,Original,Translation,originalLanguage:OriginalLanguage,
-            translationLanguage:TranslationLanguage,sent:true);
+            translationLanguage:TranslationLanguage,sent:true){Verbatim=this.Verbatim};
     }
     internal VrHistoryEntry WithScreenshot(VrCaptureResult screenshot,bool favorite,string favoriteFile=null) {
         return new VrHistoryEntry(Id,Source,Original,Translation,ListenGeneration,ListenNumber,ListenState,
@@ -104,6 +106,19 @@ internal sealed class VrHistory {
             originalLanguage:result.Detected==null?result.Language:result.Detected.Code,
             translationLanguage:result.Target==null?translationLanguage:result.Target.Code));
         return nextId;
+    }
+    internal int AddOriginal(string text,string reference,string from,string to) {
+        Add(new VrHistoryEntry(++nextId,VrHistorySource.Reply,text,reference,originalLanguage:from,
+            translationLanguage:to){Verbatim=true});
+        return nextId;
+    }
+    internal void UpdateReference(int id,string reference) {
+        int index=entries.FindIndex(entry=>entry.Id==id&&entry.Verbatim);
+        if(index<0)return;
+        var e=entries[index];
+        entries[index]=new VrHistoryEntry(id,e.Source,e.Original,reference,originalLanguage:e.OriginalLanguage,
+            translationLanguage:e.TranslationLanguage,sent:e.Sent){Verbatim=true};
+        NotifyChanged();
     }
     internal int AddUntranslatedReply(string original) {
         if(String.IsNullOrWhiteSpace(original))return 0;

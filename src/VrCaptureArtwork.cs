@@ -13,6 +13,7 @@ internal enum VrRegionPaint { Unplaced, Unchanged, Full, Short, Overflow }
 internal sealed class VrCapturePaintReport {
     internal readonly VrRegionPaint[] Regions;
     internal readonly int Unread;
+    internal int ScrollRange;
     internal VrCapturePaintReport(VrCaptureResult result) {
         Regions=new VrRegionPaint[result.Blocks.Length];
         Unread=result.Capture==null?0:result.Capture.UnreadRegions;
@@ -22,7 +23,7 @@ internal sealed class VrCapturePaintReport {
     internal int Missing {get {return Unread+Regions.Count(state=>state==VrRegionPaint.Unplaced||state==VrRegionPaint.Overflow);}}
 }
 
-internal static class VrCaptureArtwork {
+internal static partial class VrCaptureArtwork {
     internal static Bitmap Open(byte[] png) {
         using(var stream=new MemoryStream(png))
         using(var image=Image.FromStream(stream)) return new Bitmap(image);
@@ -46,6 +47,8 @@ internal static class VrCaptureArtwork {
         return RectangleF.FromLTRB(box[0]*size.Width/1000f,box[1]*size.Height/1000f,
             box[2]*size.Width/1000f,box[3]*size.Height/1000f);
     }
+    // Retained only for regression comparisons against the old bounded renderer.
+#if VR_LAYOUT_TEST
     internal static Bitmap Render(VrCaptureResult result,Bitmap original,bool transparent,int maxEdge) {
         bool complete;
         return Render(result,original,transparent,maxEdge,out complete);
@@ -186,6 +189,7 @@ internal static class VrCaptureArtwork {
         }
         return patches;
     }
+#endif
     static Color Background(Bitmap original,RectangleF area,Size size,bool transparent) {
         float inset=Math.Max(2,area.Height*.19f);
         var samples=new List<Color>(12);
@@ -202,7 +206,7 @@ internal static class VrCaptureArtwork {
     internal static string Save(VrCaptureResult result,string folder) {
         if(result.Png==null) throw new InvalidOperationException("Screenshot image is unavailable.");
         using(var original=Open(result.Png))
-        using(var translated=Render(result,original,false,original.Size)) {
+        using(var translated=Readable(result,original,original.Size,16,0)) {
             string stamp=DateTime.Now.ToString("yyyyMMdd-HHmmss",System.Globalization.CultureInfo.InvariantCulture);
             string path=Path.Combine(folder,stamp+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
             string draft=path+".pending";
@@ -224,109 +228,4 @@ internal static class VrCaptureArtwork {
     }
 }
 
-internal sealed class DesktopScreenshotResultWindow : Form {
-    readonly Bitmap original,artwork;
-    readonly PictureBox image=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom};
-    readonly TextBox text;
-    readonly Label feedback;
-    readonly ToolTip tips=new ToolTip {ShowAlways=true};
-
-    internal DesktopScreenshotResultWindow(VrCaptureResult result,InterfaceText ui,Func<bool> favorite,Func<bool> isFavorite) {
-        original=VrCaptureArtwork.Open(result.Png);
-        VrCapturePaintReport report;
-        artwork=VrCaptureArtwork.RenderRegions(result,original,false,4096,out report);
-        PairUi.StyleForm(this);
-        Text=ui.Get("vrCaptureResult");ShowInTaskbar=false;StartPosition=FormStartPosition.CenterParent;
-        ClientSize=new Size(850,574);MinimumSize=new Size(580,385);
-        var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(10)};
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,24));
-        var actions=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Margin=Padding.Empty};
-        var body=new Panel {Dock=DockStyle.Fill,Margin=Padding.Empty};
-        image.Image=artwork;image.BackColor=Style.Panel;
-        text=Style.Box(true,14);
-        text.Text=(result.Original+"\n\n"+result.Translation).Replace("\r\n","\n").Replace("\n","\r\n");
-        var textPane=Style.Scrollable(text);
-        textPane.Visible=false;
-        body.Controls.Add(image);body.Controls.Add(textPane);
-        string layoutNote=report.Complete?"":VrPanel.CaptureCoverageCaption(ui,report);
-        feedback=Style.Label(layoutNote,10,Style.Muted);
-        feedback.Dock=DockStyle.Fill;feedback.AutoSize=false;feedback.Margin=Padding.Empty;
-        PairWindow.IconButton mode=null,bookmark=null;
-        Button imageToggle=null;
-        bool hasPositions=result.Blocks.Any(VrCaptureArtwork.Positioned);
-        bool showingText=!hasPositions;
-        image.Visible=!showingText;
-        textPane.Visible=showingText;
-        if(showingText) {image.Image=original;feedback.Text=ui.Get("captureTextOnly");layoutNote=feedback.Text;}
-        if(hasPositions) {
-            string showOriginal=ui.Get("captureOriginalShort"),showTranslation=ui.Get("captureTranslatedShort");
-            imageToggle=Style.Button(showOriginal,()=>{
-                image.Image=image.Image==original?artwork:original;
-                imageToggle.Text=image.Image==original?showTranslation:showOriginal;
-                Describe(imageToggle,imageToggle.Text);
-            });
-            imageToggle.Font=Font;
-            ((MotionButton)imageToggle).CornerRadius=8;
-            imageToggle.Size=new Size(Math.Max(70,Math.Max(InterfaceCaption.Width(showOriginal,imageToggle.Font),
-                InterfaceCaption.Width(showTranslation,imageToggle.Font))+20),38);
-            Describe(imageToggle,showOriginal);
-        }
-        mode=CaptureButton(showingText?"shotImage":"shotText",ui.Get(showingText?"captureOriginalImage":"captureText"),()=>{
-            showingText=!showingText;
-            textPane.Visible=showingText;
-            image.Visible=!showingText;
-            if(imageToggle!=null) imageToggle.Visible=!showingText;
-            mode.SetIcon(showingText?"shotImage":"shotText");
-            Describe(mode,ui.Get(showingText?(hasPositions?"captureImage":"captureOriginalImage"):"captureText"));
-        });
-        bookmark=CaptureButton(isFavorite()?"shotFavoriteOn":"shotFavorite",ui.Get(isFavorite()?"captureUnfavorite":"captureFavorite"),()=>{
-            try {
-                if(favorite()) {
-                    bookmark.SetIcon(isFavorite()?"shotFavoriteOn":"shotFavorite");
-                    Describe(bookmark,ui.Get(isFavorite()?"captureUnfavorite":"captureFavorite"));
-                    feedback.Text=layoutNote;
-                } else feedback.Text=ui.Get("captureFavoriteLimit");
-            } catch {feedback.Text=ui.Get("saveFailed");}
-        });
-        Button save=null;
-        save=CaptureButton("shotSave",ui.Get("captureSaveImages"),async ()=>{
-            using(var dialog=new FolderBrowserDialog {Description=ui.Get("captureSaveImages"),
-                SelectedPath=Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)}) {
-                if(dialog.ShowDialog(this)!=DialogResult.OK) return;
-                save.Enabled=false;
-                try {
-                    var path=await Task.Run(()=>VrCaptureArtwork.Save(result,dialog.SelectedPath));
-                    if(!IsDisposed) feedback.Text=path;
-                } catch {if(!IsDisposed) feedback.Text=ui.Get("saveFailed");}
-                finally {if(!IsDisposed) save.Enabled=true;}
-            }
-        });
-        foreach(var button in new[]{save,bookmark,imageToggle,mode}) if(button!=null) actions.Controls.Add(button);
-        mode.TabIndex=0;
-        if(imageToggle!=null) imageToggle.TabIndex=1;
-        bookmark.TabIndex=2;save.TabIndex=3;
-        layout.Controls.Add(actions,0,0);layout.Controls.Add(body,0,1);layout.Controls.Add(feedback,0,2);
-        Controls.Add(layout);
-    }
-    PairWindow.IconButton CaptureButton(string icon,string accessibleName,Action invoke) {
-        var button=new PairWindow.IconButton(icon) {Dock=DockStyle.None,Size=new Size(42,38)};
-        Describe(button,accessibleName);
-        button.Click+=(s,e)=>invoke();
-        return button;
-    }
-    void Describe(Control button,string name) {
-        button.AccessibleName=name;
-        tips.SetToolTip(button,name);
-    }
-    protected override bool ProcessDialogKey(Keys keyData) {
-        if(keyData==Keys.Escape) {Close();return true;}
-        return base.ProcessDialogKey(keyData);
-    }
-    protected override void Dispose(bool disposing) {
-        if(disposing) {tips.Dispose();image.Image=null;original.Dispose();artwork.Dispose();}
-        base.Dispose(disposing);
-    }
-}
 }

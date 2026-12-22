@@ -35,7 +35,7 @@ internal sealed partial class PairWindow {
 
     void RefreshReplyActions() {
         for(int i=0;i<2;i++) {
-            bool available=ChatboxTicket(i)>=0;
+            bool available=originalRevision!=revision&&ChatboxTicket(i)>=0;
             bool show=currentResult&&!sourceFromScreenshot&&i==translatedSide;
             bool showUndo=show&&undoReplyText!=null;
             var revise=reviseButtons[i];

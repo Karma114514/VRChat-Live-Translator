@@ -384,9 +384,14 @@ internal sealed class VrRuntime : IDisposable {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] [return:MarshalAs(UnmanagedType.I1)]
     delegate bool Intersect(ulong handle,ref Ray ray,out Hit result);
     public bool Intersects(ulong handle,VrTransform tip) {
+        float u,v;
+        return Intersects(handle,tip,out u,out v);
+    }
+    public bool Intersects(ulong handle,VrTransform tip,out float u,out float v) {
         var ray=new Ray {X=tip.X,Y=tip.Y,Z=tip.Z,Dx=-tip.XZ,Dy=-tip.YZ,Dz=-tip.ZZ,Origin=Standing};
         Hit hit;
-        return Slot<Intersect>(overlay,53)(handle,ref ray,out hit)&&hit.Distance>=0&&hit.Distance<=2f;
+        bool valid=Slot<Intersect>(overlay,53)(handle,ref ray,out hit)&&hit.Distance>=0&&hit.Distance<=2f;
+        u=hit.U;v=hit.V;return valid;
     }
     public bool HasPointer(ulong handle) {return Slot<Shown>(overlay,54)(handle);}
     public void Interactive(ulong handle,bool active) {

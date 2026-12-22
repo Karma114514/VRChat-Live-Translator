@@ -102,17 +102,22 @@ internal sealed partial class PairWindow {
     }
     sealed class DrawerDismissFilter : IMessageFilter {
         readonly PairWindow owner;
-        internal DrawerDismissFilter(PairWindow owner) {this.owner=owner;}
+        readonly bool recording;
+        internal DrawerDismissFilter(PairWindow owner,bool recording=false) {this.owner=owner;this.recording=recording;}
         public bool PreFilterMessage(ref Message message) {
-            if(owner.translationDrawer==null) return false;
+            var card=recording?owner.modes:owner.translationDrawer;
+            var button=recording?owner.recordArrow:owner.translationOptionsButton;
+            if(card==null)return false;
             if(message.Msg==0x100&&message.WParam.ToInt32()==(int)Keys.Escape) {
-                owner.CloseTranslationDrawer(true);return true;
+                if(recording){owner.CloseModes();button.Focus();}else owner.CloseTranslationDrawer(true);
+                return true;
             }
             if(message.Msg==0x201||message.Msg==0x204||message.Msg==0x207||message.Msg==0xA1) {
                 var point=Control.MousePosition;
-                if(!owner.translationDrawer.RectangleToScreen(owner.translationDrawer.ClientRectangle).Contains(point)&&
-                    !owner.translationOptionsButton.RectangleToScreen(owner.translationOptionsButton.ClientRectangle).Contains(point))
-                    owner.CloseTranslationDrawer();
+                if(!card.RectangleToScreen(card.ClientRectangle).Contains(point)&&
+                    !button.RectangleToScreen(button.ClientRectangle).Contains(point)){
+                    if(recording)owner.CloseModes();else owner.CloseTranslationDrawer();
+                }
             }
             return false;
         }

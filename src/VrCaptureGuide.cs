@@ -61,8 +61,10 @@ internal sealed class VrCaptureGuide : IDisposable {
         } catch {Dispose();throw;}
     }
     internal readonly Size DefaultScale;
+    internal Size CurrentScale {get{return new Size((int)Math.Round(100.0*workArea.Width/(Width-32)),(int)Math.Round(100.0*workArea.Height/(height-32)));}}
     internal void SetScale(Size scale) {
-        int w=(Width-32)*scale.Width/100,h=(height-32)*scale.Height/100;
+        var extent=VrCaptureGeometry.GuideExtent(new Size(Width-32,height-32),scale,full&&(profile.Width==0||profile.Height==0));
+        int w=extent.Width,h=extent.Height;
         workArea=new Rectangle((Width-w)/2,(height-h)/2,w,h);
         dirty=true;
     }
@@ -161,11 +163,16 @@ internal sealed class VrCaptureGuide : IDisposable {
     bool SamePointer(VrEvent item) {
         return item.Cursor==cursor&&(item.Device==device||item.Device==VrRuntime.NoDevice||device==VrRuntime.NoDevice);
     }
+    internal static bool AcceptPress(VrEvent item,bool allowBegin,long elapsed) {
+        return item.Type!=301||allowBegin&&item.Age>=0&&item.Age*1000<=elapsed+5;
+    }
     internal VrGuideAction Poll(long now,bool allowBegin) {
         VrEvent item;
         for(int i=0;i<48&&runtime.Poll(handle,out item);i++) {
             if(item.Type==304&&holding&&lostFocus<0) lostFocus=now;
             if(item.Type==300&&holding&&SamePointer(item)) lostFocus=-1;
+            // A queued wrist press must not pin a new guide to the pose used to open it.
+            if(!AcceptPress(item,allowBegin,now-OpenedAt))continue;
             var outcome=twoHanded?(item.Type==534?VrGuideAction.Cancel:VrGuideAction.None):Input(item);
             if(outcome!=VrGuideAction.None) return outcome;
         }
@@ -274,35 +281,61 @@ internal sealed class VrCaptureGuide : IDisposable {
         runtime.Interactive(handle,ready);
         interactive=ready;
     }
+    Rectangle lastOutline;
+    // Only the previous and new outlines change. Draw directly in the upload buffer.
+    static void Border(byte[] pixels,int stride,Rectangle rect,int thickness,byte color,byte alpha) {
+        for(int y=rect.Top;y<rect.Bottom;y++) {
+            int start=(y*stride+rect.Left)*4;
+            int end=start+rect.Width*4;
+            bool middle=rect.Width>2*thickness&&y>=rect.Top+thickness&&y<rect.Bottom-thickness;
+            for(int i=start;i<end;i+=4) {
+                if(middle&&i==start+thickness*4)i=end-thickness*4;
+                pixels[i]=pixels[i+1]=pixels[i+2]=color;pixels[i+3]=alpha;
+            }
+        }
+    }
+    internal static void DragPixels(byte[] pixels,int stride,Rectangle previous,Rectangle next) {
+        if(previous.IsEmpty)Array.Clear(pixels,0,pixels.Length);
+        else Border(pixels,stride,previous,5,0,0);
+        Border(pixels,stride,next,5,0,174);
+        Border(pixels,stride,Rectangle.Inflate(next,-2,-2),2,255,225);
+    }
     internal void Paint() {
         if(!dirty) return;
-        using(var g=Graphics.FromImage(canvas)) {
-            g.Clear(Color.Transparent);
-            g.PageUnit=GraphicsUnit.Pixel;
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            Rectangle outline=calibrationPreview?SelectionArea:full||!holding||box.IsEmpty?workArea:box;
-            if(calibrationPreview) {
-                try {
-                    var area=Eye.FrontBounds(Selection().Pixels,MirrorSize);
-                    outline=Rectangle.Round(new RectangleF(Width*.5f+area.X/metersPerPixel,height*.5f-area.Bottom/metersPerPixel,
-                        area.Width/metersPerPixel,area.Height/metersPerPixel));
-                } catch(InvalidOperationException) {}
-            }
-            if(outline.Width>0&&outline.Height>0) {
-                outline.Inflate(6,6);
-                using(var shadow=new Pen(Color.FromArgb(174,Color.Black),5))
-                using(var marker=new Pen(Color.FromArgb(225,Color.White),2)) {
-                    foreach(var pen in new[]{shadow,marker}) {
-                        if(holding) g.DrawRectangle(pen,outline);
-                        else foreach(int x in new[]{outline.Left,outline.Right})
-                            foreach(int y in new[]{outline.Top,outline.Bottom})
-                                g.DrawLines(pen,new[]{new Point(x+(x==outline.Left?22:-22),y),
-                                    new Point(x,y),new Point(x,y+(y==outline.Top?22:-22))});
+        if(holding&&!calibrationPreview&&!box.IsEmpty) {
+            var next=Rectangle.Inflate(box,9,9);
+            DragPixels(rgba,Width,lastOutline,next);
+            lastOutline=next;
+        } else {
+            lastOutline=Rectangle.Empty;
+            using(var g=Graphics.FromImage(canvas)) {
+                g.Clear(Color.Transparent);
+                g.PageUnit=GraphicsUnit.Pixel;
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                Rectangle outline=calibrationPreview?SelectionArea:full||!holding||box.IsEmpty?workArea:box;
+                if(calibrationPreview) {
+                    try {
+                        var area=Eye.FrontBounds(Selection().Pixels,MirrorSize);
+                        outline=Rectangle.Round(new RectangleF(Width*.5f+area.X/metersPerPixel,height*.5f-area.Bottom/metersPerPixel,
+                            area.Width/metersPerPixel,area.Height/metersPerPixel));
+                    } catch(InvalidOperationException) {}
+                }
+                if(outline.Width>0&&outline.Height>0) {
+                    outline.Inflate(6,6);
+                    using(var shadow=new Pen(Color.FromArgb(174,Color.Black),5))
+                    using(var marker=new Pen(Color.FromArgb(225,Color.White),2)) {
+                        foreach(var pen in new[]{shadow,marker}) {
+                            if(holding) g.DrawRectangle(pen,outline);
+                            else foreach(int x in new[]{outline.Left,outline.Right})
+                                foreach(int y in new[]{outline.Top,outline.Bottom})
+                                    g.DrawLines(pen,new[]{new Point(x+(x==outline.Left?22:-22),y),
+                                        new Point(x,y),new Point(x,y+(y==outline.Top?22:-22))});
+                        }
                     }
                 }
             }
+            VrOverlayTexture.ReadRgba(canvas,rgba);
         }
-        VrOverlayTexture.ReadRgba(canvas,rgba);
         var data=GCHandle.Alloc(rgba,GCHandleType.Pinned);
         try {
             IntPtr address=data.AddrOfPinnedObject();

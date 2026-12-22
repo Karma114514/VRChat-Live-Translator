@@ -13,7 +13,7 @@ public sealed class VrBinding {
 [Flags] internal enum VrWorkspacePhase { Idle=1,Recording=2,Working=4,Review=8,Failed=16,RevisionRecording=32,Any=63 }
 internal static class VrWorkspaceRules {
     internal const int DoublePressMilliseconds=320;
-    internal static readonly string[] Actions={"record","confirm","redo","cancel","revise","conversation","listen","full","region","text","voice","panel"};
+    internal static readonly string[] Actions={"record","confirm","redo","cancel","revise","conversation","listen","full","region","text","voice","panel","mode"};
     internal static readonly string[] Gestures=OvrRecordingBinding.Gestures;
     internal static Dictionary<string,VrBinding> Defaults() {
         return new Dictionary<string,VrBinding> {

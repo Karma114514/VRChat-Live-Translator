@@ -71,6 +71,7 @@ internal sealed partial class PairWindow : Form {
         ui=new InterfaceText(initial.InterfaceLanguage);
         languages=PairLanguage.Defaults(settings,ui);
         if(settings.PairSwapped) Array.Reverse(languages);
+        SpeechMode.Normalize(settings,languages[0],languages[1]);
         SetStyle(ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
         PairUi.StyleForm(this);
         ClientSize=new Size(1150,638);
@@ -110,7 +111,8 @@ internal sealed partial class PairWindow : Form {
         languageHeader.SizeChanged+=(s,e)=>ArrangeLanguageHeader();
         historyButton.Click+=(s,e)=>ToggleDesktopHistory();
         SizeChanged+=(s,e)=>PositionSidePanels();
-        Deactivate+=(s,e)=>CloseTranslationDrawer();
+        Deactivate+=(s,e)=>{CloseModes(true);CloseTranslationDrawer();};
+        SizeChanged+=(s,e)=>CloseModes(true);
         LocationChanged+=(s,e)=>{CloseToolsDrawer();CloseTranslationDrawer();PositionSidePanels();};
         layout.Controls.Add(split,0,1);
 
@@ -642,7 +644,7 @@ internal sealed partial class PairWindow : Form {
         int output=ResultSide;
         for(int i=0;i<2;i++) {
             var editor=editors[i];
-            headings[i].Text=ui.Get(i==output?"editorTranslation":"editorSource")+"  ·  "+EditorLanguage(i).Name(ui);
+            headings[i].Text=ui.Get(originalRevision==revision?(i==output?"editorSource":"referenceText"):(i==output?"editorTranslation":"editorSource"))+"  ·  "+EditorLanguage(i).Name(ui);
             FitPaneHeading(i);
             editor.ForeColor=theme.Text;
             selectors[i].ForeColor=theme.Text;
@@ -724,6 +726,7 @@ internal sealed partial class PairWindow : Form {
     }
     void RememberLanguages() {
         int ownSide=settings.PairSwapped?1:0;
+        SpeechMode.Normalize(settings,languages[0],languages[1]);
         settings.MyLanguage=languages[ownSide].Code;
         settings.OtherLanguage=languages[1-ownSide].Code;
         try { settings.Save(); }
@@ -768,8 +771,9 @@ internal sealed partial class PairWindow : Form {
         UpdateActions();
     }
     void ApplyDetectedText(int side,string original,string translated,bool fromScreenshot=false,bool fromVoice=false,
-        PairLanguage detectedScreenshotSource=null,VrCaptureResult screenshot=null,bool focusResult=true) {
+        PairLanguage detectedScreenshotSource=null,VrCaptureResult screenshot=null,bool focusResult=true,bool verbatim=false) {
         InvalidateVoiceSendTicket();
+        originalRevision=verbatim?revision:-1;
         SetTexts(side==0?original:translated,side==1?original:translated);
         source=side;
         translatedSide=1-side;
@@ -779,7 +783,7 @@ internal sealed partial class PairWindow : Form {
         screenshotSourceLanguage=detectedScreenshotSource;
         sourceFromVoice=fromVoice;
         chatboxRevision=fromScreenshot?-1:revision;
-        replyHistoryId=screenshot==null?vrHistory.AddResult(editors[side].Text,editors[translatedSide].Text,fromScreenshot,
+        replyHistoryId=verbatim?vrHistory.AddOriginal(translated,original,EditorLanguage(translatedSide).Code,EditorLanguage(side).Code):screenshot==null?vrHistory.AddResult(editors[side].Text,editors[translatedSide].Text,fromScreenshot,
             EditorLanguage(side).Code,EditorLanguage(translatedSide).Code):vrHistory.AddScreenshot(screenshot,EditorLanguage(translatedSide).Code);
         ShowIdle();
         CopyResultAutomatically(translated);
@@ -931,6 +935,7 @@ internal sealed partial class PairWindow : Form {
         vrPanel.CopyRomajiClick=side=>CopyRomanization(VrEditSide(side));
         vrPanel.History=vrHistory;
         vrPanel.CopyHistoryClick=CopyHistoryEntry;
+        vrPanel.ScreenshotAction=ScreenshotAction;
         vrPanel.CopyHistoryPartClick=CopyHistoryPart;
         return vrPanel;
     }
@@ -1120,7 +1125,7 @@ internal sealed partial class PairWindow : Form {
         if(disposing&&!resourcesDisposed) {
             resourcesDisposed=true;
             if(screenshotRegionResult!=null) screenshotRegionResult.Close();
-            if(desktopScreenshotResult!=null) desktopScreenshotResult.Close();
+
             CancelHistoryCopy();
             sidePanels.Dispose();
             CancelVoiceSend(false);
@@ -1139,6 +1144,7 @@ internal sealed partial class PairWindow : Form {
             CloseToolsDrawer();
             CloseTranslationDrawer();
             translationDrawerMotion.Dispose();
+            CloseModes(true);modeMotion.Dispose();
             toolsReveal.Dispose();
             tips.Dispose();
         }
