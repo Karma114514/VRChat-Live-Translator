@@ -151,7 +151,7 @@ internal sealed partial class PairWindow {
             }
             return;
         }
-        if(settingsOpen||showingOvrShortcut||editingDesktopShortcuts||IsComposing()||resourcesDisposed) return;
+        if(voiceOutputSetupOpen||showingOvrShortcut||editingDesktopShortcuts||IsComposing()||resourcesDisposed) return;
         if(voice!=null) {
             if(voice.CanStop) FinishRecording(voice);
             return;
@@ -192,7 +192,7 @@ internal sealed partial class PairWindow {
     }
     void SubmitVrReply(VrReplyDraft draft) {
         if(!IsCurrentVrReply(draft)||draft.Stage!=VrReplyStage.Ready||draft.Side<0||
-            settingsOpen||IsComposing()||vrPanel==null||!vrPanel.ConversationAvailable) return;
+            voiceOutputSetupOpen||IsComposing()||vrPanel==null||!vrPanel.ConversationAvailable) return;
         var text=VrcChatbox.Normalize(draft.Translation);
         long now=vrConversationClock.ElapsedMilliseconds;
         int output=1-draft.Side;
@@ -275,7 +275,7 @@ internal sealed partial class PairWindow {
         } else TranslateVrReplyAgain(draft,draft.Side,false,draft.TooLong);
     }
     async void TranslateVrReplyAgain(VrReplyDraft draft,int side,bool automatic,bool shorten=false) {
-        if(!IsCurrentVrReply(draft)||voice!=null||draft.Retry!=null||IsComposing()||settingsOpen) return;
+        if(!IsCurrentVrReply(draft)||voice!=null||draft.Retry!=null||IsComposing()||voiceOutputSetupOpen) return;
         ShowVoiceChoices(null);
         draft.Direct=automatic;
         draft.Stage=VrReplyStage.Working;
@@ -333,11 +333,14 @@ internal sealed partial class PairWindow {
         frame.ReplyGuide=!draft.TextSubmitted&&draft.ShowGuide(settings.VrGuidedReplies);
         frame.ReplyFailed=(draft.Stage==VrReplyStage.Failed||draft.Stage==VrReplyStage.Ready&&draft.TooLong)&&!draft.TextSubmitted;
         frame.ReplyCanRetry=draft.Recoverable;
+        frame.ReplyRestart=draft.Stage==VrReplyStage.Failed&&!draft.Recoverable&&!draft.TextSubmitted;
         if(draft.Recoverable)frame.Recovery=draft;
         frame.ReplyRetryLabel=ui.Get(draft.TooLong?"vrReplyShorten":
             draft.Stage==VrReplyStage.Failed&&draft.Translation.Length>0?"vrRestoreDraft":"vrReplyRetry");
         frame.ReplyTicket=draft.Stage==VrReplyStage.Ready&&!draft.TooLong?draft.Ticket:-1;
-        if(draft.Verbatim&&draft.TextSubmitted)frame.ReplyLabel+=" · "+draft.Feedback;
+        if(draft.Verbatim&&draft.Stage==VrReplyStage.Ready&&draft.Feedback.Length>0&&!draft.TextSubmitted)
+            frame.ReplyLabel=draft.Feedback;
+        else if(draft.Verbatim&&draft.TextSubmitted)frame.ReplyLabel+=" · "+draft.Feedback;
         else if(draft.Feedback.Length>0&&draft.Stage!=VrReplyStage.Ready) {
             frame.ReplyText=draft.Feedback;
             if(draft.Translation.Length>0)frame.ReplyOriginal=draft.Translation;
@@ -350,6 +353,8 @@ internal sealed partial class PairWindow {
                     frame.ReplyText=original?draft.LastSentText:draft.LastReceipt;
                     frame.ReplyOriginal=original?draft.ReceiptFrom.Original:draft.LastSentText;
                 }
+                frame.ReplyRecording=voice!=null&&voice.Conversation==draft&&voice.CanStop&&!voice.HandsFree;
+                frame.ReplyRevising=frame.ReplyRecording&&voice.RevisionInstruction;
                 frame.ReplyHint=ui.Get(voice!=null&&voice.RevisionInstruction?"vrReplyReviseSpeak":"stopRecording");
                 break;
             case VrReplyStage.Working: frame.ReplyHint=ui.Get(draft.Original.Length==0?"recognizing":"translating");break;
@@ -422,7 +427,7 @@ internal sealed partial class VrPanel {
     readonly VrConversationLayer replyLayer=new VrConversationLayer("reply",VrCaptionProfile.UpperLane,VrCaptionProfile.UpperHeight);
     readonly VrListeningCaptionQueue captionQueue=new VrListeningCaptionQueue();
     int replyCueTicket=-1;
-    string replyCue="",replyHelp="";
+    string replyCue="",replyHelp="",cueAction="";
     Settings cueSettings;
     bool cueGuide;
     internal string CaptionBinding(string action) {
@@ -434,6 +439,12 @@ internal sealed partial class VrPanel {
             key=>key<6?WorkspaceKeyName(key):compact[key-6]));
         return compact[binding.Key-6]+(binding.Gesture==0?" ×2":binding.Gesture==1?"":" · "+
             locale().Get(binding.Gesture==3?"vrHoldShort":"ovrGesture_"+VrWorkspaceRules.Gestures[binding.Gesture]));
+    }
+    internal string ExtraReplyAction(VrOverlayFrame frame) {
+        if(SaveWorkspace==null||!WorkspaceKeysReady||frame.ReplyTicket>=0||frame.Recovery!=null)return "";
+        if(frame.ReplyRecording)return frame.ReplyRevising?"revise":"stop";
+        if(frame.ReplyFailed)return frame.ReplyRestart&&ReplyKeysLinked?"confirm":"redo";
+        return "";
     }
     internal string ReplyHelp() {
         return CaptionBinding("redo")+"  "+locale().Get("replySpeakAgain")+"      "+
@@ -484,19 +495,33 @@ internal sealed partial class VrPanel {
             if(frame.ReplyLabel.Length==0) replyLayer.Hide(runtime);
             else {
                 bool guided=SaveWorkspace!=null&&frame.ReplyGuide&&(frame.ReplyTicket>=0||frame.ReplyFailed);
-                if(replyCueTicket!=frame.ReplyTicket||cueSettings!=settings()||guided!=cueGuide) {
+                string action=ExtraReplyAction(frame);
+                if(replyCueTicket!=frame.ReplyTicket||cueSettings!=settings()||guided!=cueGuide||cueAction!=action) {
+                    cueAction=action;
                     cueSettings=settings();
                     cueGuide=guided;
                     replyHelp=guided?ReplyHelp():"";
                     replyCueTicket=frame.ReplyTicket;
-                    replyCue="";
+                    replyCue=action.Length==0?"":CaptionBinding(action);
                     if(replyCueTicket>=0) try {
                         replyCue=SaveWorkspace!=null?CaptionBinding("confirm"):
                             OvrRecordingBinding.DescribeActiveRecordShortcut(runtime.CurrentBinding(),locale());
                     } catch(InvalidOperationException) {}
                 }
-                string title=frame.ReplyLabel,footer=frame.ReplyHint;
-                if(replyCue.Length>0) {
+                string title=frame.ReplyLabel,footer=frame.ReplyHint,text=frame.ReplyText,command=locale().Get("chatboxSendShort");
+                if(action.Length!=0&&replyCue.Length>0) {
+                    if(frame.ReplyRecording) {
+                        command=locale().Get("recordStopShort");
+                        if(!frame.ReplyRevising) {
+                            if(text.Length==0)text=locale().Get("hubRecording");
+                            footer="";
+                        }
+                    } else {
+                        command=locale().Get("replySpeakAgain");
+                        if(footer.Length>0)title+="  ·  "+footer;
+                        footer=guided?CaptionBinding("cancel")+"  "+locale().Get("cancel"):"";
+                    }
+                } else if(replyCue.Length>0) {
                     if(title==locale().Get("vrMyReply"))title+="  ·  "+locale().Get("replyAwaiting");
                     title+="  /  "+frame.ReplyOutputLabel;
                     footer=replyHelp;
@@ -507,8 +532,8 @@ internal sealed partial class VrPanel {
                 bool recover=frame.Recovery!=null&&SaveWorkspace!=null;
                 string key=recover?CaptionBinding("confirm"):replyCue;
                 if(recover&&frame.Recovery.TextSubmitted)footer=CaptionBinding("cancel")+"  "+locale().Get("cancel");
-                replyLayer.Display(runtime,title,frame.ReplyText,frame.ReplyOriginal,footer,1f,true,position,
-                    key,recover?frame.ReplyRetryLabel:locale().Get("chatboxSendShort"));
+                replyLayer.Display(runtime,title,text,frame.ReplyOriginal,footer,1f,true,position,
+                    key,recover?frame.ReplyRetryLabel:command);
             }
             VisibleRecovery=replyLayer.Visible?frame.Recovery:null;
             int visible=replyLayer.Visible?frame.ReplyTicket:-1;

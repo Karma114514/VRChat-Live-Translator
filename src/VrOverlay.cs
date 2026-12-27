@@ -117,12 +117,49 @@ internal sealed class VrInputFocus {
     public void Reset() {lastAim=-1;Active=false;}
 }
 
+// Head direction is the only gaze signal available on every supported headset.
+// A controller ray cannot open this gate. A captured drag can finish outside it.
+internal sealed class VrWristAttention {
+    long entered=-1,away=-1;
+    internal bool Ready {get;private set;}
+    internal void Reset() {Ready=false;entered=away=-1;}
+    internal bool Update(long now,double angle,bool tracked,bool captured,bool intentional) {
+        if(!tracked) {Reset();return false;}
+        if(intentional) {Ready=true;entered=away=-1;return true;}
+        if(!Ready) {
+            if(angle>20)entered=-1;
+            else if(entered<0)entered=now;
+            else if(now-entered>=100)Ready=true;
+        }
+        if(Ready) {
+            if(angle<=32)away=-1;
+            else if(away<0)away=now;
+            if(!captured&&away>=0&&now-away>=180)Reset();
+        }
+        return Ready;
+    }
+    static double Angle(double x,double y,double z) {
+        return z>=-.01?180:Math.Atan2(Math.Sqrt(x*x+y*y),-z)*180/Math.PI;
+    }
+    // Project the forward ray onto the two visible panel axes. Allow reading a
+    // corner of a close or tilted panel without turning it into a giant hitbox.
+    internal static double Degrees(VrTransform head,VrTransform panel,float width) {
+        var m=head.Inverse()*panel;
+        double center=Angle(m.X,m.Y,m.Z);
+        if(center>42||width<=0)return center;
+        double w=width/2,h=w*VrPanel.Height/VrPanel.Width;
+        double x=Math.Max(-w,Math.Min(w,-m.X*m.XX-m.Y*m.YX));
+        double y=Math.Max(-h,Math.Min(h,-m.X*m.XY-m.Y*m.YY));
+        double nearest=Angle(m.X+x*m.XX+y*m.XY,m.Y+x*m.YX+y*m.YY,m.Z+x*m.ZX+y*m.ZY);
+        return Math.Max(center-8,Math.Min(center,nearest));
+    }
+}
+
 internal static class VrGazeFade {
     internal static float Target(VrTransform head,VrTransform panel) {
-        var local=head.Inverse()*panel;
-        double range=Math.Sqrt(local.X*local.X+local.Y*local.Y+local.Z*local.Z);
-        if(range<.01) return 1;
-        double degrees=Math.Acos(Math.Max(-1,Math.Min(1,-local.Z/range)))*180/Math.PI;
+        return Target(VrWristAttention.Degrees(head,panel,0));
+    }
+    internal static float Target(double degrees) {
         double t=Math.Max(0,Math.Min(1,(degrees-16)/31));
         return (float)(1-t*t*(3-2*t));
     }
@@ -159,6 +196,7 @@ internal sealed class VrOverlayFrame {
     public string ReplyOutputLabel="";
     internal VrReplyDraft Recovery;
     public bool ReplyCanCancel,ReplyCanRetry,ReplyGuide,ReplyFailed;
+    public bool ReplyRecording,ReplyRevising,ReplyRestart;
     public int ReplyTicket=-1;
     public bool Listening,KeepListenPair;
     public int ChatboxTicket=-1,ReviseTicket=-1,VoiceTicket=-1;
@@ -185,7 +223,7 @@ internal sealed class VrOverlayFrame {
 
 internal enum VrFailureStep { None, Connection, Panel, Tracking, Image, Pointer }
 internal enum VrTrackingState { Waiting, NoController, NoWristPose, Wrist, NoHeadPose, Recalled }
-internal enum VrPointerState { Waiting, Dashboard, NoPose, Outside, OnPanel }
+internal enum VrPointerState { Waiting, Dashboard, NoPose, Outside, OnPanel, Resting }
 
 internal sealed partial class VrPanel : IDisposable {
     public const int Width=880,Height=560;
@@ -215,6 +253,9 @@ internal sealed partial class VrPanel : IDisposable {
     readonly Font titleFont=VrText.Font(25,FontStyle.Bold);
     readonly VrPlacement placement=new VrPlacement();
     readonly VrInputFocus inputFocus=new VrInputFocus();
+    readonly VrWristAttention attention=new VrWristAttention();
+    bool pointerEnabled;
+    long pointerSince;
     readonly VrMousePosition mousePosition=new VrMousePosition();
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly Timer timer=new Timer {Interval=33};
@@ -295,6 +336,7 @@ internal sealed partial class VrPanel : IDisposable {
         }
     }
     public void InvalidatePlacement() {
+        attention.Reset();
         boundDevice=VrRuntime.NoDevice;
         placement.Cancel();
         pressed=0;
@@ -312,6 +354,7 @@ internal sealed partial class VrPanel : IDisposable {
         placement.Cancel();
         if(runtime!=null) runtime.ReleaseGripAction();
         ResetGrabInput();
+        workspaceHidden=false;
         recalled=recallPending=true;
         updateNeeded=true;
         retryAt=0;
@@ -323,7 +366,11 @@ internal sealed partial class VrPanel : IDisposable {
     }
     void Disconnect(bool preserveRecall=false) {
         if(WorkspaceHandsFree!=null)WorkspaceHandsFree(false);
+        if(WristEditing) {CloseWorkspaceChoices();EndShortcutEdit();}
+        if(LearningKeys)LearnKeys(null);
         workspaceInput.Reset();
+        pressed=hoveredAction=0;workspaceDrag=workspaceTrackDrag=false;ClearRange();
+        mousePosition.Clear();leaveAt=-1;
         bool findAgain=preserveRecall&&recalled;
         var current=runtime;
         if(current!=null) {
@@ -338,7 +385,7 @@ internal sealed partial class VrPanel : IDisposable {
                 }
             } catch {} finally {current.Dispose();}
         }
-        runtime=null;handle=0;VisibleConfirmed=displayed=interactive=false;checkAt=quitCheckAt=0;
+        runtime=null;handle=0;pointerEnabled=VisibleConfirmed=displayed=interactive=false;checkAt=quitCheckAt=0;
         if(gpuTexture!=null) {gpuTexture.Dispose();gpuTexture=null;}
         rawFallback=false;
         missingFrames=0;
@@ -346,13 +393,29 @@ internal sealed partial class VrPanel : IDisposable {
         InvalidatePlacement();
         recalled=recallPending=findAgain;
     }
+    void ReleaseWristInput() {
+        if(interactive)runtime.Interactive(handle,false);
+        if(pointerEnabled)runtime.PointerInput(handle,false);
+        interactive=pointerEnabled=false;
+        inputFocus.Reset();mousePosition.Clear();leaveAt=-1;
+        workspaceDrag=workspaceTrackDrag=false;ClearRange();
+        nativeAimDevice=VrRuntime.NoDevice;nativeAim=-1000;
+        if(pressed!=0||hoveredAction!=0||captureSaveNear)updateNeeded=true;
+        pressed=hoveredAction=0;captureSaveNear=false;
+        lastPointer=Point.Empty;
+        if(captureReader!=null)captureReader.Aim(false,clock.ElapsedMilliseconds);
+    }
+    void RestWrist() {
+        attention.Reset();
+        ReleaseWristInput();
+        PointerState=VrPointerState.Waiting;
+    }
     void HidePanel() {
         placement.Cancel();pressed=0;leaveAt=-1;
         runtime.ReleaseGripAction();
         runtime.ReleaseCaptureInput();
         ResetGrabInput();
-        inputFocus.Reset();mousePosition.Clear();
-        if(interactive) runtime.Interactive(handle,false);
+        RestWrist();
         if(displayed) runtime.Hide(handle);
         VisibleConfirmed=interactive=displayed=false;
         missingFrames=0;
@@ -383,12 +446,14 @@ internal sealed partial class VrPanel : IDisposable {
             if(runtime==null) {
                 if(now<retryAt) return;
                 retryAt=now+3500;
-                if(quittingServer!=0&&VrRuntime.FindServer()==quittingServer) return;
+                int running=VrRuntime.FindServer();
+                if(running==0||running==quittingServer)return;
                 runtime=new VrRuntime(true,quittingServer);
                 timer.Interval=33;
                 quittingServer=0;
                 step=VrFailureStep.Panel;
                 handle=runtime.CreatePanel(Width,Height,meters:desiredWidth);
+                runtime.PointerInput(handle,false);pointerEnabled=false;
                 panelMeters=desiredWidth;
                 panelAlpha=1;fadeAt=now;
                 FailureStep=VrFailureStep.None;
@@ -408,7 +473,7 @@ internal sealed partial class VrPanel : IDisposable {
             }
             var frame=snapshot();
             VrTransform conversationHead;
-            UpdateConversation(frame,now,WorkspaceConversationReady&&!workspaceHidden&&!dashboard&&capturePanelText==null&&
+            UpdateConversation(frame,now,WorkspaceConversationReady&&!dashboard&&capturePanelText==null&&
                 !captureFrameHidden&&runtime.Pose(0,out conversationHead));
             TickWorkspace(frame,dashboard,now);
             if(captureFrameHidden) {
@@ -424,6 +489,7 @@ internal sealed partial class VrPanel : IDisposable {
             int anchor=config.VrAnchorHand==2?2:1;
             uint device=runtime.Device(anchor);
             if(device==VrRuntime.NoDevice&&!recalled) {
+                RestWrist();
                 if(sceneTools!=0)SceneEvents(dashboard);
                 TickCalibration(now,dashboard,false);
                 if(captureGuide!=null) {
@@ -440,6 +506,7 @@ internal sealed partial class VrPanel : IDisposable {
             }
             anchorLostAt=-1;
             if(!recalled&&boundDevice!=device) {
+                RestWrist();
                 placement.Cancel();pressed=0;
                 runtime.ReleaseGripAction();
                 ResetGrabInput();
@@ -467,19 +534,28 @@ internal sealed partial class VrPanel : IDisposable {
                 VrTransform head;
                 TrackingState=runtime.Pose(0,out head)?VrTrackingState.Recalled:VrTrackingState.NoHeadPose;
             } else TrackingState=tracked?VrTrackingState.Wrist:VrTrackingState.NoWristPose;
-            // Evaluate the ray before fading. A wrist panel that is already dim
-            // must still be able to wake up when the user points at it.
             step=VrFailureStep.Pointer;
-            bool pointerTracked=false;
-            int aiming=(tracked||recalled)&&!workspaceHidden&&!dashboard?AimedHand(device,out pointerTracked):0;
-            if(sceneTranslation!=0&&sceneTools!=0)SceneEvents(aiming!=0||pressed!=0||placement.Holding||dashboard);
+            if(pressed!=0&&now-pressedAt>2200) {pressed=0;workspaceDrag=workspaceTrackDrag=false;ClearRange();}
+            bool captured=pressed!=0||placement.Holding;
+            bool guideDragging=captureGuide!=null&&captureGuide.IsDragging;
             VrTransform headPose;
-            bool fade=config.VrPanelGazeFade&&tracked&&!placement.Editing&&!recalled&&!dashboard&&pressed==0&&
-                aiming==0&&captureGuide==null&&captureCountdown==0&&calibrationDraft==null;
-            float target=fade&&runtime.Pose(0,out headPose)?VrGazeFade.Target(headPose,hand*boundOffset):1;
+            bool hasHead=runtime.Pose(0,out headPose);
+            bool available=hasHead&&(tracked||recalled)&&!workspaceHidden&&!dashboard&&!guideDragging;
+            double angle=available&&!recalled?VrWristAttention.Degrees(headPose,hand*boundOffset,panelMeters):180;
+            bool attending=attention.Update(now,angle,available,captured,recalled||placement.Editing);
+            bool fade=config.VrPanelGazeFade&&tracked&&!placement.Editing&&!recalled&&!dashboard&&!captured&&
+                captureGuide==null&&captureCountdown==0&&calibrationDraft==null;
+            float target=fade?VrGazeFade.Target(angle):1;
             float opacity=VrGazeFade.Step(panelAlpha,target,now-fadeAt);
             fadeAt=now;
             if(opacity!=panelAlpha) {runtime.SetPanelAlpha(handle,opacity);panelAlpha=opacity;}
+            bool canPoint=attending&&(captured||panelAlpha>=.4f);
+            bool pointerTracked=false;
+            int aiming=canPoint?AimedHand(device,now,out pointerTracked):0;
+            if(!canPoint||!pointerTracked) {
+                if(pointerEnabled||interactive||pressed!=0)ReleaseWristInput();
+            }
+            if(sceneTranslation!=0&&sceneTools!=0)SceneEvents(aiming!=0||pressed!=0||placement.Holding||dashboard);
             TickCalibration(now,dashboard,tracked||recalled);
             step=VrFailureStep.Image;
             Recording=frame.Recording;
@@ -530,11 +606,9 @@ internal sealed partial class VrPanel : IDisposable {
             step=VrFailureStep.Pointer;
             PointerState=dashboard?VrPointerState.Dashboard:
                 TrackingState!=VrTrackingState.Wrist&&TrackingState!=VrTrackingState.Recalled?VrPointerState.Waiting:
-                !pointerTracked?VrPointerState.NoPose:aiming!=0?VrPointerState.OnPanel:VrPointerState.Outside;
-            if(pressed!=0&&now-pressedAt>2200) {pressed=0;workspaceDrag=workspaceTrackDrag=false;}
-            bool guideDragging=captureGuide!=null&&captureGuide.IsDragging;
-            if(guideDragging||panelAlpha<.12f) inputFocus.Reset();
-            bool wantsInput=panelAlpha>=.12f&&!guideDragging&&inputFocus.Update(now,aiming!=0,pressed!=0||placement.Holding,dashboard);
+                !canPoint?VrPointerState.Resting:!pointerTracked?VrPointerState.NoPose:
+                aiming!=0?VrPointerState.OnPanel:VrPointerState.Outside;
+            bool wantsInput=pointerEnabled&&inputFocus.Update(now,aiming!=0,pressed!=0||placement.Holding,dashboard);
             if(activeSceneHandle!=0){wantsInput=false;inputFocus.Reset();}
             if(wantsInput!=interactive) {
                 runtime.Interactive(handle,wantsInput);
@@ -544,8 +618,8 @@ internal sealed partial class VrPanel : IDisposable {
             VrEvent item;
             for(int i=0;i<48&&runtime!=null&&displayed&&runtime.Poll(handle,out item);i++)
                 Handle(item,frame,hand*boundOffset,now,dashboard,tracked||recalled);
-            if(runtime!=null&&captureGuide!=null) UpdateCaptureGuide(now,dashboard,aiming!=0||runtime.HasPointer(handle));
-            if(runtime!=null&&captureReader!=null&&!wantsInput&&!runtime.HasPointer(handle)) captureReader.Aim(false,now);
+            if(runtime!=null&&captureGuide!=null) UpdateCaptureGuide(now,dashboard,pointerEnabled&&(aiming!=0||runtime.HasPointer(handle)));
+            if(runtime!=null&&captureReader!=null&&!wantsInput&&(!pointerEnabled||!runtime.HasPointer(handle))) captureReader.Aim(false,now);
             if(runtime!=null&&displayed&&SaveWorkspace==null) PollCaptureShortcut(frame,dashboard,now);
         } catch(Exception ex) {
             FailureStep=step;
@@ -692,7 +766,7 @@ internal sealed partial class VrPanel : IDisposable {
         runtime.ControllerTransforms(device,candidate,out tip,out grip);
         return runtime.Intersects(handle,hand*tip);
     }
-    int AimedHand(uint anchored,out bool tracked) {
+    int AimedHand(uint anchored,long now,out bool tracked) {
         tracked=false;
         int opposite=runtime.Hand(anchored)==1?2:1;
         for(int i=0;i<(placement.Editing||recalled?2:1);i++) {
@@ -701,6 +775,9 @@ internal sealed partial class VrPanel : IDisposable {
             VrTransform hand;
             if(!runtime.Pose(index,out hand)) continue;
             tracked=true;
+            if(!pointerEnabled) {
+                runtime.PointerInput(handle,true);pointerEnabled=true;pointerSince=now;
+            }
             if(Aims(index,candidate,hand)) return candidate;
         }
         return 0;
@@ -713,7 +790,7 @@ internal sealed partial class VrPanel : IDisposable {
             if(captureReader!=null) captureReader.Aim(false,now);
             return;
         }
-        if(item.Age>.6f||!interactive&&!dashboard&&pointerGrabButton==0) return;
+        if(!pointerEnabled||item.Age>.6f||now-item.Age*1000.0<pointerSince||!interactive&&pointerGrabButton==0)return;
         if(HandlePlacementPointer(item,now,tracked)) return;
         if(placement.Holding&&item.Type!=MouseMove) return;
         if(item.Type==Scroll||item.Type==SmoothScroll) {
@@ -744,6 +821,16 @@ internal sealed partial class VrPanel : IDisposable {
         if(!mousePosition.Read(item,Width,Height,item.Type==MouseMove,out pointer)) return;
         if(item.Type==MouseMove) {
             lastPointer=pointer;leaveAt=-1;
+            if(rangeCommit!=null&&pressed!=0&&item.Cursor==pressedCursor) {
+                if(rangeSerial!=workspaceSerial) {ClearRange();pressed=0;return;}
+                int preview=rangeValue(pointer.X);
+                if(preview!=rangePreview) {
+                    rangePreview=preview;
+                    if(rangeLive!=null)rangeLive(preview);
+                    updateNeeded=true;
+                }
+                pressedAt=now;return;
+            }
             int hover=Hit(pointer,frame);
             if(hoveredAction!=hover) {hoveredAction=hover;updateNeeded=true;}
             MoveCapturePointer(item,pointer,now);
@@ -786,6 +873,9 @@ internal sealed partial class VrPanel : IDisposable {
             if(replyButton&&(paintedReviseTicket!=frame.ReviseTicket||now-item.Age*1000.0<reviseChangedAt)) return;
             pressed=target;
             if(UsesWorkspace(frame)&&target>=WorkspaceStart) {
+                if(rangeCommit!=null)ClearRange();
+                var control=target==WorkspaceFeed?null:workspaceControls[target-WorkspaceStart];
+                if(control!=null&&control.BeginDrag!=null)control.BeginDrag(pointer.X);
                 workspacePressedSerial=workspaceSerial;
                 workspacePointerY=pointer.Y;workspaceDragDistance=0;workspaceDrag=false;
                 workspaceTrackDrag=target==WorkspaceFeed&&Rectangle.Inflate(feedRail,5,0).Contains(pointer);
@@ -812,6 +902,12 @@ internal sealed partial class VrPanel : IDisposable {
             item.Device!=VrRuntime.NoDevice&&pressedDevice!=VrRuntime.NoDevice) return;
         int saved=pressed;
         pressed=0;
+        if(rangeCommit!=null) {
+            var commit=rangeCommit;int value=rangeValue(pointer.X);
+            ClearRange();
+            if(saved!=0&&rangeSerial==workspaceSerial){commit(value);WorkspaceRefresh();}
+            return;
+        }
         if(saved==WorkspaceFeed) {
             bool select=!workspaceDrag&&!workspaceTrackDrag&&target==WorkspaceFeed&&workspacePressEntry>=0&&
                 workspacePressEntry==WorkspaceEntryAt(pointer);

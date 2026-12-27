@@ -12,14 +12,15 @@ internal sealed class ListenSpeakers : IDisposable {
     const float TurnChangeMaximum=.40f;
     readonly List<float[]> profiles=new List<float[]>();
     readonly object inference=new object();
-    readonly Func<float[],float[]> embed;
+    readonly Func<float[],int,float[]> embed;
+    float[] slice;
     readonly IDisposable native;
 
     internal ListenSpeakers() {
         var model=new SpeakerEmbedding();
         native=model;embed=model.Compute;
     }
-    internal ListenSpeakers(Func<float[],float[]> embed) {this.embed=embed;}
+    internal ListenSpeakers(Func<float[],int,float[]> embed) {this.embed=embed;}
     internal static string Caption(int id,InterfaceText ui,string alias="") {
         if(id>0&&!String.IsNullOrEmpty(alias)) return alias;
         if(id==Disabled) return "";
@@ -42,6 +43,9 @@ internal sealed class ListenSpeakers : IDisposable {
     }
 
     internal int Identify(byte[] wave) {
+        return IdentifyTurn(wave,null);
+    }
+    internal int IdentifyTurn(byte[] wave,ListenTurnReview review) {
         if(wave==null||wave.Length<44+Rate*2/2) return Unknown;
         int n=(wave.Length-44)/2;
         var samples=new float[n];
@@ -50,6 +54,8 @@ internal sealed class ListenSpeakers : IDisposable {
         Trim(samples,out start,out end);
         int length=end-start;
         if(length<Rate*65/100) return Unknown;
+        // Do not use a mixture of two sustained voices to seed or update one player's profile.
+        if(review!=null&&review.OverlappingVoices(samples)) return Mixed;
         var voice=Embed(samples,start,Math.Min(length,Rate*3));
         if(voice==null) return Unknown;
         lock(profiles) return IdentifyVoice(samples,start,end,voice);
@@ -60,8 +66,11 @@ internal sealed class ListenSpeakers : IDisposable {
             int half=Math.Min(length/2,Rate*2);
             float ignored;
             int first=Find(Embed(samples,start,half),out ignored);
-            int last=Find(Embed(samples,end-half,half),out ignored);
-            if(first>0&&last>0&&first!=last) return Mixed;
+            // Comparing the tail cannot change this decision without a known first voice.
+            if(first>0) {
+                int last=Find(Embed(samples,end-half,half),out ignored);
+                if(last>0&&first!=last) return Mixed;
+            }
         }
         float score;
         int id=Find(voice,out score);
@@ -79,10 +88,17 @@ internal sealed class ListenSpeakers : IDisposable {
         return profiles.Count;
     }
     float[] Embed(float[] samples,int offset,int count) {
-        var part=new float[count];
-        Array.Copy(samples,offset,part,0,count);
         float[] result;
-        lock(inference) result=embed(part);
+        // The native stream consumes exactly count samples before returning. A prefix
+        // needs no copy. Reuse one bounded buffer for trimmed starts and trailing halves.
+        lock(inference) {
+            if(offset!=0) {
+                if(slice==null) slice=new float[Rate*3];
+                Array.Copy(samples,offset,slice,0,count);
+                samples=slice;
+            }
+            result=embed(samples,count);
+        }
         return Normalize(result)?result:null;
     }
     int Find(float[] voice,out float best) {
@@ -160,12 +176,13 @@ internal sealed class SpeakerEmbedding : IDisposable {
             } finally {Marshal.FreeHGlobal(path);Marshal.FreeHGlobal(provider);}
         } catch {Dispose();throw;}
     }
-    internal float[] Compute(float[] samples) {
+    internal float[] Compute(float[] samples,int count) {
+        if(count<=0||count>samples.Length) return null;
         IntPtr input=stream(extractor);
         if(input==IntPtr.Zero) return null;
         IntPtr output=IntPtr.Zero;
         try {
-            feed(input,ListenSegments.SampleRate,samples,samples.Length);
+            feed(input,ListenSegments.SampleRate,samples,count);
             finish(input);
             if(ready(extractor,input)==0) return null;
             output=compute(extractor,input);

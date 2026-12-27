@@ -83,29 +83,22 @@ internal sealed class SetupTranslation {
 
 internal sealed class PairSetupWindow : Form {
     readonly Api api;
-    readonly bool onboarding;
     readonly MotionPicker appLanguage=new MotionPicker {CornerRadius=7};
     readonly MotionPicker microphone=new MotionPicker {CornerRadius=7};
     readonly TextBox key=new TextBox { UseSystemPasswordChar=true,Dock=DockStyle.Fill,
         BackColor=Style.Panel,ForeColor=Style.Text,BorderStyle=BorderStyle.None,Margin=Padding.Empty };
     readonly Label heading=Style.Label("",23,Style.Text);
     readonly Label instructions=Style.Label("",11,Style.Muted);
-    readonly Label appLabel=Style.Label("",11,Style.Text);
     readonly Label keyLabel=Style.Label("",11,Style.Text);
-    readonly Label microphoneLabel=Style.Label("",11,Style.Text);
     readonly Label status=Style.Label("",10,Style.Muted);
     readonly Button billing;
     bool insufficientBalance;
     readonly TextBox trialInput,trialOutput;
     readonly Label trialInputLabel,trialOutputLabel;
     string trialSample="";
-    Label versionLabel;
-    readonly Button help,primary,secondary,advanced,next,back,retryProvider;
+    readonly Button help,primary,secondary,next,back,retryProvider;
     readonly TableLayoutPanel providerPage,languagePage;
     readonly TableLayoutPanel providerFooter;
-    readonly string unverifiedKey="";
-    ThemeTabs categories;
-    Panel generalTab,apiTab;
     TableLayoutPanel listenPage,microphonePage;
     Label microphoneStatus,finishStatus;
     ListenPreferences listenPreferences;
@@ -132,19 +125,18 @@ internal sealed class PairSetupWindow : Form {
             (!settings.Translation.IsConfigured || !EndpointSettings.TryUrl(settings.Translation.Url,out endpoint));
     }
 
-    public PairSetupWindow(Settings initial,Api api,bool onboarding,bool persist=true) {
+    public PairSetupWindow(Settings initial,Api api,bool persist=true) {
         this.api=api;
-        this.onboarding=onboarding;
         this.persist=persist;
         Result=initial.Clone();
         carriedListen=Result.Clone();
         ui=new InterfaceText(initial.InterfaceLanguage);
         PairUi.StyleForm(this);
-        StartPosition=onboarding?FormStartPosition.CenterScreen:FormStartPosition.CenterParent;
-        ClientSize=new Size(690,onboarding?508:566);
-        MinimumSize=new Size(610,onboarding?521:575);
+        StartPosition=FormStartPosition.CenterScreen;
+        ClientSize=new Size(690,508);
+        MinimumSize=new Size(610,521);
         MaximizeBox=false;
-        ShowInTaskbar=onboarding;
+        ShowInTaskbar=true;
 
         providerPage=Page(64,62,43,0,0,50,43,34,34,43,0,-1,53);
         var layout=providerPage;
@@ -152,7 +144,6 @@ internal sealed class PairSetupWindow : Form {
         pageHost.SizeChanged+=(s,e)=>PositionPage();
         pageHost.Controls.Add(providerPage);
         activePage=providerPage;
-        if(!onboarding) layout.Controls.Add(heading,0,0);
         instructions.AutoSize=false;
         instructions.Dock=DockStyle.Fill;
         var guidance=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
@@ -166,8 +157,7 @@ internal sealed class PairSetupWindow : Form {
         guidance.Controls.Add(instructions,0,0);
         guidance.Controls.Add(billing,1,0);
         layout.Controls.Add(guidance,0,1);
-        if(onboarding) layout.RowStyles[2].Height=0;
-        else layout.Controls.Add(Field(appLabel,appLanguage),0,2);
+        layout.RowStyles[2].Height=0;
         help=PairUi.Action("",()=>OpenProviderPage("https://platform.deepseek.com/api_keys"));
         help.Width=162;
         var keyEntry=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty };
@@ -179,75 +169,64 @@ internal sealed class PairSetupWindow : Form {
         keyEntry.Controls.Add(keySurface,0,0);
         keyEntry.Controls.Add(help,1,0);
         layout.Controls.Add(Field(keyLabel,keyEntry),0,5);
-        if(onboarding) layout.RowStyles[6].Height=0;
-        else layout.Controls.Add(Field(microphoneLabel,microphone),0,6);
-        if(onboarding) {
-            // Key and trial text are the inputs. The response has its own read-only area.
-            // Both use the app's existing text field, label and spacing treatment.
-            trialInput=Style.Box(false,12);
-            trialOutput=Style.Box(true,12);
-            trialInputLabel=Style.Label("",10,Style.Muted);
-            trialOutputLabel=Style.Label("",10,Style.Muted);
-            layout.Controls.Add(TrialField(trialInputLabel,trialInput),0,7);
-            layout.Controls.Add(TrialField(trialOutputLabel,trialOutput),0,8);
-            layout.RowStyles[7].Height=86;
-            layout.RowStyles[8].Height=83;
-            layout.RowStyles[9].Height=0;
-            trialInput.TextChanged+=(s,e)=>ResetProviderTrial();
-        }
+        layout.RowStyles[6].Height=0;
+        // Key and trial text are the inputs. The response has its own read-only area.
+        // Both use the app's existing text field, label and spacing treatment.
+        trialInput=Style.Box(false,12);
+        trialOutput=Style.Box(true,12);
+        trialInputLabel=Style.Label("",10,Style.Muted);
+        trialOutputLabel=Style.Label("",10,Style.Muted);
+        layout.Controls.Add(TrialField(trialInputLabel,trialInput),0,7);
+        layout.Controls.Add(TrialField(trialOutputLabel,trialOutput),0,8);
+        layout.RowStyles[7].Height=86;
+        layout.RowStyles[8].Height=83;
+        layout.RowStyles[9].Height=0;
+        trialInput.TextChanged+=(s,e)=>ResetProviderTrial();
         status.Dock=DockStyle.Fill;
         status.AutoSize=false;
         status.AccessibleRole=AccessibleRole.StatusBar;
         layout.Controls.Add(status,0,11);
-        primary=PairUi.Action("",()=>{if(onboarding&&providerTested) ContinueProvider();else Save();});
+        primary=PairUi.Action("",()=>{if(providerTested) ContinueProvider();else Save();});
         primary.BackColor=DesktopTheme.Current.Primary;
         primary.ForeColor=DesktopTheme.Current.OnPrimary;
-        secondary=PairUi.Action("",()=>{if(onboarding) ContinueProvider();else Close();});
-        if(onboarding) {
-            var providerHeader=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
-            providerHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            providerHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));
-            heading.Anchor=AnchorStyles.Left;
-            secondary.Width=108;
-            secondary.Anchor=AnchorStyles.Right;
-            providerHeader.Controls.Add(heading,0,0);
-            providerHeader.Controls.Add(secondary,1,0);
-            layout.Controls.Add(providerHeader,0,0);
-            retryProvider=PairUi.Action("",Save);
-            retryProvider.Visible=false;
-            back=PairUi.Action("",()=>ShowPage(true));
-            providerFooter=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
-            providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,159));
-            providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,163));
-            providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,163));
-            providerFooter.Controls.Add(back,0,0);
-            providerFooter.Controls.Add(retryProvider,2,0);
-            providerFooter.Controls.Add(primary,3,0);
-            layout.Controls.Add(providerFooter,0,12);
-            languagePage=Page(92,70,-1,53);
-            languagePage.Padding=new Padding(36,24,36,15);
-            languageHeading.Anchor=AnchorStyles.Left|AnchorStyles.Bottom;
-            languagePage.Controls.Add(languageHeading,0,0);
-            languagePage.Controls.Add(appLanguage,0,1);
-            appLanguage.Margin=new Padding(5,12,5,5);
-            var navigation=new FlowLayoutPanel { Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false };
-            next=PairUi.Action("",()=>ShowPage(false));
-            next.BackColor=primary.BackColor;
-            next.ForeColor=primary.ForeColor;
-            navigation.Controls.Add(next);
-            languagePage.Controls.Add(navigation,0,3);
-        } else {
-            var footer=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
-            footer.Controls.Add(primary);footer.Controls.Add(secondary);
-            layout.Controls.Add(footer,0,12);
-            advanced=PairUi.Action("",OpenAdvanced);
-            BuildCategories(layout,footer);
-        }
+        secondary=PairUi.Action("",ContinueProvider);
+        var providerHeader=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        providerHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        providerHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));
+        heading.Anchor=AnchorStyles.Left;
+        secondary.Width=108;
+        secondary.Anchor=AnchorStyles.Right;
+        providerHeader.Controls.Add(heading,0,0);
+        providerHeader.Controls.Add(secondary,1,0);
+        layout.Controls.Add(providerHeader,0,0);
+        retryProvider=PairUi.Action("",Save);
+        retryProvider.Visible=false;
+        back=PairUi.Action("",()=>ShowPage(true));
+        providerFooter=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
+        providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,159));
+        providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,163));
+        providerFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,163));
+        providerFooter.Controls.Add(back,0,0);
+        providerFooter.Controls.Add(retryProvider,2,0);
+        providerFooter.Controls.Add(primary,3,0);
+        layout.Controls.Add(providerFooter,0,12);
+        languagePage=Page(92,70,-1,53);
+        languagePage.Padding=new Padding(36,24,36,15);
+        languageHeading.Anchor=AnchorStyles.Left|AnchorStyles.Bottom;
+        languagePage.Controls.Add(languageHeading,0,0);
+        languagePage.Controls.Add(appLanguage,0,1);
+        appLanguage.Margin=new Padding(5,12,5,5);
+        var navigation=new FlowLayoutPanel { Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false };
+        next=PairUi.Action("",()=>ShowPage(false));
+        next.BackColor=primary.BackColor;
+        next.ForeColor=primary.ForeColor;
+        navigation.Controls.Add(next);
+        languagePage.Controls.Add(navigation,0,3);
 
         PairUi.SetAppLanguages(appLanguage,ui.Code);
-        if(!Result.Translation.IsConfigured) {
-            try {unverifiedKey=key.Text=Result.Translation.Key();}
+        if(ServiceRoutes.CanTestSavedPreset(Result.Translation)) {
+            try {key.Text=Result.Translation.Key();}
             catch(InvalidOperationException) {}
         }
         RefreshText();
@@ -260,64 +239,13 @@ internal sealed class PairSetupWindow : Form {
         key.TextChanged+=(s,e)=>{
             if(testing!=null) return;
             if(insufficientBalance) SetBillingLink(false);
-            if(onboarding) {verifiedTrialProfile=null;ResetProviderTrial();}
-            else {
-                status.Text=String.IsNullOrWhiteSpace(key.Text)&&Result.Translation.IsConfigured
-                    ?ui.Get("keepProvider"):ui.Get("sampleNotice");
-                UpdatePrimary();
-            }
+            verifiedTrialProfile=null;
+            ResetProviderTrial();
         };
-        if(onboarding) microphone.SelectedIndexChanged+=(s,e)=>UpdateMicrophoneSetupNotice();
-        Shown+=(s,e)=>{ appLanguage.Focus(); if(!onboarding) RefreshMicrophones(); };
+        microphone.SelectedIndexChanged+=(s,e)=>UpdateMicrophoneSetupNotice();
+        Shown+=(s,e)=>appLanguage.Focus();
         FormClosing+=(s,e)=>{if(testing!=null) testing.Cancel();};
-        if(onboarding) ShowPage(true);
-        else AcceptButton=primary;
-    }
-
-    void BuildCategories(TableLayoutPanel old,Control footer) {
-        var shell=Page(-1,62,53);
-        pageHost.Controls.Add(shell);
-        shell.BringToFront();
-        activePage=shell;
-        categories=new ThemeTabs(showFrame:false);
-        generalTab=new Panel();apiTab=new Panel();
-        categories.AddPages(generalTab,apiTab);
-        var general=Category(generalTab,54,54,-1,28);
-        general.Controls.Add(old.GetControlFromPosition(0,2),0,0);
-        general.Controls.Add(old.GetControlFromPosition(0,6),0,1);
-        versionLabel=Style.Label("",10,Style.Muted);
-        versionLabel.AutoSize=false;
-        versionLabel.Dock=DockStyle.Fill;
-        versionLabel.TextAlign=ContentAlignment.MiddleRight;
-        versionLabel.Margin=Padding.Empty;
-        general.Controls.Add(versionLabel,0,3);
-        var apiPanel=Category(apiTab,67,54,52,52,-1);
-        apiPanel.Controls.Add(old.GetControlFromPosition(0,1),0,0);
-        apiPanel.Controls.Add(old.GetControlFromPosition(0,5),0,1);
-        advanced.Anchor=AnchorStyles.Left;
-        apiPanel.Controls.Add(advanced,0,2);
-        var checks=PairUi.Action(ui.Get("serviceChecks"),OpenServiceChecks);
-        checks.Anchor=AnchorStyles.Left;
-        apiPanel.Controls.Add(checks,0,3);
-        shell.Controls.Add(categories,0,0);
-        shell.Controls.Add(status,0,1);
-        shell.Controls.Add(footer,0,2);
-        old.Visible=false;
-        categories.SelectedIndexChanged+=(s,e)=>{UpdatePrimary();RefreshSettingsStatus();};
-        status.TextChanged+=(s,e)=>RefreshSettingsStatus();
-    }
-    void RefreshSettingsStatus() {
-        if(categories==null) return;
-        bool apiNotice=status.Text==ui.Get("keepProvider")||status.Text==ui.Get("sampleNotice");
-        status.Visible=!apiNotice||categories.SelectedTab==apiTab;
-    }
-    internal void SelectProviderSettings() {if(categories!=null) categories.SelectedTab=apiTab;}
-    internal void ShowSetupNotice(string message) {status.Text=message;}
-    static TableLayoutPanel Category(Panel tab,params int[] heights) {
-        tab.BackColor=Style.Background;
-        var page=Page(heights);
-        tab.Controls.Add(page);
-        return page;
+        ShowPage(true);
     }
 
     static TableLayoutPanel Page(params int[] heights) {
@@ -357,6 +285,8 @@ internal sealed class PairSetupWindow : Form {
         listenPreferences=new ListenPreferences(ui,nextSettings);
         listenPage.Controls.Add(listenPreferences,0,1);
         finishStatus=Style.Label(ListenPreferences.HasConfiguredSource(nextSettings)?"":ui.Get("setupListeningUnavailable"),10,Style.Muted);
+        finishStatus.AutoSize=false;finishStatus.Dock=DockStyle.Fill;finishStatus.Margin=new Padding(4,0,4,0);
+        finishStatus.TextAlign=ContentAlignment.MiddleLeft;
         listenPage.Controls.Add(finishStatus,0,2);
         var nav=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
         finishButton=PairUi.Action(ui.Get("setupStartUsing"),()=>FinishListenSetup(true));
@@ -387,7 +317,7 @@ internal sealed class PairSetupWindow : Form {
             if(verifiedTrialProfile!=null) next.Translation=verifiedTrialProfile;
             else if(!Result.Translation.IsConfigured||!EndpointSettings.TryUrl(Result.Translation.Url,out endpoint)) {
                 // Keep the entered key for correction without enabling requests on an unverified profile.
-                next.Translation=new EndpointSettings();
+                next.Translation=new EndpointSettings{Protocol=String.IsNullOrWhiteSpace(key.Text)?"":"deepseek-pending"};
                 next.Translation.SetKey(key.Text);
             }
             onboardingDraft=next;
@@ -494,33 +424,20 @@ internal sealed class PairSetupWindow : Form {
         ResetProviderTrial();
     }
     void RefreshText() {
-        heading.Text=ui.Get(onboarding?"translationSetup":"settings");
-        Text=onboarding?Program.SetupTitle(ui):ui.Get("appTitle")+" · "+heading.Text;
-        instructions.Text=ui.Get(onboarding?"setupInstructions":"settingsInstructions");
+        heading.Text=ui.Get("translationSetup");
+        Text=Program.SetupTitle(ui);
+        instructions.Text=ui.Get("setupInstructions");
         SetBillingLink(insufficientBalance);
-        appLabel.Text=appLanguage.AccessibleName=ui.Get("appLanguage");
-        if(onboarding) {
-            languageHeading.Text=ui.Get("chooseAppLanguage");
-            next.Text=ui.Get("continue");
-            back.Text=ui.Get("back");
-            retryProvider.Text=ui.Get("setupRetest");
-        } else {
-            advanced.Text=ui.Get("settingsEndpoints");
-            generalTab.Text=ui.Get("settingsGeneral");
-            apiTab.Text="API";
-            versionLabel.Text=String.Format(ui.Get("settingsVersion"),Program.DisplayVersion);
-        }
+        appLanguage.AccessibleName=ui.Get("appLanguage");
+        languageHeading.Text=ui.Get("chooseAppLanguage");
+        next.Text=ui.Get("continue");
+        back.Text=ui.Get("back");
+        retryProvider.Text=ui.Get("setupRetest");
         keyLabel.Text=key.AccessibleName=ui.Get("deepSeekKey");
-        if(!onboarding) {
-            microphoneLabel.Text=microphone.AccessibleName=ui.Get("microphone");
-            SetMicrophoneOptions();
-        }
         help.Text=ui.Get("getKey");
-        secondary.Text=ui.Get(onboarding?"skip":"cancel");
-        if(onboarding) RefreshTrial();
-        else status.Text=ui.Get(Result.Translation.IsConfigured?"keepProvider":"sampleNotice");
-        SizeFieldLabels(onboarding?new[]{keyLabel}:new[]{appLabel,keyLabel,microphoneLabel});
-        UpdatePrimary();
+        secondary.Text=ui.Get("skip");
+        RefreshTrial();
+        SizeFieldLabels(new[]{keyLabel});
     }
     static void SizeFieldLabels(Label[] labels) {
         int width=170;
@@ -530,8 +447,7 @@ internal sealed class PairSetupWindow : Form {
             ((TableLayoutPanel)label.Parent).ColumnStyles[0].Width=Math.Min(width,235);
     }
     void UpdatePrimary() {
-        bool test=!String.IsNullOrWhiteSpace(key.Text)&&(onboarding||categories.SelectedTab==apiTab||key.Text.Trim()!=unverifiedKey);
-        primary.Text=ui.Get(onboarding?(providerTested?"setupNext":"setupTryTranslation"):!test?"save":"testAndSave");
+        primary.Text=ui.Get(providerTested?"setupNext":"setupTryTranslation");
         if(retryProvider!=null) {
             int width=Math.Max(154,TextRenderer.MeasureText(primary.Text,primary.Font).Width+18);
             int retryWidth=Math.Max(154,TextRenderer.MeasureText(retryProvider.Text,retryProvider.Font).Width+18);
@@ -547,7 +463,7 @@ internal sealed class PairSetupWindow : Form {
             retryProvider.ForeColor=providerFailed?theme.OnPrimary:Style.Text;
             primary.BackColor=providerFailed?theme.Panel:theme.Primary;
             primary.ForeColor=providerFailed?Style.Text:theme.OnPrimary;
-        } else primary.Width=Math.Min(190,Math.Max(154,TextRenderer.MeasureText(primary.Text,primary.Font).Width+14));
+        }
     }
     string BillingUrl() {
         if(insufficientBalance) return "https://platform.deepseek.com/top_up";
@@ -581,9 +497,9 @@ internal sealed class PairSetupWindow : Form {
                 microphones[microphone.SelectedIndex-1]:null;
             microphones=devices;
             SetMicrophoneOptions(selected,true);
-            if(onboarding) UpdateMicrophoneSetupNotice();
+            UpdateMicrophoneSetupNotice();
         } catch {
-            if(!IsDisposed&&scan==microphoneScan) (onboarding&&microphoneStatus!=null?microphoneStatus:status).Text=ui.Get("microphoneUnavailable");
+            if(!IsDisposed&&scan==microphoneScan) (microphoneStatus!=null?microphoneStatus:status).Text=ui.Get("microphoneUnavailable");
         }
     }
     void SetMicrophoneOptions(InputDevice prior=null,bool refreshed=false) {
@@ -603,26 +519,9 @@ internal sealed class PairSetupWindow : Form {
     void FillChoices(Settings next) {
         next.InterfaceLanguage=ui.Code;
         next.InitialSetupSeen=true;
-        if(onboarding) {
-            var pair=PairLanguage.Defaults(Result,ui);
-            next.MyLanguage=pair[0].Code;
-            next.OtherLanguage=pair[1].Code;
-        } else WriteMicrophone(next);
-    }
-    void OpenServiceChecks() {
-        if(testing!=null) return;
-        var snapshot=Result.Clone();
-        if(!String.IsNullOrWhiteSpace(key.Text))
-            snapshot.Translation=QuickPresets.DeepSeek(0,key.Text.Trim());
-        using(var checks=new PairServiceChecksWindow(api,snapshot,ui)) checks.ShowDialog(this);
-    }
-    void OpenAdvanced() {
-        using(var dialog=new PairAdvancedWindow(Result,ui)) {
-            if(dialog.ShowDialog(this)!=DialogResult.OK) return;
-            Result=dialog.Result;
-            if(key.Text==unverifiedKey) key.Clear();
-            status.Text=ui.Get("settingsApiPending");
-        }
+        var pair=PairLanguage.Defaults(Result,ui);
+        next.MyLanguage=pair[0].Code;
+        next.OtherLanguage=pair[1].Code;
     }
     bool Finish(Settings next) {
         try { if(persist) next.Save(); }
@@ -638,22 +537,20 @@ internal sealed class PairSetupWindow : Form {
     async void Save() {
         if(testing!=null||choosingLanguage) return;
         string token=key.Text.Trim();
-        if(!onboarding&&categories.SelectedTab!=apiTab&&token==unverifiedKey) token="";
         var next=Result.Clone();
-        if(onboarding&&onboardingDraft!=null) CopyListening(onboardingDraft,next);
+        if(onboardingDraft!=null) CopyListening(onboardingDraft,next);
         FillChoices(next);
-        if(onboarding&&token.Length==0&&!next.Translation.IsConfigured) {
+        if(token.Length==0&&!next.Translation.IsConfigured) {
             status.Text=ui.Get("keyOrSkip");
             key.Focus();
             return;
         }
         if(token.Length==0) {
-            if(onboarding) ContinueProvider();
-            else Finish(next);
+            ContinueProvider();
             return;
         }
-        string original=onboarding?trialInput.Text.Trim():"Hello!";
-        if(onboarding&&String.IsNullOrWhiteSpace(original)) {
+        string original=trialInput.Text.Trim();
+        if(String.IsNullOrWhiteSpace(original)) {
             status.Text=ui.Get("setupTrialEmpty");
             trialInput.Focus();
             return;
@@ -669,18 +566,16 @@ internal sealed class PairSetupWindow : Form {
         try {
             var profile=QuickPresets.DeepSeek(0,token);
             var sample=new Settings { Translation=profile };
-            var pair=onboarding?PairLanguage.Defaults(next,ui):new[]{PairLanguage.Get("en"),PairLanguage.Get("es")};
+            var pair=PairLanguage.Defaults(next,ui);
             int side=pair[1]==PairLanguage.Auto?1:0;
             string translated=await api.TranslatePair(sample,original,pair[side],pair[1-side],ui,cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             next.Translation=profile;
-            if(onboarding) {
-                verifiedTrialProfile=profile;
-                TrialResult=new SetupTranslation(side,pair[side],pair[1-side],original,translated);
-                trialOutput.Text=translated;
-                providerTested=true;providerFailed=false;
-                status.Text="";
-            } else Finish(next);
+            verifiedTrialProfile=profile;
+            TrialResult=new SetupTranslation(side,pair[side],pair[1-side],original,translated);
+            trialOutput.Text=translated;
+            providerTested=true;providerFailed=false;
+            status.Text="";
         } catch(OperationCanceledException) {
             if(!IsDisposed) status.Text=ui.Get("connectionTimeout");
         } catch(HttpRequestException) {
@@ -699,73 +594,29 @@ internal sealed class PairSetupWindow : Form {
             testing=null;
             cancellation.Dispose();
             if(!IsDisposed) {
-                if(onboarding&&TrialResult==null) {providerTested=true;providerFailed=true;}
+                if(TrialResult==null) {providerTested=true;providerFailed=true;}
                 SetTesting(false);
                 UpdatePrimary();
                 if(invalidKey) {key.Focus();key.SelectAll();}
-                else if(onboarding&&providerFailed) retryProvider.Focus();
+                else if(providerFailed) retryProvider.Focus();
             }
         }
     }
     void SetTesting(bool busy) {
-        foreach(Control control in new Control[]{appLanguage,key,trialInput,primary,secondary,advanced,back,retryProvider,microphone,categories,help,billing})
+        foreach(Control control in new Control[]{appLanguage,key,trialInput,primary,secondary,back,retryProvider,microphone,help,billing})
             if(control!=null) control.Enabled=!busy;
     }
     protected override void Dispose(bool disposing) {
         if(disposing&&testing!=null) testing.Cancel();
         if(disposing) {
             pageMotion.Dispose();
-            if(!onboarding) languageHeading.Dispose();
-            else {
-                appLabel.Dispose();
-                if(microphonePage!=null&&microphonePage.Parent==null) microphonePage.Dispose();
-                else if(microphonePage==null) microphone.Dispose();
-                microphoneLabel.Dispose();
-                if(languagePage.Parent==null) languagePage.Dispose();
-                if(providerPage.Parent==null) providerPage.Dispose();
-                if(listenPage!=null&&listenPage.Parent==null) listenPage.Dispose();
-            }
+            if(microphonePage!=null&&microphonePage.Parent==null) microphonePage.Dispose();
+            else if(microphonePage==null) microphone.Dispose();
+            if(languagePage.Parent==null) languagePage.Dispose();
+            if(providerPage.Parent==null) providerPage.Dispose();
+            if(listenPage!=null&&listenPage.Parent==null) listenPage.Dispose();
         }
         base.Dispose(disposing);
-    }
-}
-
-internal sealed class PairAdvancedWindow : Form {
-    public Settings Result { get; private set; }
-
-    public PairAdvancedWindow(Settings initial,InterfaceText ui) {
-        Result=initial.Clone();
-        PairUi.StyleForm(this);
-        Text=ui.Get("advanced");
-        StartPosition=FormStartPosition.CenterParent;
-        ClientSize=new Size(735,417);
-        MinimumSize=new Size(650,390);
-        ShowInTaskbar=false;
-        var layout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=2 };
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
-        Controls.Add(layout);
-        var tabs=new ThemeTabs();
-        layout.Controls.Add(tabs,0,0);
-        var editors=new[]{
-            new SettingsWindow.EndpointEditor(ui.Get("textTranslation"),Result.Translation,"/v1/chat/completions",false,ui),
-            new SettingsWindow.EndpointEditor(ui.Get("speechRecognition"),Result.Recognition,"/v1/audio/transcriptions",false,ui),
-            new SettingsWindow.EndpointEditor(ui.Get("imageText"),Result.Ocr,"/v1/chat/completions",false,ui)
-        };
-        tabs.AddPages(editors);
-        var footer=new FlowLayoutPanel { Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false };
-        layout.Controls.Add(footer,0,1);
-        var save=PairUi.Action(ui.Get("save"),()=>{
-            try {
-                var next=Result.Clone();
-                for(int i=0;i<editors.Length;i++) QuickPresets.Set(next,i,editors[i].Read());
-                Result=next;
-                DialogResult=DialogResult.OK;
-            } catch(InvalidOperationException ex) { MessageBox.Show(this,ex.Message,Text); }
-        });
-        footer.Controls.Add(save);
-        footer.Controls.Add(PairUi.Action(ui.Get("cancel"),()=>Close()));
-        AcceptButton=save;
     }
 }
 }

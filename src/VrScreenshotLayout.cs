@@ -451,7 +451,7 @@ public sealed partial class Api {
         var focus=capture.Focus??new PointF(.5f,.5f);
         bool canFocus=capture.Focus.HasValue&&blocks.Where(b=>b.DisplayBox!=null)
             .Select(b=>String.Join(",",b.DisplayBox)).Distinct().Take(2).Count()==2;
-        var conditions=PairCondition.Read(settings);
+        var conditions=PairCondition.Effective(settings);
         var originals=blocks.Select(block=>block.Text).ToArray();
         if(otherTarget!=null&&detected!=null&&detected!=PairLanguage.Auto) {
             if(detected==target) target=otherTarget;
@@ -519,7 +519,7 @@ public sealed partial class Api {
 
     async Task<VrCaptureResult> TranslateUnstructuredScreenshot(Settings settings,VrCaptureInput capture,ScreenOcrBlock[] blocks,PairLanguage target,
         PairLanguage detected,InterfaceText ui,CancellationToken token) {
-        var conditions=PairCondition.Read(settings);
+        var conditions=PairCondition.Effective(settings);
         string instructions="Translate each screenshot block into "+LanguageName(target)+
             ". Blocks can contain different languages. Preserve existing target-language text, line breaks, option labels, names and numbers. "+
             ScreenshotLanguageFidelity+

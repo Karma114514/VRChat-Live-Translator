@@ -4,6 +4,24 @@
 
 These milestones summarize the project’s development. Historical previews come from retained Windows builds. GitHub records the actual dates on which archives are published. Use the latest release for normal use.
 
+## v0.4.98 · 安装向导与多人听译 / Windows installer and live conversation
+
+### 简体中文
+
+- **新增 Windows 安装向导。** 打开 `install.exe` 后先选择语言，默认选中简体中文。支持 10 种界面语言，可选安装目录、桌面和开始菜单快捷方式。每位用户独立安装，升级和卸载保留配置。免安装 ZIP 同步提供。
+- **听译和字幕。** 多人持续同时说话时，混声片段不再用于更新某一个人的声音特征。减少说话人识别的音频复制。听译中切换目标语言，无需中断采集，正在处理的句子保留原方向。迟到的旧句仍只补回记录。
+- **翻译条件和术语。** 新增五条可编辑的日常聊天条件，用户条件优先。听译按当前语言方向使用术语，减少无关词条干扰。
+- **设置和快捷键。** 桌面设置在主窗口内打开。多个服务配置一起保存，减少听译重连。桌面和腕上面板都能按操作阶段分配手柄快捷键，录音与确认发送可以共用手势。
+- **截图和手腕交互。** 改善截图工具栏的边缘显示。腕上面板在视线移开、淡出时减少拦截游戏输入。
+
+### English
+
+The Windows installer starts with a choice of ten languages. A portable ZIP is also available. This version reduces temporary audio allocations, keeps sustained overlapping voices out of individual speaker profiles and applies language changes to new speech. It also adds five editable chat preferences, direction-aware glossary matching, in-window settings, grouped service updates and stage-aware controller shortcuts.
+
+### 日本語
+
+インストーラーの最初の画面で 10 言語から選べます。ZIP 版も引き続き配布します。複数人の声が重なった区間を個人の声の特徴に反映しにくくし、音声処理時の一時メモリを削減しました。聞き取りを続けながら翻訳先を切り替えられます。会話向けの翻訳条件、言語の組み合わせに応じた用語の照合、メイン画面内の設定、操作段階ごとのボタン割り当てにも対応しました。
+
 ## v0.4.92 · VR 截图与原话发送 / VR capture and original speech
 
 ### 简体中文

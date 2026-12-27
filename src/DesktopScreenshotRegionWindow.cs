@@ -7,7 +7,9 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
     readonly Bitmap original;
     Bitmap translated;
     readonly PictureBox image;
-    readonly Button toggle;
+    readonly CaptureTool toggle;
+    readonly Panel toolbar;
+    CaptureToolbar overlay;
     readonly string originalLabel,translatedLabel;
     readonly ToolTip tips=new ToolTip();
     internal Func<string,bool,string> Submit;
@@ -17,13 +19,14 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
     VrCapturePaintReport report;
     int offset;
     readonly Rectangle reserved;
-    readonly Button copy,send;
+    readonly CaptureTool copy,send;
     readonly Control[] owned;
     internal string CurrentText {get{return image.Image==original?data.Original:data.Translation;}}
-    void Perform(Button button,bool sending) {
+    void Perform(CaptureTool button,bool sending) {
         if(Submit==null||String.IsNullOrWhiteSpace(CurrentText)) return;
         string feedback=Submit(CurrentText,sending);
-        if(Visible&&!IsDisposed) tips.Show(feedback,button,0,button.Height,1700);
+        if(overlay!=null)overlay.Notify(button,feedback);
+        else if(Visible&&!IsDisposed)tips.Show(feedback,button,0,button.Height,1700);
     }
     internal void ScrollBy(int delta) {
         if(image.Image==original||report.ScrollRange==0) return;
@@ -48,30 +51,30 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
         original=VrCaptureArtwork.Open(result.Png);
         originalLabel=ui.Get("captureOriginalShort");
         translatedLabel=ui.Get("captureTranslatedShort");
-        toggle=new PairWindow.IconButton(""){TextOnly=true,Text=originalLabel};
+        toggle=new CaptureTool(""){TextOnly=true,Text=originalLabel};
         toggle.Click+=(s,e)=>ToggleImage();
         toggle.AutoSize=false;
         toggle.Size=new Size(Math.Max(TextRenderer.MeasureText(originalLabel,toggle.Font).Width,
             TextRenderer.MeasureText(translatedLabel,toggle.Font).Width)+24,32);
-        copy=new PairWindow.IconButton("copy"){AccessibleName=ui.Get("captureCopyText")};
-        send=new PairWindow.IconButton("send"){AccessibleName=ui.Get("chatboxSendShort")};
+        copy=new CaptureTool("copy"){AccessibleName=ui.Get("captureCopyText")};
+        send=new CaptureTool("send"){AccessibleName=ui.Get("chatboxSendShort")};
         copy.Click+=(s,e)=>Perform(copy,false);
         send.Click+=(s,e)=>Perform(send,true);
-        var save=new PairWindow.IconButton("shotSave"){AccessibleName=ui.Get("captureSaveImages")};
+        var save=new CaptureTool("shotSave"){AccessibleName=ui.Get("captureSaveImages")};
         save.Click+=(s,e)=>{if(SaveImages!=null)SaveImages();};
-        var star=new PairWindow.IconButton("shotFavorite"){AccessibleName=ui.Get("captureFavorite")};
+        var star=new CaptureTool("shotFavorite"){AccessibleName=ui.Get("captureFavorite")};
         star.Click+=(s,e)=>{if(Favorite!=null)Favorite();};
-        var retry=new PairWindow.IconButton(""){TextOnly=true,Text=ui.Get("translateRetry")};
+        var retry=new CaptureTool(""){TextOnly=true,Text=ui.Get("translateRetry")};
         retry.Click+=(s,e)=>{if(Retry!=null)Retry();};
         retry.AutoSize=false;retry.Width=TextRenderer.MeasureText(retry.Text,retry.Font).Width+20;
-        var close=new PairWindow.IconButton("clear");
+        var close=new CaptureTool("clear");
         close.Click+=(s,e)=>Close();
         close.AutoSize=false;
         close.Size=new Size(36,32);
         close.AccessibleName=ui.Get("cancel");
 
-        var toolbar=new Panel {BackColor=Style.Panel};
-        int x=4;
+        toolbar=new Panel {BackColor=Style.Panel};
+        int gap=(int)Math.Round(px/4),x=gap;
         var controls=notice!=null?(failed?new Control[]{retry,close}:new Control[]{close}):
             history?new Control[]{star,save,toggle,copy,send,close}:new Control[]{toggle,copy,send,close};
         owned=new Control[]{toggle,star,save,retry,copy,send};
@@ -83,13 +86,14 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
         int h=(int)(px*2.2);
         foreach(var button in controls) {
             button.Dock=DockStyle.None;button.AutoSize=false;
-            button.Size=new Size(button==retry||button==toggle?button.Width:h+4,h);
+            button.Size=new Size(button==retry||button==toggle?button.Width+Math.Max(0,(gap-4)*5):h+gap,h);
+            ((CaptureTool)button).CornerRadius=gap*2;
             if(button.AccessibleName!=null) tips.SetToolTip(button,button.AccessibleName);
-            button.Location=new Point(x,4);
+            button.Location=new Point(x,gap);
             toolbar.Controls.Add(button);
-            x+=button.Width+4;
+            x+=button.Width+gap;
         }
-        var bar=ToolbarBounds(selection,new Size(x,h+8),Screen.FromRectangle(selection).WorkingArea);
+        var bar=ToolbarBounds(selection,new Size(x,h+gap*2),Screen.FromRectangle(selection).WorkingArea);
         if(selection.IntersectsWith(bar)&&selection.Height>bar.Height+px*3) {
             reserved=bar;reserved.Offset(-selection.Left,-selection.Top);
         }
@@ -100,18 +104,14 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
         Bounds=Rectangle.Union(selection,bar);
         var imageArea=new Rectangle(selection.X-Left,selection.Y-Top,selection.Width,selection.Height);
         toolbar.Bounds=new Rectangle(bar.X-Left,bar.Y-Top,bar.Width,bar.Height);
-        var windowRegion=new Region(imageArea);
         var mask=new Region();
         mask.MakeEmpty();
         foreach(var button in controls) {
-            using(var path=MotionCard.Rounded(button.Bounds,8))mask.Union(path);
+            using(var path=MotionCard.Rounded(button.Bounds,gap*2))mask.Union(path);
         }
         toolbar.Region=mask;
-        using(var screenMask=mask.Clone()){
-            screenMask.Translate(toolbar.Left,toolbar.Top);
-            windowRegion.Union(screenMask);
-        }
-        Region=windowRegion;
+        toolbar.Visible=false;
+        Region=new Region(imageArea);
         image=new PictureBox {Bounds=imageArea,Image=translated,SizeMode=PictureBoxSizeMode.StretchImage};
         toggle.AccessibleName=toggle.Text;
         if(notice!=null&&String.IsNullOrWhiteSpace(result.Original)) {
@@ -129,6 +129,36 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
         toolbar.BringToFront();
     }
 
+    protected override void OnLoad(EventArgs e) {
+        base.OnLoad(e);
+        if(IsDisposed||overlay!=null)return;
+        try {
+            overlay=new CaptureToolbar(this,toolbar,px/16,UseNativeButtons);
+            if(overlay.Present())overlay.Show();
+            else UseNativeButtons();
+        } catch(System.Runtime.InteropServices.ExternalException) {UseNativeButtons();}
+    }
+    void UseNativeButtons() {
+        var layer=overlay;
+        overlay=null;
+        if(layer!=null)layer.Dispose();
+        if(IsDisposed||Disposing)return;
+        var fallback=new Region(image.Bounds);
+        using(var shape=toolbar.Region.Clone()){
+            shape.Translate(toolbar.Left,toolbar.Top);
+            fallback.Union(shape);
+        }
+        Region=fallback;
+        toolbar.Visible=true;
+    }
+    protected override void OnLocationChanged(EventArgs e) {
+        base.OnLocationChanged(e);
+        if(overlay!=null&&!overlay.IsDisposed)overlay.Location=PointToScreen(toolbar.Location);
+    }
+    protected override void OnVisibleChanged(EventArgs e) {
+        base.OnVisibleChanged(e);
+        if(overlay!=null&&!overlay.IsDisposed)overlay.Visible=Visible;
+    }
     internal static Rectangle ToolbarBounds(Rectangle selection,Size size,Rectangle work) {
         int x=Math.Max(work.Left,Math.Min(selection.Right-size.Width,work.Right-size.Width));
         int y=selection.Top-size.Height-4;
@@ -143,6 +173,7 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
     }
 
     protected override bool ProcessCmdKey(ref Message message,Keys keys) {
+        if(overlay!=null&&overlay.Navigate(keys))return true;
         if(keys==Keys.Down||keys==Keys.Up) {ScrollBy((keys==Keys.Down?1:-1)*(int)px);return true;}
         if(keys==Keys.Escape) {Close();return true;}
         return base.ProcessCmdKey(ref message,keys);
@@ -150,6 +181,7 @@ internal sealed class DesktopScreenshotRegionWindow : Form {
 
     protected override void Dispose(bool disposing) {
         if(disposing) {
+            if(overlay!=null){overlay.Dispose();overlay=null;}
             var shape=Region;
             Region=null;
             if(shape!=null) shape.Dispose();

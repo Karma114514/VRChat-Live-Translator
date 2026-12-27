@@ -14,17 +14,25 @@ internal sealed partial class PairWindow {
     readonly Dictionary<string,string> historyRomaji=new Dictionary<string,string>(StringComparer.Ordinal);
     CancellationTokenSource historyCopyWork;
 
+    internal static bool MatchesHistoryFilter(VrHistoryEntry entry,int filter) {
+        // Retranslating a screenshot can produce a text-only history record.
+        // An attached bitmap determines whether it can be reopened, not its source.
+        return filter==0||(entry.Source==VrHistorySource.Screenshot)==(filter==2);
+    }
 
     void ToggleDesktopHistory() {
         if(historyWindow!=null) {historyWindow.Close();return;}
+        OpenDesktopHistory(false);
+    }
+    void OpenDesktopHistory(bool shots) {
         CloseTranslationDrawer();
         var panel=new DesktopHistoryWindow(ui,vrHistory,CopyHistoryPart,HistoryReading,
-            entry=>ShowDesktopScreenshot(entry.Screenshot,entry.Id));
+            entry=>ShowDesktopScreenshot(entry.Screenshot,entry.Id),shots);
         historyWindow=panel;
         panel.FormClosed+=(s,e)=>{
             if(historyWindow!=panel) return;
             historyWindow=null;
-            if(!resourcesDisposed&&!IsDisposed&&ContainsFocus&&historyButton.CanFocus) historyButton.Focus();
+            if(!resourcesDisposed&&!IsDisposed&&center==null&&ContainsFocus&&historyButton.CanFocus) historyButton.Focus();
         };
         sidePanels.Attach(panel,true,396);
         panel.Show(this);
@@ -85,7 +93,7 @@ internal sealed partial class PairWindow {
 
     sealed class DesktopHistoryWindow : Form {
         protected override bool ShowWithoutActivation {get {return true;}}
-        readonly InterfaceText ui;
+        InterfaceText ui;
         readonly VrHistory history;
         readonly Func<VrHistoryEntry,HistoryCopyPart,Task<string>> copy;
         readonly Func<string,string> reading;
@@ -103,40 +111,77 @@ internal sealed partial class PairWindow {
         int scrollOffset;
         int ScrollRange {get {return Math.Max(0,feed.Height+viewport.Padding.Vertical-viewport.ClientSize.Height);}}
 
+        readonly MotionButton[] filters=new MotionButton[3];
+        readonly int[] positions=new int[3];
+        readonly Label historyTitle;
+        readonly IconButton dismiss;
+        int filter;
+        static readonly string[] filterKeys={"pcAll","pcConversation","hubShot"};
+        internal void Localize(InterfaceText text) {
+            if(ui==text)return;
+            ui=text;Text=historyTitle.Text=viewport.AccessibleName=ui.Get("vrHistoryTitle");
+            dismiss.AccessibleName=ui.Get("historyClose");tips.SetToolTip(dismiss,dismiss.AccessibleName);
+            empty.Text=ui.Get("vrHistoryEmpty");feedback.Text="";
+            foreach(var card in cards.Values)card.Dispose();
+            cards.Clear();SetFilter(filter,true);
+        }
+        void SetFilter(int choice,bool force=false) {
+            if(!force&&choice==filter)return;
+            positions[filter]=scrollOffset;
+            filter=choice;feedback.Text="";
+            var theme=DesktopTheme.Current;
+            for(int i=0;i<filters.Length;i++){
+                var button=filters[i];button.Text=ui.Get(filterKeys[i]);
+                button.BackColor=i==choice?theme.Highlight:theme.Button;
+                button.ForeColor=i==choice?theme.Accent:theme.Text;
+                button.FlatAppearance.BorderColor=i==choice?theme.Accent:theme.Border;
+            }
+            scrollOffset=0;RefreshCards();SetScroll(positions[choice]);
+        }
         internal DesktopHistoryWindow(InterfaceText ui,VrHistory history,Func<VrHistoryEntry,HistoryCopyPart,Task<string>> copy,
-            Func<string,string> reading,Action<VrHistoryEntry> open) {
+            Func<string,string> reading,Action<VrHistoryEntry> open,bool shots=false) {
+            filter=shots?2:0;
             this.ui=ui;this.history=history;this.copy=copy;this.reading=reading;this.open=open;
             FormBorderStyle=FormBorderStyle.None;
             PairUi.StyleForm(this);
             Text=ui.Get("vrHistoryTitle");ShowInTaskbar=false;
             FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
-            var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(12,8,9,10),ColumnCount=2,RowCount=3};
+            var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(12,8,9,10),ColumnCount=2,RowCount=4};
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,43));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute,52));
             root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,28));
-            var title=Style.Label(Text,16,Style.Text);title.Anchor=AnchorStyles.Left;
+            var title=historyTitle=Style.Label(Text,14,Style.Text);title.AutoSize=false;title.Dock=DockStyle.Fill;title.TextAlign=ContentAlignment.MiddleLeft;
             root.Controls.Add(title,0,0);
-            var close=new IconButton("clear") {Borderless=true,AccessibleName=ui.Get("historyClose")};
+            var close=dismiss=new IconButton("clear") {Borderless=true,AccessibleName=ui.Get("historyClose")};
             close.Click+=(s,e)=>Close();tips.SetToolTip(close,close.AccessibleName);
             root.Controls.Add(close,1,0);
+            var strip=new PaintLayout{ColumnCount=3,RowCount=1,Margin=Padding.Empty,Dock=DockStyle.Fill};
+            for(int i=0;i<filters.Length;i++){
+                int n=i;strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
+                var b=filters[i]=(MotionButton)PairUi.Action(ui.Get(filterKeys[i]),()=>SetFilter(n));
+                b.Name="filter-"+n;b.Dock=DockStyle.Fill;b.Margin=new Padding(2,1,2,6);
+                b.Font=feedback.Font;strip.Controls.Add(b,i,0);
+            }
+            root.Controls.Add(strip,0,1);root.SetColumnSpan(strip,2);
             viewport.BackColor=Style.Background;
             viewport.AccessibleName=Text;
             var reader=new Panel {Dock=DockStyle.Fill,Margin=Padding.Empty};
             scrollRail=new ThemeScrollRail(ui.Get("verticalScrollbar"),()=>scrollOffset,()=>ScrollRange,
                 ()=>viewport.ClientSize.Height,SetScroll,delta=>SetScroll(scrollOffset+ThemeScrollRail.WheelPixels(delta,viewport.ClientSize.Height)));
             reader.Controls.Add(viewport);reader.Controls.Add(scrollRail);
-            viewport.Controls.Add(feed);root.Controls.Add(reader,0,1);root.SetColumnSpan(reader,2);
+            viewport.Controls.Add(feed);root.Controls.Add(reader,0,2);root.SetColumnSpan(reader,2);
             empty.Text=ui.Get("vrHistoryEmpty");empty.Margin=new Padding(8,12,6,6);
             feed.Controls.Add(empty);
             feedback.AccessibleRole=AccessibleRole.StatusBar;
             feedback.Margin=new Padding(3,5,3,3);
-            root.Controls.Add(feedback,0,2);root.SetColumnSpan(feedback,2);
+            root.Controls.Add(feedback,0,3);root.SetColumnSpan(feedback,2);
             Controls.Add(root);
             viewport.SizeChanged+=(s,e)=>{FitCards();SetScroll(scrollOffset);};
             history.Changed+=RefreshCards;
-            RefreshCards();
+            SetFilter(filter,true);
         }
 
         internal void FocusHistory() {viewport.Focus();}
@@ -184,7 +229,7 @@ internal sealed partial class PairWindow {
             int offset=scrollOffset;
             var anchor=offset>0?feed.Controls.OfType<HistoryCard>().FirstOrDefault(card=>card.Bottom>offset):null;
             int within=anchor==null?0:offset-anchor.Top;
-            var entries=history.Entries;
+            var entries=history.Entries.Where(entry=>MatchesHistoryFilter(entry,filter)).ToList();
             var retained=new HashSet<int>(entries.Select(entry=>entry.Id));
             feed.SuspendLayout();
             try {

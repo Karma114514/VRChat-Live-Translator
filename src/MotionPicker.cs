@@ -12,6 +12,19 @@ internal sealed class MotionPicker : MotionButton {
     ToolStripDropDown popup;
     int anchorCloseTime;
 
+    // An inline editor can handle Esc before the WinForms menu filter runs.
+    // Let the topmost picker consume it, preserving the underlying draft.
+    internal static bool DismissPopup(Control parent) {
+        var picker=parent as MotionPicker;
+        if(picker!=null&&picker.popup!=null&&picker.popup.Visible) {
+            picker.popup.Close(ToolStripDropDownCloseReason.Keyboard);
+            return true;
+        }
+        if(parent.HasChildren)foreach(Control child in parent.Controls)
+            if(DismissPopup(child))return true;
+        return false;
+    }
+
     public event EventHandler SelectedIndexChanged;
     public event EventHandler SelectionChangeCommitted;
     public int ChoiceCount { get { return choices.Length; } }
@@ -29,6 +42,7 @@ internal sealed class MotionPicker : MotionButton {
         }
     }
     public void SetChoices(string[] labels,int index) {
+        if(choices!=null&&choices.Length==labels.Length&&System.Linq.Enumerable.SequenceEqual(choices,labels)){SelectedIndex=index;return;}
         if(popup!=null&&popup.Visible) popup.Close();
         choices=labels;
         SelectedIndex=index;
@@ -112,17 +126,23 @@ internal sealed class MotionPicker : MotionButton {
             if(e.CloseReason==ToolStripDropDownCloseReason.AppClicked&&anchor.Contains(Control.MousePosition))
                 anchorCloseTime=Environment.TickCount;
         };
+        var dispatcher=System.Threading.SynchronizationContext.Current as WindowsFormsSynchronizationContext;
         menu.Closed+=(s,e)=>{
             if(popup==menu) {
                 popup=null;
                 reveal.Stop();
                 Invalidate();
             }
-            if(IsHandleCreated&&!IsDisposed) BeginInvoke((Action)(()=>{
-                menu.Dispose();
-                if(e.CloseReason==ToolStripDropDownCloseReason.Keyboard&&popup==null&&CanFocus) Focus();
-            }));
-            else menu.Dispose();
+            // Close() still reparents the dropdown after Closed. Disposing it
+            // here crashes when the owning page has already lost its HWND.
+            // Neither menu nor editor is a reliable dispatcher during teardown.
+            Action release=()=>{
+                if(!menu.IsDisposed)menu.Dispose();
+                if(e.CloseReason==ToolStripDropDownCloseReason.Keyboard&&popup==null&&!IsDisposed&&CanFocus) Focus();
+            };
+            if(dispatcher!=null)dispatcher.Post(_=>release(),null);
+            else if(IsHandleCreated&&!IsDisposed)BeginInvoke(release);
+            else if(menu.IsHandleCreated&&!menu.IsDisposed)menu.BeginInvoke(release);
         };
         popup=menu;
         bool animate=requestedPage<0&&MotionTween.Enabled;

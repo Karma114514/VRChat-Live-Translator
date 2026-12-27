@@ -6,7 +6,7 @@ namespace VrLanguage {
 internal sealed partial class PairWindow {
     readonly MotionTween translationDrawerMotion=new MotionTween();
     MotionCard translationDrawer;
-    ThemeSwitch drawerAutoTranslate,drawerAutoCopy,drawerOutboundOnly;
+    ThemeSwitch drawerAutoTranslate,drawerAutoCopy,drawerOutboundOnly,drawerRomaji;
     DrawerDismissFilter translationDrawerFilter;
 
     void RefreshTranslationOptionsButton() {
@@ -18,15 +18,17 @@ internal sealed partial class PairWindow {
         if(translationDrawer!=null) {CloseTranslationDrawer();return;}
         CloseToolsDrawer();
         var drawer=new MotionCard {BackColor=Style.Panel,Padding=new Padding(13,10,13,10),Visible=false};
-        var grid=new PaintLayout {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=3,
+        var grid=new PaintLayout {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=4,
             BackColor=Style.Panel};
-        for(int row=0;row<3;row++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute,DrawerRowHeight()));
+        for(int row=0;row<4;row++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute,DrawerRowHeight()));
         drawerAutoTranslate=DrawerSwitch("autoTranslate",ToggleAutomaticTranslation);
         drawerAutoCopy=DrawerSwitch("automaticCopy",ToggleQuickCopy);
         drawerOutboundOnly=DrawerSwitch("copyOutboundOnly",ToggleDrawerCopyDirection);
         grid.Controls.Add(drawerAutoTranslate,0,0);
         grid.Controls.Add(drawerAutoCopy,0,1);
         grid.Controls.Add(drawerOutboundOnly,0,2);
+        drawerRomaji=DrawerSwitch("vrAutoRomajiTip",ToggleRomajiCopy);
+        grid.Controls.Add(drawerRomaji,0,3);
         drawer.Controls.Add(grid);
         translationDrawer=drawer;
         Controls.Add(drawer);
@@ -45,7 +47,7 @@ internal sealed partial class PairWindow {
         drawerAutoTranslate.Focus();
     }
     ThemeSwitch DrawerSwitch(string title,Action click) {
-        var toggle=new ThemeSwitch {Dock=DockStyle.Fill,Text=ui.Get(title),AutoCheck=false,Margin=Padding.Empty,
+        var toggle=new ThemeSwitch {Dock=DockStyle.Fill,Name=title,Text=ui.Get(title),AutoCheck=false,Margin=Padding.Empty,
             ForeColor=Style.Text};
         toggle.Click+=(s,e)=>click();
         return toggle;
@@ -54,10 +56,18 @@ internal sealed partial class PairWindow {
     Rectangle TranslationDrawerBounds() {
         var anchor=RectangleToClient(translationOptionsButton.RectangleToScreen(translationOptionsButton.ClientRectangle));
         int desired=(int)Math.Round(320*DeviceDpi/96.0);
-        foreach(var toggle in new[]{drawerAutoTranslate,drawerAutoCopy,drawerOutboundOnly})
-            desired=Math.Max(desired,TextRenderer.MeasureText(toggle.Text,toggle.Font).Width+70);
+        var options=new[]{drawerAutoTranslate,drawerAutoCopy,drawerOutboundOnly,drawerRomaji};
+        int count=!settings.AutoCopy?2:languages[0].Code=="ja"||languages[1].Code=="ja"?4:3;
+        for(int i=0;i<count;i++)desired=Math.Max(desired,InterfaceCaption.Width(options[i].Text,options[i].Font)+74*DeviceDpi/96);
         int width=Math.Min(ClientSize.Width-16,desired);
-        int height=DrawerRowHeight()*(settings.AutoCopy?3:2)+translationDrawer.Padding.Vertical;
+        int height=translationDrawer.Padding.Vertical;
+        var grid=(TableLayoutPanel)drawerAutoTranslate.Parent;
+        for(int i=0;i<options.Length;i++) {
+            int h=i>=count?0:Math.Max(DrawerRowHeight(),InterfaceCaption.WrappedHeight(options[i].Text,options[i].Font,
+                Math.Max(30,width-translationDrawer.Padding.Horizontal-54*DeviceDpi/96))+10);
+            if(grid.RowStyles[i].Height!=h)grid.RowStyles[i].Height=h;
+            height+=h;
+        }
         return new Rectangle(Math.Max(8,Math.Min(anchor.Right-width,ClientSize.Width-width-8)),
             Math.Max(8,anchor.Top-height-8),width,height);
     }
@@ -66,6 +76,8 @@ internal sealed partial class PairWindow {
         drawerAutoCopy.Checked=settings.AutoCopy;
         drawerOutboundOnly.Checked=!settings.CopyBothDirections;
         drawerOutboundOnly.Visible=settings.AutoCopy;
+        drawerRomaji.Visible=settings.AutoCopy&&(languages[0].Code=="ja"||languages[1].Code=="ja");
+        drawerRomaji.Checked=settings.AutoCopyJapaneseRomaji;
         translationDrawer.Bounds=TranslationDrawerBounds();
     }
     void ToggleAutomaticTranslation() {
@@ -95,7 +107,7 @@ internal sealed partial class PairWindow {
         Application.RemoveMessageFilter(translationDrawerFilter);
         translationDrawerFilter=null;
         drawer.Dispose();
-        drawerAutoTranslate=drawerAutoCopy=drawerOutboundOnly=null;
+        drawerAutoTranslate=drawerAutoCopy=drawerOutboundOnly=drawerRomaji=null;
         translationOptionsButton.SetIcon("optionsUp");
         translationOptionsButton.AccessibleDescription="";
         if(focus&&translationOptionsButton.CanFocus) translationOptionsButton.Focus();

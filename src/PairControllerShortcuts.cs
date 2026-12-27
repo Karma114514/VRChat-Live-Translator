@@ -10,11 +10,6 @@ internal sealed partial class PairWindow {
     IntPtr ovrWindow;
     bool showingOvrShortcut;
 
-    void OpenControllerShortcuts() {
-        showingOvrShortcut=true;
-        try {VrOptions.EditWorkspaceShortcuts(ui,GetVrPanel(),this);}
-        finally {showingOvrShortcut=false;}
-    }
     void OpenOvrAdvancedShortcuts() {
         showingOvrShortcut=true;
         try {
@@ -60,7 +55,7 @@ internal sealed partial class PairWindow {
     bool DispatchOvrHotkey(int id) {
         int index=id-OvrHotkeyStart;
         if(index<0||index>=ovrHotkeys.Length||!ovrHotkeys[index]) return false;
-        if(showingOvrShortcut||editingDesktopShortcuts||settingsOpen||resourcesDisposed) return true;
+        if(EditingAnyShortcut||voiceOutputSetupOpen||resourcesDisposed) return true;
         if(index==0) ToggleVrListening();
         else if(index==3) CancelVrReply();
         else if(vrPanel!=null) vrPanel.TriggerScreenshotShortcut(index==2);

@@ -65,6 +65,7 @@ public class Settings {
     public string AutoCopyTarget = "japanese";
     public string TranslationConditions = "";
     public PairCondition[] PairConditions;
+    public string[] DisabledConditionDefaults;
     public bool GlossaryEnabled=true;
     public GlossaryCategory[] Glossaries=GlossarySeed.Create();
     [ScriptIgnore] internal GlossaryCategory[] ActiveGlossaries {
@@ -87,16 +88,18 @@ public class Settings {
     public int DesktopRecordShortcut = (int)(System.Windows.Forms.Keys.Control|System.Windows.Forms.Keys.Alt|System.Windows.Forms.Keys.S);
     public int DesktopScreenshotShortcut = (int)System.Windows.Forms.Keys.F8;
     public int DesktopListenShortcut;
-    public bool VrOverlayEnabled;
+    public bool VrOverlayEnabled=true;
     public bool VrWorkspaceConfigured;
     public int VrGuidedReplies;
     public int VrCaptionHold=5;
     public VrCaptionProfile VrCaptionPosition=new VrCaptionProfile();
     public int VrScreenshotCountdown=3;
     public Dictionary<string,VrBinding> VrBindings;
+    public bool VrSeparateReplyKeys;
     public bool VrConversationHud=true;
     public bool VrReplyDirect;
     public bool OriginalSpeech;
+    public bool ExplicitSpeechService;
     public string SpeechLock="";
     public string VrReplyOutput="text";
     public bool VrCaptureShortcutDisabled;
@@ -493,6 +496,13 @@ public sealed partial class Api : IDisposable {
     public async Task<string> Transcribe(Settings s, byte[] wave, CancellationToken token) {
         return await Transcribe(s,wave,null,token).ConfigureAwait(false);
     }
+    // The native ASR route only takes a file, even if it was entered as a custom URL.
+    internal static bool FileOnlyRecognition(EndpointSettings route) {
+        Uri url;
+        return route!=null&&Uri.TryCreate(route.Url,UriKind.Absolute,out url)&&
+            String.Equals(url.Host,"api.deepseek.com",StringComparison.OrdinalIgnoreCase)&&
+            String.Equals(url.AbsolutePath.TrimEnd('/'),"/v1/tools/asr",StringComparison.OrdinalIgnoreCase);
+    }
     internal async Task<string> Transcribe(Settings s,byte[] wave,InterfaceText ui,CancellationToken token,PairLanguage language=null,
         bool allowEmpty=false,Action<string> detectedLanguage=null) {
         token.ThrowIfCancellationRequested();
@@ -500,10 +510,10 @@ public sealed partial class Api : IDisposable {
         var file=new ByteArrayContent(wave);
         file.Headers.ContentType=new MediaTypeHeaderValue("audio/wav");
         body.Add(file,"file","recording.wav");
-        if(!s.Recognition.IsPreset("deepseek-asr",QuickPresets.DeepSeekRecognition)) {
+        if(!FileOnlyRecognition(s.Recognition)) {
             body.Add(new StringContent(s.Recognition.Model??""),"model");
-            if(language!=null) {
-                var code=language.Code.Split('-')[0];
+            if(language!=null&&language!=PairLanguage.Auto) {
+                var code=language.Code=="fil"?"tl":language.Code.Split('-')[0];
                 if(code.Length==2) body.Add(new StringContent(code),"language");
             }
         }

@@ -298,6 +298,7 @@ internal class MotionButton : Button {
     readonly MotionTween motion=new MotionTween();
     readonly CaptionTip fullCaption=new CaptionTip();
     float tint;
+    internal float HoverLevel {get {return tint;}}
     bool hovered;
     public int CornerRadius { get; set; }
     public MotionButton() {DoubleBuffered=true;ResizeRedraw=true;}

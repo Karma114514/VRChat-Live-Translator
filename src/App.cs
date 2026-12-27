@@ -22,6 +22,35 @@ public static class Program {
         return ui.Get("appTitle")+" · "+DisplayVersion;
     }
     internal static string SetupTitle(InterfaceText ui) { return ui.Get("appTitle")+" · "+ui.Get("getStarted"); }
+    // Use Setup's language only as the first-run suggestion for that installation.
+    // Portable copies and existing profiles keep their own language selection.
+    internal static string SetupLanguage(string registered,string folder,string id) {
+        if(String.IsNullOrEmpty(registered)||String.IsNullOrEmpty(folder)||
+           !String.Equals(registered.TrimEnd('\\'),folder.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase)) return "";
+        switch(id) {
+            case "2052":return "zh-Hans";
+            case "1028":return "zh-Hant";
+            case "1033":return "en";
+            case "1041":return "ja";
+            case "1042":return "ko";
+            case "1034":case "3082":return "es";
+            case "1046":return "pt-BR";
+            case "1049":return "ru";
+            case "1031":return "de";
+            case "1036":return "fr";
+            default:return "";
+        }
+    }
+    static string InstalledLanguage() {
+        try {
+            using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\VRChatLiveTranslator")) {
+                if(key!=null) return SetupLanguage(key.GetValue("InstallLocation") as string,
+                    AppDomain.CurrentDomain.BaseDirectory,key.GetValue("SetupLanguage") as string);
+            }
+        } catch(UnauthorizedAccessException) {} catch(System.Security.SecurityException) {} catch(IOException) {}
+        return "";
+    }
     public static EventWaitHandle ShowRequest;
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string className,string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
@@ -34,7 +63,7 @@ public static class Program {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         if(args.Length==1&&args[0]=="--preview-setup") {
             using(var api=new Api())
-            using(var setup=new PairSetupWindow(new Settings(),api,true,persist:false)) setup.ShowDialog();
+            using(var setup=new PairSetupWindow(new Settings(),api,persist:false)) setup.ShowDialog();
             return;
         }
         bool created;
@@ -57,6 +86,8 @@ public static class Program {
             try {
                 string recoveredProfile;
                 var settings=Settings.Load(out recoveredProfile);
+                if(String.IsNullOrEmpty(settings.InterfaceLanguage)&&!File.Exists(Settings.FilePath))
+                    settings.InterfaceLanguage=InstalledLanguage();
                 DesktopTheme.Current=DesktopTheme.FromId(settings.DesktopAppearance);
                 ui=new InterfaceText(settings.InterfaceLanguage);
                 if(recoveredProfile!=null)
@@ -65,7 +96,7 @@ public static class Program {
                 using(var api=new Api()) {
                     SetupTranslation firstTranslation=null;
                     if(PairSetupWindow.NeedsOnboarding(settings)) {
-                        using(var setup=new PairSetupWindow(settings,api,true)) {
+                        using(var setup=new PairSetupWindow(settings,api)) {
                             if(setup.ShowDialog()!=DialogResult.OK) return;
                             settings=setup.Result;
                             firstTranslation=setup.TrialResult;
@@ -892,6 +923,12 @@ public class SettingsWindow : Form {
         static void Add(TableLayoutPanel layout,Control value,int height) {
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
             layout.Controls.Add(value,0,layout.RowCount++);
+        }
+        internal bool Modified {
+            get {
+                return url.Text!=(saved.Url??"")||model.Text!=(saved.Model??"")||
+                    (voice!=null&&voice.Text!=(saved.Voice??""))||removeKey.Checked||!String.IsNullOrWhiteSpace(key.Text);
+            }
         }
         public EndpointSettings Read() {
             var next=new EndpointSettings {Url=url.Text.Trim(),Model=model.Text.Trim(),Voice=voice==null?"":voice.Text.Trim()};

@@ -84,7 +84,7 @@ internal sealed class GlossaryPlan {
     static readonly Regex repeatedAvatar=new Regex(@"アバター(?:を|の)?\s*(?=アバター改変)",RegexOptions.CultureInvariant);
     sealed class Hit {
         public int Start,Length;
-        public string Original,Canonical,Preferred;
+        public string Original,Canonical,Preferred,Language;
         public bool Alias,ExpectedLanguage,Condition;
     }
     sealed class Marker {
@@ -93,6 +93,7 @@ internal sealed class GlossaryPlan {
     }
     readonly Marker[][] replacements;
     readonly string[] markedLines;
+    internal object[] VoiceCandidates {get;private set;}
     internal readonly PairLanguage Target;
     internal bool HasMatches {get {return replacements.Any(row=>row.Length!=0);}}
     internal bool CoversSingleLine {
@@ -103,11 +104,12 @@ internal sealed class GlossaryPlan {
     }
 
     internal GlossaryPlan(GlossaryTerm[] terms,string[] lines,PairLanguage from,PairLanguage to,bool spoken,string markerPrefix,
-        bool strictSource,PairCondition[] conditions) {
+        bool strictSource,PairCondition[] conditions,bool incoming=false) {
         Target=to;
         markedLines=new string[lines.Length];
         replacements=new Marker[lines.Length][];
         string sourceCode=from==null||from==PairLanguage.Auto?null:from.Code;
+        if(incoming&&sourceCode!=null) strictSource=true;
         var applicable=terms.Where(term=>
             term.To==to.Code&&(!strictSource||term.From==sourceCode)||
             term.From==to.Code&&(!strictSource||term.To==sourceCode)).ToArray();
@@ -115,33 +117,55 @@ internal sealed class GlossaryPlan {
         for(int i=0;i<lines.Length;i++) {
             string line=lines[i];
             var hits=new List<Hit>();
+            List<Hit> possible=null;
             foreach(var term in applicable) {
                 if(term.To==to.Code) {
                     bool expected=term.From==sourceCode;
                     if(HasContext(line,term.FromContext,term.Source)) {
-                        Match(hits,line,term.Source,term.Source,term.Translation,false,expected);
+                        Match(hits,line,term.Source,term.Source,term.Translation,false,expected,language:term.From);
                         foreach(string alias in ListParts(term.FromAliases))
-                            Match(hits,line,alias,term.Source,term.Translation,true,expected);
+                            Match(hits,line,alias,term.Source,term.Translation,true,expected,language:term.From);
                     }
                     if(spoken&&(sourceCode==null||expected)) {
                         var cues=ListParts(term.VoiceContext);
-                        foreach(string alias in ListParts(term.VoiceAliases))
-                            if(cues.Any(cue=>!String.Equals(cue,alias,StringComparison.OrdinalIgnoreCase)&&IndexOfWord(line,cue,0)>=0))
-                                Match(hits,line,alias,term.Source,term.Translation,true,expected);
+                        foreach(string alias in ListParts(term.VoiceAliases)) {
+                            if(!incoming) {
+                                if(cues.Any(cue=>!String.Equals(cue,alias,StringComparison.OrdinalIgnoreCase)&&IndexOfWord(line,cue,0)>=0))
+                                    Match(hits,line,alias,term.Source,term.Translation,true,expected);
+                                continue;
+                            }
+                            // A different person's sentence in the same clip is not evidence for this word.
+                            for(int at=IndexOfWord(line,alias,0);at>=0;at=IndexOfWord(line,alias,at+alias.Length)) {
+                                int evidence=VoiceEvidence(line,at,alias,cues);
+                                if(evidence==0) continue;
+                                var list=evidence==2?hits:(possible??(possible=new List<Hit>()));
+                                list.Add(new Hit {Start=at,Length=alias.Length,Original=line.Substring(at,alias.Length),
+                                    Canonical=term.Source,Preferred=term.Translation,Alias=true,ExpectedLanguage=expected,Language=term.From});
+                            }
+                        }
                     }
                 }
                 if(term.From==to.Code&&HasContext(line,term.ToContext,term.Translation)) {
-                    Match(hits,line,term.Translation,term.Translation,term.Source,false,term.To==sourceCode);
+                    Match(hits,line,term.Translation,term.Translation,term.Source,false,term.To==sourceCode,language:term.To);
                     foreach(string alias in ListParts(term.ToAliases))
-                        Match(hits,line,alias,term.Translation,term.Source,true,term.To==sourceCode);
+                        Match(hits,line,alias,term.Translation,term.Source,true,term.To==sourceCode,language:term.To);
                 }
             }
+            // Auto mode has no trustworthy source yet. Never break a cross-language tie
+            // by the order of the dictionaries. Same-language overrides keep their order.
+            if(incoming&&sourceCode==null&&hits.Count>1) RemoveAmbiguous(hits);
             var fixedHits=new List<Hit>();
             foreach(var mapping in mappings) Match(fixedHits,line,mapping.Key,mapping.Key,mapping.Value,false,true,condition:true);
             int glossaryCount=hits.Count;
             foreach(var hit in fixedHits)
                 if(!hits.Take(glossaryCount).Any(term=>term.Start<hit.Start+hit.Length&&hit.Start<term.Start+term.Length))
                     hits.Add(hit);
+            if(possible!=null) {
+                if(sourceCode==null) RemoveAmbiguous(possible);
+                VoiceCandidates=possible.Where(h=>!hits.Any(x=>h.Start<x.Start+x.Length&&x.Start<h.Start+h.Length))
+                    .Select(h=>new {heard=h.Original,possible_term=h.Canonical,translation=h.Preferred})
+                    .Distinct().Take(4).Cast<object>().ToArray();
+            }
             var output=new StringBuilder();
             var markers=new List<Marker>();
             int cursor=0;
@@ -159,6 +183,29 @@ internal sealed class GlossaryPlan {
         }
     }
 
+    static void RemoveAmbiguous(List<Hit> hits) {
+        foreach(var group in hits.GroupBy(h=>new{h.Start,h.Length})) {
+            var readings=group.GroupBy(h=>h.Language).Select(g=>g.OrderBy(h=>h.Alias).First().Preferred);
+            if(readings.Distinct(StringComparer.Ordinal).Skip(1).Any())
+                hits.RemoveAll(h=>h.Start==group.Key.Start&&h.Length==group.Key.Length);
+        }
+    }
+    static readonly char[] sentenceEnds={'.','!','?',';','。','！','？','；','؟','؛','।','\n','\r'};
+    static int VoiceEvidence(string line,int at,string alias,string[] cues) {
+        int start=at==0?0:line.LastIndexOfAny(sentenceEnds,at-1)+1;
+        int end=line.IndexOfAny(sentenceEnds,at+alias.Length);
+        string sentence=line.Substring(start,(end<0?line.Length:end)-start);
+        at-=start;
+        int first=-1,length=0;
+        foreach(var cue in cues) {
+            if(String.Equals(cue,alias,StringComparison.OrdinalIgnoreCase))continue;
+            int i=IndexOfWord(sentence,cue,0);
+            if(i<0||i<at+alias.Length&&at<i+cue.Length)continue;
+            if(first<0) {first=i;length=cue.Length;}
+            else if(first+length<=i||i+cue.Length<=first) return 2;
+        }
+        return first<0?0:1;
+    }
     static bool HasContext(string line,string context,string term) {
         return String.IsNullOrWhiteSpace(context)||ListParts(context,32).Any(cue=>
             !String.Equals(cue,term,StringComparison.OrdinalIgnoreCase)&&IndexOfWord(line,cue,0)>=0);
@@ -184,11 +231,11 @@ internal sealed class GlossaryPlan {
         }
         return -1;
     }
-    static void Match(List<Hit> hits,string line,string term,string canonical,string preferred,bool alias,bool expected,bool condition=false) {
+    static void Match(List<Hit> hits,string line,string term,string canonical,string preferred,bool alias,bool expected,bool condition=false,string language=null) {
         if(term.Length>line.Length) return;
         for(int i=IndexOfWord(line,term,0);i>=0;i=i+term.Length==line.Length?-1:IndexOfWord(line,term,i+term.Length)) {
             hits.Add(new Hit {Start=i,Length=term.Length,Original=line.Substring(i,term.Length),Canonical=canonical,
-                Preferred=preferred,Alias=alias,ExpectedLanguage=expected,Condition=condition});
+                Preferred=preferred,Alias=alias,ExpectedLanguage=expected,Condition=condition,Language=language});
         }
     }
     internal object RequestData {
@@ -238,16 +285,20 @@ internal sealed class GlossaryRequest {
     readonly Regex markerPattern;
     internal bool HasMatches {get {return plans.Values.Any(plan=>plan.HasMatches);}}
     internal GlossaryRequest(GlossaryCategory[] categories,string[] lines,PairLanguage from,PairLanguage to,bool spoken,
-        PairLanguage alternateTarget=null,PairCondition[] conditions=null) {
+        PairLanguage alternateTarget=null,PairCondition[] conditions=null,bool incoming=false) {
         string prefix;
         do {prefix="⟦VRC_"+Guid.NewGuid().ToString("N").Substring(0,8)+"_";} while(lines.Any(line=>line.Contains(prefix)));
         markerPattern=new Regex(Regex.Escape(prefix)+@"[^⟧\s]+⟧",RegexOptions.CultureInvariant);
         var terms=(categories??new GlossaryCategory[0]).Reverse().Where(category=>category!=null&&category.Enabled)
             .SelectMany(category=>category.Terms??new GlossaryTerm[0]).Where(term=>term!=null&&term.Valid).ToArray();
-        if(terms.Length==0&&(conditions==null||conditions.Length==0)) return;
-        plans[to.Code]=new GlossaryPlan(terms,lines,from,to,spoken,prefix,alternateTarget!=null,conditions);
+        if(terms.Length==0&&(conditions==null||!conditions.Any(rule=>rule.DefaultKey==null))) return;
+        plans[to.Code]=new GlossaryPlan(terms,lines,from,to,spoken,prefix,alternateTarget!=null,conditions,incoming);
         if(alternateTarget!=null)
             plans[alternateTarget.Code]=new GlossaryPlan(terms,lines,to,alternateTarget,spoken,prefix,true,conditions);
+    }
+    internal object[] VoiceCandidates(PairLanguage target) {
+        GlossaryPlan plan;
+        return plans.TryGetValue(target.Code,out plan)?plan.VoiceCandidates:null;
     }
     internal string[] MatchDescriptions(PairLanguage target) {
         GlossaryPlan plan;

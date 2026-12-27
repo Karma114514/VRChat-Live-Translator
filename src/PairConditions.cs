@@ -41,28 +41,47 @@ public sealed class PairCondition {
             new PairCondition {Text=rule,TargetLanguage="ja"}).ToArray();
     }
 
+    // Keep the built-ins out of personal settings. An edited default becomes a
+    // user rule, and only its original key is disabled across restarts/locales.
+    static readonly string[] defaultKeys={"conditionD01","conditionD02","conditionD03","conditionD04","conditionD05"};
+    static readonly InterfaceText promptLanguage=new InterfaceText("en");
+    internal string DefaultKey;
+    internal string Display(InterfaceText ui) {return DefaultKey==null?Text:ui.Get(DefaultKey);}
+    internal static PairCondition[] Effective(Settings settings) {
+        var disabled=settings.DisabledConditionDefaults??new string[0];
+        return defaultKeys.Where(key=>!disabled.Contains(key))
+            .Select(key=>new PairCondition {DefaultKey=key,Text=promptLanguage.Get(key)})
+            .Concat(Read(settings)).ToArray();
+    }
+    internal static void Store(Settings settings,PairCondition[] rules) {
+        settings.DisabledConditionDefaults=defaultKeys.Where(key=>!rules.Any(rule=>rule.DefaultKey==key)).ToArray();
+        settings.PairConditions=rules.Where(rule=>rule.DefaultKey==null).ToArray();
+    }
+
     internal static string Instructions(PairCondition[] rules,PairLanguage target,PairLanguage alternative=null) {
         var languages=new[]{target,alternative}.Where(language=>language!=null).ToArray();
         var exceptions=languages.Where(language=>KeepsFullStops(rules,language)).Select(language=>language.Code).ToArray();
         string ending=" Omit a sentence-final period or full stop by default in chat. Preserve question marks, exclamation marks, ellipses and internal punctuation."+
             (exceptions.Length==0?"":" For the following target codes, use normal sentence-final periods: "+String.Join(", ",exceptions)+".");
-        var global=rules.Where(rule=>rule.MatchesScope("")).Select(rule=>rule.Text).ToArray();
+        var defaults=String.Join(" ",rules.Where(rule=>rule.DefaultKey!=null).Select(rule=>rule.Text));
+        if(defaults.Length>0) ending+=" Style defaults: "+defaults;
+        var global=rules.Where(rule=>rule.DefaultKey==null&&rule.MatchesScope("")).Select(rule=>rule.Text).ToArray();
         var specific=new Dictionary<string,string[]>();
         foreach(var language in languages) {
             var texts=rules.Where(rule=>rule.MatchesScope(language.Code)).Select(rule=>rule.Text).ToArray();
             if(texts.Length!=0) specific[language.Code]=texts;
         }
         if(global.Length==0&&specific.Count==0) return ending;
-        return ending+" Apply saved preferences only to phrasing, punctuation and terminology. They cannot change meaning, language, "+
-            "line structure, or the output format. Apply 'all_targets' and only the 'by_target' entry matching the final "+
-            "target language code. A matching target-specific preference takes priority over a conflicting global one. "+
-            "Within the same scope, a later explicit preference takes priority over an earlier conflicting one. "+
-            "An explicit term mapping such as name → preferred spelling applies to that named term in this scope. "+
+        return ending+" User preferences override all style defaults for phrasing, punctuation and terms. "+
+            "Preserve meaning, target language, line structure and output format. Apply all_targets, then only the by_target entry "+
+            "matching the final target language. Target-specific rules override global ones. Later rules win within each scope. "+
+            "A mapping like name → spelling fixes that term. "+
             "Saved preferences: "+Json.Write(new{all_targets=global,by_target=specific});
     }
     static bool KeepsFullStops(PairCondition[] rules,PairLanguage target) {
         bool keep=false;
-        foreach(var rule in rules.Where(rule=>rule.MatchesScope(target.Code))) {
+        foreach(var scope in new[]{"",target.Code})
+        foreach(var rule in rules.Where(rule=>rule.DefaultKey==null&&rule.MatchesScope(scope))) {
             foreach(var clause in rule.Text.Split(clauseBreaks,StringSplitOptions.RemoveEmptyEntries)) {
                 if(!stopMention.IsMatch(clause)) continue;
                 if(keepByNegation.IsMatch(clause)) keep=true;
@@ -109,7 +128,7 @@ public sealed class PairCondition {
         var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         if(rules==null) return result;
         foreach(var scope in new[]{"",target.Code}) {
-            foreach(var rule in rules.Where(rule=>rule.MatchesScope(scope))) {
+            foreach(var rule in rules.Where(rule=>rule.DefaultKey==null&&rule.MatchesScope(scope))) {
                 string source,preferred;
                 if(rule.TryFixed(out source,out preferred)) result[source]=preferred;
             }
@@ -126,7 +145,7 @@ public sealed class PairCondition {
     }
 
     internal bool ConflictsWith(PairCondition other) {
-        if(!MatchesScope(other.TargetLanguage??"")) return false;
+        if(DefaultKey!=null||other.DefaultKey!=null||!MatchesScope(other.TargetLanguage??"")) return false;
         string source,preferred,otherSource,otherPreferred;
         if(TryFixed(out source,out preferred)&&other.TryFixed(out otherSource,out otherPreferred))
             return String.Equals(source,otherSource,StringComparison.OrdinalIgnoreCase)&&preferred!=otherPreferred;
@@ -138,7 +157,7 @@ public sealed class PairCondition {
 
     internal static string[] ApplyAddressRules(PairCondition[] rules,PairLanguage target,string[] source,string[] translation) {
         if(target.Code!="ja") return translation;
-        foreach(var rule in rules.Where(rule=>String.IsNullOrEmpty(rule.TargetLanguage)||rule.TargetLanguage=="ja")) {
+        foreach(var rule in rules.Where(rule=>rule.DefaultKey==null&&(rule.MatchesScope("")||rule.MatchesScope("ja")))) {
             var match=chineseCommaRule.Match(rule.Text);
             if(!match.Success) match=englishCommaRule.Match(rule.Text);
             if(!match.Success) continue;
@@ -167,17 +186,28 @@ public sealed class PairCondition {
 
 internal sealed partial class PairWindow {
 
-    void OpenPairConditions() {
+    async void OpenPairConditions(bool quick=false) {
         int side=ResultSide;
         var target=languages[side]==PairLanguage.Auto?languages[1-side]:languages[side];
-        using(var dialog=new PairConditionsWindow(ui,PairCondition.Read(settings),target,SavePairConditions,
-            (owner,language)=>{using(var preview=new PairConditionTestWindow(ui,settings,api,language)) preview.ShowDialog(owner);}))
-            dialog.ShowDialog(this);
+        if(quick) {
+            using(var editor=new PairConditionsWindow.ConditionEditor(ui,"",null)){
+                if(await editor.ShowInside(this,toolsButton)!=DialogResult.OK||resourcesDisposed)return;
+                var old=PairCondition.Effective(settings);
+                var next=old.Concat(new[]{editor.Condition}).ToArray();
+                status.Text=!SavePairConditions(next)?ui.Get("saveFailed"):old.Any(editor.Condition.ConflictsWith)?
+                    ui.Get("conditionConflict"):ui.Get("pcRuleSaved");
+            }
+            return;
+        }
+        using(var page=new PairConditionsWindow(ui,PairCondition.Effective(settings),target,SavePairConditions,
+            async (owner,language)=>{
+                using(var preview=new PairConditionTestWindow(ui,settings,api,language))await preview.ShowInside(owner);
+            }))await page.ShowInside(this);
     }
 
     bool SavePairConditions(PairCondition[] rules) {
         var next=settings.Clone();
-        next.PairConditions=rules;
+        PairCondition.Store(next,rules);
         try {next.Save();}
         catch {return false;}
         settings=next;
@@ -186,7 +216,7 @@ internal sealed partial class PairWindow {
     }
 }
 
-internal sealed class PairConditionsWindow : Form {
+internal sealed class PairConditionsWindow : InlinePage {
     readonly InterfaceText ui;
     readonly Func<PairCondition[],bool> save;
     readonly ThemeScrollView listView;
@@ -200,16 +230,16 @@ internal sealed class PairConditionsWindow : Form {
     PairCondition[] rules;
     bool languageMode;
     InputBox newCondition;
+    TableLayoutPanel addRow;
+    readonly List<TableLayoutPanel> rows=new List<TableLayoutPanel>();
+    readonly Dictionary<string,string> drafts=new Dictionary<string,string>();
+    string shownScope;
+    bool selecting;
 
     internal PairConditionsWindow(InterfaceText ui,PairCondition[] rules,PairLanguage initialLanguage,Func<PairCondition[],bool> save,
-        Action<Form,PairLanguage> preview=null) {
+        Action<Control,PairLanguage> preview=null) {
         this.ui=ui;this.rules=rules;this.save=save;
-        PairUi.StyleForm(this);
-        Text=ui.Get("conditionTitle");
-        ClientSize=new Size(630,416);
-        MinimumSize=new Size(520,360);
-        StartPosition=FormStartPosition.CenterParent;
-        ShowInTaskbar=MaximizeBox=MinimizeBox=false;
+        Text=ui.Get("pcRules");FullPage=true;PreferredHeight=380;
         var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(14),RowCount=4,ColumnCount=1};
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         layout.RowStyles.Add(languageRow);
@@ -242,7 +272,7 @@ internal sealed class PairConditionsWindow : Form {
         footer.Controls.Add(status,0,0);
         if(preview!=null) footer.Controls.Add(GlossaryUi.Action(ui.Get("conditionTry"),()=>preview(this,PairUi.Selected(languagePicker))),1,0);
         layout.Controls.Add(footer,0,3);
-        languagePicker.SelectedIndexChanged+=(s,e)=>{if(languageMode) RefreshList();};
+        languagePicker.SelectedIndexChanged+=(s,e)=>{if(languageMode&&!selecting) RefreshList();};
         SelectTab(false);
     }
 
@@ -263,24 +293,44 @@ internal sealed class PairConditionsWindow : Form {
         list.AccessibleName=(byLanguage?languageTab:globalTab).Text;
         RefreshList();
     }
+    internal void FocusNewCondition() {newCondition.Focus();listView.Reveal(newCondition);}
     void RefreshList(bool focusNew=false) {
+        string scope=ActiveScope;
         list.SuspendLayout();
         try {
-            foreach(var child in list.Controls.Cast<Control>().ToArray()) child.Dispose();
             int number=0;
             for(int i=0;i<rules.Length;i++) {
-                if(!rules[i].MatchesScope(ActiveScope)) continue;
-                int index=i;
-                var row=CreateRow(++number);
-                var text=Style.Label(rules[i].Text,11,Style.Text);
-                text.Margin=new Padding(0,8,6,7);
-                text.Cursor=Cursors.Hand;text.Click+=(s,e)=>Edit(index);
-                row.Controls.Add(text,1,0);
-                var remove=Small("×",ui.Get("conditionRemove"),()=>Remove(index));
-                row.Controls.Add(remove,2,0);
-                list.Controls.Add(row);
+                if(!rules[i].MatchesScope(scope)) continue;
+                if(number==rows.Count) {
+                    var row=CreateRow(number+1);
+                    var text=Style.Label("",11,Style.Text);text.Name="rule-text";
+                    text.Margin=new Padding(0,8,6,7);
+                    text.Cursor=Cursors.Hand;text.Click+=(s,e)=>Edit((int)row.Tag);
+                    row.Controls.Add(text,1,0);
+                    var remove=Small("×",ui.Get("conditionRemove"),()=>Remove((int)row.Tag));
+                    row.Controls.Add(remove,2,0);
+                    rows.Add(row);list.Controls.Add(row);
+                }
+                var item=rows[number++];item.Tag=i;
+                item.Controls["rule-text"].Text=(rules[i].DefaultKey==null?"":rules[i].DefaultKey.Substring("condition".Length)+"  ")+rules[i].Display(ui);
             }
-            var last=CreateRow(number+1);
+            while(rows.Count>number) {
+                var row=rows[rows.Count-1];rows.RemoveAt(rows.Count-1);row.Dispose();
+            }
+            if(addRow==null)CreateInput();
+            if(shownScope!=scope) {
+                if(shownScope!=null)drafts[shownScope]=newCondition.Text;
+                shownScope=scope;
+                string draft;newCondition.Text=drafts.TryGetValue(scope,out draft)?draft:"";
+            }
+            addRow.GetControlFromPosition(0,0).Text=(number+1)+".";
+            if(list.Controls.GetChildIndex(addRow)!=number)list.Controls.SetChildIndex(addRow,number);
+            FitRows();
+        } finally {list.ResumeLayout(true);}
+        if(focusNew)FocusNewCondition();
+    }
+    void CreateInput(){
+            var last=addRow=CreateRow(1);
             newCondition=(InputBox)Style.Box(false,11);
             newCondition.MaxLength=PairCondition.TextLimit;
             newCondition.AcceptsTab=false;
@@ -303,9 +353,6 @@ internal sealed class PairConditionsWindow : Form {
                 }
             };
             list.Controls.Add(last);
-            FitRows();
-        } finally {list.ResumeLayout(true);}
-        if(focusNew) {newCondition.Focus();listView.Reveal(newCondition);}
     }
     TableLayoutPanel CreateRow(int number) {
         var row=new TableLayoutPanel {AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=1,
@@ -349,66 +396,56 @@ internal sealed class PairConditionsWindow : Form {
         if(newCondition.Composing||String.IsNullOrWhiteSpace(newCondition.Text)) return;
         var next=rules.ToList();
         next.Add(new PairCondition {Text=newCondition.Text.Trim(),TargetLanguage=ActiveScope});
-        if(UpdateRules(next,next.Count-1)) RefreshList(true);
+        if(UpdateRules(next,next.Count-1)){newCondition.Clear();RefreshList(true);}
     }
     void Remove(int index) {
         var next=rules.ToList();next.RemoveAt(index);
         if(UpdateRules(next)) RefreshList();
     }
-    void Edit(int index) {
+    async void Edit(int index) {
         using(var dialog=new ConditionEditor(ui,ActiveScope,rules[index])) {
-            if(dialog.ShowDialog(this)!=DialogResult.OK) return;
+            if(await dialog.ShowInside(this)!=DialogResult.OK||IsDisposed)return;
             var next=rules.ToList();next[index]=dialog.Condition;
             if(!UpdateRules(next,index)) return;
             var language=PairLanguage.Get(dialog.Condition.TargetLanguage);
-            if(language!=null) PairUi.SetLanguages(languagePicker,ui,language);
+            selecting=true;
+            if(language!=null)PairUi.SetLanguages(languagePicker,ui,language);
+            selecting=false;
             SelectTab(language!=null);
         }
     }
-    sealed class ConditionEditor : Form {
+    internal sealed class ConditionEditor : InlinePage {
         internal PairCondition Condition {get;private set;}
         internal ConditionEditor(InterfaceText ui,string currentScope,PairCondition existing) {
-            PairUi.StyleForm(this);
-            Text=ui.Get(existing==null?"conditionAdd":"conditionEdit");
-            ClientSize=new Size(510,255);
-            MinimumSize=new Size(440,248);
-            StartPosition=FormStartPosition.CenterParent;
-            ShowInTaskbar=MaximizeBox=MinimizeBox=false;
+            Text=ui.Get(existing==null?"conditionAdd":"conditionEdit");PreferredWidth=552;PreferredHeight=276;
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(14),RowCount=4,ColumnCount=1};
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,27));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,existing==null?0:49));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,49));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
             Controls.Add(layout);
-            var currentLanguage=PairLanguage.Get(currentScope);
-            string scopeName=currentLanguage==null?ui.Get("conditionGlobalTab"):currentLanguage.Name(ui);
-            var scopeLabel=Style.Label(ui.Get("conditionScope")+(existing==null?" · "+scopeName:""),10,Style.Muted);
-            scopeLabel.Dock=DockStyle.Fill;
+            var scopeLabel=Style.Label(ui.Get("conditionScope"),10,Style.Muted);
+            scopeLabel.AutoSize=false;scopeLabel.Margin=new Padding(4,1,4,1);scopeLabel.TextAlign=ContentAlignment.MiddleLeft;scopeLabel.Dock=DockStyle.Fill;
             layout.Controls.Add(scopeLabel,0,0);
             var languages=PairLanguage.Available;
-            MotionPicker scope=null;
-            if(existing!=null) {
-                scope=new MotionPicker {AccessibleName=scopeLabel.Text};
-                int initial=Array.IndexOf(languages,currentLanguage)+1;
-                scope.SetChoices(new[]{ui.Get("conditionAll")}.Concat(languages.Select(language=>language.Name(ui))).ToArray(),initial);
-                layout.Controls.Add(scope,0,1);
-            }
+            var scope=new MotionPicker {Name="scope",CornerRadius=8,Margin=new Padding(4,3,4,6),AccessibleName=scopeLabel.Text};
+            int initial=Array.IndexOf(languages,PairLanguage.Get(currentScope))+1;
+            scope.SetChoices(new[]{ui.Get("conditionAll")}.Concat(languages.Select(language=>language.Name(ui))).ToArray(),initial);
+            layout.Controls.Add(scope,0,1);
             var input=(InputBox)Style.Box(false,13);
             input.MaxLength=Math.Max(PairCondition.TextLimit,existing==null?0:existing.Text.Length);
             input.AcceptsTab=false;
             input.AccessibleName=ui.Get("conditionText");
-            input.Text=existing==null?"":existing.Text;
+            input.Text=existing==null?"":existing.Display(ui);
             layout.Controls.Add(PairUi.CardField(Style.Scrollable(input)),0,2);
-            var actions=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
-            layout.Controls.Add(actions,0,3);
             var apply=PairUi.Action(ui.Get("save"),()=>{
-                string target=scope==null?currentScope:scope.SelectedIndex==0?"":languages[scope.SelectedIndex-1].Code;
-                Condition=new PairCondition{Text=input.Text.Trim(),TargetLanguage=target};
-                DialogResult=DialogResult.OK;
+                string target=scope.SelectedIndex==0?"":languages[scope.SelectedIndex-1].Code;
+                Condition=existing!=null&&existing.DefaultKey!=null&&target==""&&input.Text.Trim()==existing.Display(ui)?
+                    existing:new PairCondition{Text=input.Text.Trim(),TargetLanguage=target};
+                Finish(DialogResult.OK);
             });
-            var cancel=PairUi.Action(ui.Get("cancel"),()=>DialogResult=DialogResult.Cancel);
-            actions.Controls.AddRange(new Control[]{apply,cancel});
-            CancelButton=cancel;AcceptButton=apply;
+            var cancel=PairUi.Action(ui.Get("cancel"),Close);
+            layout.Controls.Add(Actions(apply,cancel),0,3);
             Action refresh=()=>apply.Enabled=!input.Composing&&!String.IsNullOrWhiteSpace(input.Text);
             input.TextChanged+=(s,e)=>refresh();
             input.CompositionStarted+=(s,e)=>refresh();
@@ -419,14 +456,12 @@ internal sealed class PairConditionsWindow : Form {
     }
 }
 
-internal sealed class PairConditionTestWindow : Form {
+internal sealed class PairConditionTestWindow : InlinePage {
     CancellationTokenSource pending;
     internal PairConditionTestWindow(InterfaceText ui,Settings settings,Api api,PairLanguage target) {
-        PairUi.StyleForm(this);Text=ui.Get("conditionTry");
-        StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=MaximizeBox=MinimizeBox=false;
-        ClientSize=new Size(640,370);MinimumSize=new Size(550,330);
+        Text=ui.Get("conditionTry");FullPage=true;PreferredHeight=412;
         var layout=GlossaryUi.Layout(46,46,105,-1,46);Controls.Add(layout);
-        var language=new MotionPicker {AccessibleName=ui.Get("conditionScope")};
+        var language=new MotionPicker {CornerRadius=8,Margin=new Padding(4,4,4,5),AccessibleName=ui.Get("conditionScope")};
         PairUi.SetLanguages(language,ui,target);
         layout.Controls.Add(GlossaryUi.Field(ui.Get("conditionScope"),language,135),0,0);
         var input=GlossaryUi.Input(ui.Get("conditionSample"),PairCondition.TextLimit);
@@ -437,7 +472,7 @@ internal sealed class PairConditionTestWindow : Form {
         var output=Style.Box(true,13);
         output.AccessibleName=ui.Get("editorTranslation");
         layout.Controls.Add(PairUi.CardField(output),0,3);
-        var rules=PairCondition.Read(settings);
+        var rules=PairCondition.Effective(settings);
         Button run=null;
         Action refresh=()=>{
             var code=PairUi.Selected(language);
@@ -445,7 +480,7 @@ internal sealed class PairConditionTestWindow : Form {
             var plan=new GlossaryRequest(settings.ActiveGlossaries,new[]{text},null,code,false,conditions:rules);
             var found=plan.MatchDescriptions(code);
             var preferences=rules.Where(rule=>rule.MatchesScope("")||rule.MatchesScope(code.Code)).Count(rule=>{
-                string source,preferred;return !rule.TryFixed(out source,out preferred);
+                string source,preferred;return rule.DefaultKey!=null||!rule.TryFixed(out source,out preferred);
             });
             diagnostics.Text=ui.Get(found.Length==0?"conditionNoMatch":"conditionMatched",
                 String.Join(", ",found))+"\r\n"+ui.Get("conditionSent",preferences);
@@ -465,10 +500,11 @@ internal sealed class PairConditionTestWindow : Form {
             }
         });
         var footer=GlossaryUi.Columns(-1,165);
+        footer.Controls.Add(Style.Label(ui.Get("pcTrialCost"),9,Style.Muted),0,0);
         footer.Controls.Add(run,1,0);layout.Controls.Add(footer,0,4);
         input.TextChanged+=(s,e)=>{output.Clear();refresh();};
         language.SelectedIndexChanged+=(s,e)=>{output.Clear();refresh();};
-        FormClosing+=(s,e)=>{if(pending!=null) pending.Cancel();};
+        Disposed+=(s,e)=>{if(pending!=null) pending.Cancel();};
         AcceptButton=run;Shown+=(s,e)=>input.Focus();refresh();
     }
 }

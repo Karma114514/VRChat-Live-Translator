@@ -78,17 +78,20 @@ internal sealed class ListenSession {
         internal readonly byte[] Wave;
         internal readonly ListenOriginalClip Original;
         internal readonly bool Overlap;
+        internal readonly PairLanguage Target;
         internal readonly int Number,Stream;
         internal readonly long Time=Stopwatch.GetTimestamp();
         internal readonly DateTime ReceivedAt=DateTime.Now;
-        internal Clip(byte[] wave,bool overlap,int number,int stream,ListenOriginalClip original) {
+        internal Clip(byte[] wave,bool overlap,int number,int stream,ListenOriginalClip original,PairLanguage target) {
+            Target=target;
             Wave=wave;Overlap=overlap;Number=number;Stream=stream;Original=original;
         }
         internal double Age {get {return (Stopwatch.GetTimestamp()-Time)/(double)Stopwatch.Frequency;}}
     }
     internal readonly ListenSignal Signal=new ListenSignal();
     readonly Settings settings;
-    readonly PairLanguage target,source;
+    readonly PairLanguage source;
+    PairLanguage target;
     readonly InterfaceText ui;
     readonly Api api;
     readonly Api contextApiOverride;
@@ -101,6 +104,7 @@ internal sealed class ListenSession {
     readonly Action<int,int> identify;
     readonly ListenCapture.Samples reference;
     readonly object speakerLifetime=new object();
+    readonly ListenTurnReview turnReview;
     ListenSpeakers speakerModel;
     bool speakerFailed;
     Task<int> lastSpeaker=Task.FromResult(ListenSpeakers.Unknown);
@@ -126,8 +130,14 @@ internal sealed class ListenSession {
         this.settings=settings;this.target=target;source=PairLanguage.ListenSource(settings.ListenSourceLanguage);
         this.ui=ui;this.api=api;this.state=state;this.display=display;this.measure=measure;this.identify=identify;
         this.reference=reference;this.contextApiOverride=contextApiOverride;
-        translationConditions=PairCondition.Read(settings);
+        if(settings.ListenSpeakers)turnReview=new ListenTurnReview();
+        translationConditions=PairCondition.Effective(settings);
         glossaries=settings.ActiveGlossaries;
+    }
+    // Switching a display language must not stop capture or relabel an older
+    // line while its translation (including a deferred retry) is still pending.
+    internal void UpdateTarget(PairLanguage value) {
+        if(value!=null&&value!=PairLanguage.Auto)Volatile.Write(ref target,value);
     }
     internal void UpdateTranslationConditions(PairCondition[] conditions) {
         Volatile.Write(ref translationConditions,conditions);
@@ -162,6 +172,7 @@ internal sealed class ListenSession {
             await Task.WhenAll(worker,translator).ConfigureAwait(false);
             if(captureError!=null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captureError).Throw();
         } finally {
+            if(turnReview!=null) turnReview.Dispose();
             lock(speakerLifetime) if(speakerModel!=null) speakerModel.Dispose();
             if(contextApi!=null) contextApi.Dispose();
             if(overflowApi!=null) overflowApi.Dispose();
@@ -175,7 +186,7 @@ internal sealed class ListenSession {
     }
     void Enqueue(byte[] wave,bool overlap,int stream,ListenOriginalClip original) {
         lock(retryGate) {
-            var clip=new Clip(wave,overlap,++nextClip,stream,original);
+            var clip=new Clip(wave,overlap,++nextClip,stream,original,Volatile.Read(ref target));
             if(!queue.TryAdd(clip)) {
                 Clip older;
                 if(queue.TryTake(out older)&&measure!=null) measure(older.Number,"recognition_queue_full",older.Age);
@@ -263,8 +274,7 @@ internal sealed class ListenSession {
             catch(InvalidOperationException) {}
             catch(System.ComponentModel.Win32Exception) {}
             catch(System.IO.IOException) {}
-            using(enhancement)
-            using(var turnReview=settings.ListenSpeakers?new ListenTurnReview():null) {
+            using(enhancement) {
                 int stream=Interlocked.Increment(ref captureStream);
                 var splitter=new ListenSegments((wave,overlap,originalWave)=>{
                     if(token.IsCancellationRequested) return;
@@ -325,6 +335,7 @@ internal sealed class ListenSession {
                         original.Length==0?clip.Age:clip.Age-began);
                     if(original.Length==0) continue;
                     if(!Api.CouldBeListeningLanguage(original,source)) {
+                        if(measure!=null) measure(clip.Number,"language_script_mismatch",clip.Age);
                         if(measure!=null) measure(clip.Number,"language_filtered",clip.Age);
                         continue;
                     }
@@ -332,7 +343,7 @@ internal sealed class ListenSession {
                     prior=original;previous=clip;previousInput=firstPass&&!clip.Overlap?primary:null;
                     if(String.IsNullOrWhiteSpace(original)) continue;
                     token.ThrowIfCancellationRequested();
-                    var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,target,sourceLanguage:source==null?"":source.Code);
+                    var line=new Line(clip.Number,clip.ReceivedAt,original,clip.Age,clip.Target,sourceLanguage:source==null?"":source.Code);
                     var speaker=StartSpeakerAnalysis(clip,token);
                     if(source==null) line=PublishOriginal(line,speaker,token);
                     var job=new TranslationJob(clip,line,speaker);
@@ -377,7 +388,7 @@ internal sealed class ListenSession {
                 var model=GetSpeakerModel();
                 if(model==null) return ListenSpeakers.Unknown;
                 double began=clip.Age;
-                int speaker=model.Identify(clip.Wave);
+                int speaker=model.IdentifyTurn(clip.Wave,turnReview);
                 if(measure!=null) measure(clip.Number,"speaker_analysis",clip.Age-began);
                 return speaker;
             } catch(Exception) {
@@ -470,7 +481,7 @@ internal sealed class ListenSession {
             try {
                 using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)) {
                     deadline.CancelAfter(4000);
-                    translation=await service.TranslateIncoming(settings,original,target,ui,deadline.Token,null,
+                    translation=await service.TranslateIncoming(settings,original,clip.Target,ui,deadline.Token,null,
                         Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries)).ConfigureAwait(false)??"";
                     lineState=String.IsNullOrWhiteSpace(translation)?LineState.NoTranslation:LineState.Translated;
                 }
@@ -480,7 +491,7 @@ internal sealed class ListenSession {
                 bool historyOnly=clip.Number<nextClip;
                 if(!historyOnly) lastLiveTranslation=Math.Max(lastLiveTranslation,clip.Number);
                 if(measure!=null) measure(clip.Number,historyOnly?"recognition_context_history":"recognition_context_live",clip.Age);
-                display(new Line(clip.Number,clip.ReceivedAt,original,decoded,target,translation,clip.Age,lineState,
+                display(new Line(clip.Number,clip.ReceivedAt,original,decoded,clip.Target,translation,clip.Age,lineState,
                     settings.ListenSpeakers?ListenSpeakers.Unknown:ListenSpeakers.Disabled,recovered:true,historyOnly:historyOnly));
             }
         } catch(Exception) {
@@ -572,13 +583,15 @@ internal sealed class ListenSession {
             if(measure!=null) measure(job.Clip.Number,"translation_queue",began-job.Line.DecodeSeconds);
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)) {
                 timeout.CancelAfter(12000);
-                var translation=await client.TranslateIncoming(settings,job.Line.Original,target,ui,timeout.Token,source,
-                    Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries)).ConfigureAwait(false);
+                var translation=await client.TranslateIncomingChecked(settings,job.Line.Original,job.Line.Target,ui,timeout.Token,source,
+                    Volatile.Read(ref translationConditions),Volatile.Read(ref glossaries),
+                    measure==null?null:(Action<string>)(reason=>measure(job.Clip.Number,reason,job.Clip.Age))).ConfigureAwait(false);
                 if(translation==null) {
                     if(measure!=null) measure(job.Clip.Number,"language_filtered",job.Clip.Age);
                     return;
                 }
                 if(measure!=null) measure(job.Clip.Number,"translation_request",job.Clip.Age-began);
+                if(measure!=null&&String.IsNullOrWhiteSpace(translation)) measure(job.Clip.Number,"translation_empty",job.Clip.Age);
                 lock(retryGate) {
                     if(token.IsCancellationRequested) return;
                     var line=job.Line;

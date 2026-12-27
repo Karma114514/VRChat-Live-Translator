@@ -66,7 +66,6 @@ internal sealed partial class VrPanel {
     internal Func<bool> ScreenshotReady;
     internal Func<VrCaptureInput,CancellationToken,Task<VrCaptureResult>> TranslateCapture;
     internal Action<bool> SaveCaptureLanguage;
-    internal Action<bool> SaveCaptureInView;
     internal Func<byte[],CancellationToken,Task> PlayScreenshotSound=WavePlayback.PlayAsync;
     CancellationTokenSource overlayCapture;
     VrCaptureGuide captureGuide;
@@ -97,6 +96,7 @@ internal sealed partial class VrPanel {
     ulong sceneTranslation;
     VrOverlayTexture sceneTexture;
     bool captureSaveNear,scenePublishPending;
+    long sceneRequestedAt;
     VrGameSceneWatch gameSceneWatch;
     VrSceneDismissal sceneDismissal;
     VrCapturePaintReport capturePaint;
@@ -208,10 +208,9 @@ internal sealed partial class VrPanel {
     }
     void HideWristForFrame(VrRuntime session) {
         captureFrameHidden=true;
-        if(interactive) session.Interactive(handle,false);
+        RestWrist();
         if(displayed) session.Hide(handle);
-        displayed=interactive=VisibleConfirmed=false;
-        inputFocus.Reset();
+        displayed=VisibleConfirmed=false;
         ResetCapturePointer();
     }
 
@@ -378,25 +377,38 @@ internal sealed partial class VrPanel {
         return live&&result!=null&&result.Capture!=null&&result.Capture.HeadAtShutter.HasValue&&
             result.Capture.Placement.Valid&&!String.IsNullOrWhiteSpace(result.Translation);
     }
+    // The only persistent choice lives on the wrist settings page. Everything
+    // below belongs to this one capture. History has no safe current placement.
+    internal bool SceneRequested {get{return sceneTranslation!=0||scenePublishPending;}}
+    bool WatchCaptureMovement {get{return SceneRequested||overlayCapture!=null&&captureReader==null&&settings().VrCaptureInView;}}
+    bool CanPlaceCurrent {
+        get{return CanShowCaptureScene(captureResult,nextCapturePartial.HasValue)&&
+            captureArtwork!=null&&capturePaint!=null&&capturePaint.HasTranslation&&
+            (sceneDismissal==null||!sceneDismissal.Invalidated)&&(gameSceneWatch==null||!gameSceneWatch.Invalidated);}
+    }
+    void HideCurrentScene(){
+        scenePublishPending=false;CloseCaptureScene();
+        if(runtime!=null)runtime.ReleaseLocomotionInput();
+        updateNeeded=true;
+    }
     void ToggleCaptureInView() {
-        if(SaveCaptureInView==null) return;
-        var enabled=!settings().VrCaptureInView;
-        try {SaveCaptureInView(enabled);}
-        catch {captureFeedback=locale().Get("saveFailed");updateNeeded=true;return;}
-        if(!enabled) {scenePublishPending=false;CloseCaptureScene();if(runtime!=null) runtime.ReleaseLocomotionInput();}
-        else RequestCaptureScene();
+        if(SceneRequested)HideCurrentScene();
+        else if(CanPlaceCurrent){
+            if(captureFeedback==locale().Get("pcSceneTimeout"))captureFeedback="";
+            RequestCaptureScene();
+        }
         updateNeeded=true;
     }
     void RequestCaptureScene() {
+        sceneRequestedAt=clock.ElapsedMilliseconds;
         scenePublishPending=true;
         ShowCaptureScene();
     }
     void ShowCaptureScene() {
         if(!scenePublishPending) return;
-        if(!scenePublishPending||sceneTranslation!=0||captureArtwork==null||runtime==null||runtime.DashboardVisible||
-            capturePaint==null||!capturePaint.HasTranslation||!CanShowCaptureScene(captureResult,nextCapturePartial.HasValue)||
-            sceneDismissal!=null&&sceneDismissal.Invalidated||
-            gameSceneWatch!=null&&gameSceneWatch.Invalidated) {scenePublishPending=false;return;}
+        if(sceneTranslation!=0||!CanPlaceCurrent||runtime==null||runtime.DashboardVisible){
+            scenePublishPending=false;updateNeeded=true;return;
+        }
         if(gameSceneWatch!=null&&(gameSceneWatch.MovementSuspected||gameSceneWatch.LastObserved<0||
             clock.ElapsedMilliseconds-gameSceneWatch.LastObserved>250)) return;
         scenePublishPending=false;
@@ -508,7 +520,7 @@ internal sealed partial class VrPanel {
             if(aim!=sceneTools||item.Age>.45f||item.Type==FocusLeave){scenePress=0;sceneMouse.Clear();continue;}
             int action=SceneClick(item);
             if(action==0)continue;
-            if(action==CaptureClose)InvalidateCaptureScene();
+            if(action==CaptureClose)HideCurrentScene();
             else {CaptureActionClick(action);if(action!=CaptureOriginal&&captureFeedback.Length>0)Hint(captureFeedback);}
             return;
         }
@@ -538,10 +550,17 @@ internal sealed partial class VrPanel {
     void UpdateCaptureScene(long now,bool dashboard) {
         var watch=gameSceneWatch;
         if(dashboard) {
-            InvalidateCaptureScene();
+            if(SceneRequested||sceneDismissal!=null&&!sceneDismissal.Invalidated)InvalidateCaptureScene();
             return;
         }
-        if(sceneDismissal==null||sceneDismissal.Invalidated||!settings().VrCaptureInView||
+        // A missing or stalled mirror must not leave a live-looking switch
+        // armed or reserve locomotion input indefinitely. Keep the wrist result.
+        if(scenePublishPending&&now-sceneRequestedAt>=2000) {
+            HideCurrentScene();
+            captureFeedback=locale().Get("pcSceneTimeout");
+            return;
+        }
+        if(sceneDismissal==null||sceneDismissal.Invalidated||!WatchCaptureMovement||
             overlayCapture==null&&nextCapturePartial==null) {runtime.ReleaseLocomotionInput();return;}
         bool stick=runtime.LocomotionStickActive();
         VrTransform head;
@@ -568,7 +587,7 @@ internal sealed partial class VrPanel {
         try {
             var head=session.CaptureHead();
             var pixels=await session.ReadSceneProbe(CancellationToken.None);
-            if(runtime!=session||gameSceneWatch!=watch||!settings().VrCaptureInView) return;
+            if(runtime!=session||gameSceneWatch!=watch||!WatchCaptureMovement) return;
             if(watch.Observe(pixels,head,now)) InvalidateCaptureScene();
             else if(captureReader!=null) ShowCaptureScene();
         } catch(InvalidOperationException) {}
@@ -581,7 +600,8 @@ internal sealed partial class VrPanel {
         if(gameSceneWatch!=null) gameSceneWatch.Invalidated=true;
         scenePublishPending=false;
         if(runtime!=null) runtime.ReleaseLocomotionInput();
-        if(sceneTranslation!=0) {CloseCaptureScene();updateNeeded=true;}
+        if(sceneTranslation!=0)CloseCaptureScene();
+        updateNeeded=true;
     }
     internal static string CaptureCoverageCaption(InterfaceText ui,VrCapturePaintReport report) {
         return report.Missing>0?ui.Get("captureMissingRegions",report.Missing):ui.Get("captureUnplaced");
@@ -617,7 +637,7 @@ internal sealed partial class VrPanel {
             case 2:return nextCapturePartial.HasValue&&overlayCapture==null;
             case 3:return captureOriginal!=null&&captureHistoryId!=0;
             case 4:return captureOriginal!=null;
-            case 5:return SaveCaptureInView!=null;
+            case 5:return SceneRequested||CanPlaceCurrent;
             default:return false;
         }
     }
@@ -730,7 +750,7 @@ internal sealed partial class VrPanel {
         if(CaptureActionAvailable(0)) DrawCaptureIcon(g,0,"copy",theme);
         if(CaptureActionAvailable(6)) DrawCaptureIcon(g,6,"send",theme);
         if(CaptureActionAvailable(3)) DrawCaptureIcon(g,3,favorite?"shotFavoriteOn":"shotFavorite",theme,favorite);
-        if(CaptureActionAvailable(5)) SwitchButton(g,captureSceneSwitch,ui.Get("captureShowScene"),settings().VrCaptureInView,theme,compact:true);
+        if(CaptureActionAvailable(5)) SwitchButton(g,captureSceneSwitch,ui.Get("pcThisView"),SceneRequested,theme,compact:true);
         string detail=captureFeedback;
         if(hoveredAction==CaptureViewMode) detail=ui.Get("captureCopyText");
         else if(hoveredAction==CaptureSubmit) detail=ui.Get("chatboxSendShort");

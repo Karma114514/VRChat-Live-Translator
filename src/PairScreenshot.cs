@@ -57,7 +57,7 @@ internal sealed partial class PairWindow {
         return !resourcesDisposed&&!IsDisposed&&screenshotOperation==operation&&!operation.IsCancellationRequested;
     }
     async void BeginScreenshot() {
-        if(settingsOpen||voice!=null||resourcesDisposed||IsComposing()) return;
+        if(voiceOutputSetupOpen||voice!=null||resourcesDisposed||IsComposing()) return;
         if(screenshotOperation!=null||screenshotOverlay!=null) {CancelScreenshotFromWindow();return;}
         if(!CanRecognizeScreenshot()) {status.Text=ui.Get("screenshotConfigure");return;}
         if(screenshotRegionResult!=null) screenshotRegionResult.Close();

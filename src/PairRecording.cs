@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -22,7 +23,7 @@ internal sealed partial class PairWindow {
     Control voiceChoicePanel;
     RecordingSession voice;
     string pendingVoiceText;
-    bool settingsOpen,voiceHotkeyStarted;
+    bool voiceHotkeyStarted;
 
     sealed class RecordingSession {
         public readonly CancellationTokenSource Cancel=new CancellationTokenSource();
@@ -203,14 +204,14 @@ internal sealed partial class PairWindow {
         return !resourcesDisposed&&!Disposing&&!IsDisposed&&!session.Cancel.IsCancellationRequested&&voice==session;
     }
     void ToggleRecordingFromButton() {
-        if(voice==null&&!settingsOpen&&!resourcesDisposed&&!IsComposing()) {
+        if(voice==null&&!voiceOutputSetupOpen&&!resourcesDisposed&&!IsComposing()) {
             string setup=VoiceSetupProblem();
             if(setup!=null) {OpenSettings(!settings.Translation.IsConfigured||!HasVoiceProvider(),setup);return;}
         }
         ToggleRecording();
     }
     void ToggleRecording() {
-        if(settingsOpen||resourcesDisposed||IsComposing()) return;
+        if(voiceOutputSetupOpen||resourcesDisposed||IsComposing()) return;
         if(voice!=null) { FinishRecording(voice); return; }
         if(!VoiceReady()) return;
         InvalidatePending();
@@ -275,6 +276,7 @@ internal sealed partial class PairWindow {
                 }
             });
             if(!VoiceActive(session)) return;
+            speechTrace="PCM "+Math.Max(0,wave.Length-44)+" B";
             if(wave.Length<44+12000) { status.Text=ui.Get("recordingTooShort"); return; }
             if(ending.Peak<0.0001) { status.Text=ui.Get("recordingSilent"); return; }
             await ProcessRecordedWave(session,snapshot,wave,first,second);
@@ -289,6 +291,8 @@ internal sealed partial class PairWindow {
         try { await Task.Run((Action)capture.Dispose); } catch { }
         CompleteVoiceSession(session);
     }
+    // Last local attempt only. Never retain audio, words, endpoint URLs or raw provider tags.
+    string speechTrace="";
     void CompleteVoiceSession(RecordingSession session) {
         if(voice==session) voice=null;
         session.Cancel.Dispose();
@@ -334,7 +338,22 @@ internal sealed partial class PairWindow {
             }
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(session.Cancel.Token)) {
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                transcript=await api.Transcribe(snapshot,wave,ui,timeout.Token,microphoneLanguage,detectedLanguage:code=>reported=code);
+                var timer=Stopwatch.StartNew();
+                string requested=microphoneLanguage==null?"auto":microphoneLanguage.Code;
+                speechTrace="PCM "+Math.Max(0,wave.Length-44)+" B · lock "+requested+" · ASR "+(Api.FileOnlyRecognition(snapshot.Recognition)?"auto":requested);
+                try {
+                    transcript=await api.Transcribe(snapshot,wave,ui,timeout.Token,microphoneLanguage,
+                        allowEmpty:original,detectedLanguage:code=>reported=code);
+                    if(original&&Regex.IsMatch(transcript,@"^[\s\p{P}]*$")) {
+                        if(!VoiceActive(session))return;
+                        speechTrace+=" · empty";
+                        status.Text=ui.Get("noTranscript");
+                        if(session.Conversation!=null&&session.Conversation.Direct)session.Conversation.Unclear=true;
+                        return;
+                    }
+                    if(VoiceActive(session))speechTrace+=" · text · "+(String.IsNullOrWhiteSpace(reported)?"?":SpeechMode.Matches(first,reported)?first.Code:SpeechMode.Matches(second,reported)?second.Code:"other");
+                }catch{if(VoiceActive(session))speechTrace+=" · ASR-error";throw;}
+                finally{if(VoiceActive(session))speechTrace+=" · "+timer.ElapsedMilliseconds+" ms";}
                 timeout.Token.ThrowIfCancellationRequested();
             }
         } catch(OperationCanceledException) {

@@ -63,7 +63,7 @@ internal sealed partial class PairWindow {
         replyDialogOpen=true;
         try {
             UpdateActions();
-            instruction=EditReplyInstruction();
+            instruction=await EditReplyInstruction(side);
         } finally {replyDialogOpen=false;}
         if(!Current(change.Ticket)) {
             if(!resourcesDisposed&&!Disposing&&!IsDisposed) UpdateActions();
@@ -73,39 +73,29 @@ internal sealed partial class PairWindow {
         else UpdateActions();
     }
 
-    string EditReplyInstruction() {
-        using(var dialog=new Form()) {
-            PairUi.StyleForm(dialog);
-            dialog.Text=ui.Get("reviseTitle");
-            dialog.ClientSize=new Size(520,224);
-            dialog.MinimumSize=new Size(440,218);
-            dialog.StartPosition=FormStartPosition.CenterParent;
-            dialog.ShowInTaskbar=dialog.MaximizeBox=dialog.MinimizeBox=false;
+    async Task<string> EditReplyInstruction(int side) {
+        using(var dialog=new InlinePage{Text=ui.Get("reviseTitle"),PreferredWidth=565,PreferredHeight=265}) {
             var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(14),ColumnCount=1,RowCount=3};
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,58));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute,46));
             dialog.Controls.Add(layout);
             var hint=Style.Label(ui.Get("reviseHint"),10,Style.Muted);
-            hint.Dock=DockStyle.Fill;
+            hint.AutoSize=false;hint.TextAlign=ContentAlignment.MiddleLeft;hint.Margin=new Padding(4,1,4,1);hint.Dock=DockStyle.Fill;
             layout.Controls.Add(hint,0,0);
             var input=(InputBox)Style.Box(false,14);
             input.MaxLength=PairCondition.TextLimit;input.AcceptsTab=false;input.AccessibleName=dialog.Text;
             layout.Controls.Add(PairUi.CardField(Style.Scrollable(input)),0,1);
-            var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
-            layout.Controls.Add(actions,0,2);
-            var apply=PairUi.Action(ui.Get("reviseShort"),()=>dialog.DialogResult=DialogResult.OK);
-            var cancel=PairUi.Action(ui.Get("cancel"),()=>dialog.DialogResult=DialogResult.Cancel);
-            actions.Controls.AddRange(new Control[]{apply,cancel});
-            dialog.CancelButton=cancel;
-            dialog.AcceptButton=apply;
+            var apply=PairUi.Action(ui.Get("reviseShort"),()=>dialog.Finish(DialogResult.OK));
+            var cancel=PairUi.Action(ui.Get("cancel"),dialog.Close);
+            layout.Controls.Add(dialog.Actions(apply,cancel),0,2);
             Action refresh=()=>apply.Enabled=!input.Composing&&!String.IsNullOrWhiteSpace(input.Text);
             input.TextChanged+=(s,e)=>refresh();
             input.CompositionStarted+=(s,e)=>refresh();
             input.CompositionEnded+=(s,e)=>refresh();
             dialog.Shown+=(s,e)=>input.Focus();
             refresh();
-            return dialog.ShowDialog(this)==DialogResult.OK?input.Text.Trim():null;
+            return await dialog.ShowInside(this,reviseButtons[side])==DialogResult.OK?input.Text.Trim():null;
         }
     }
 

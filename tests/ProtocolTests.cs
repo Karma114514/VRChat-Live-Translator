@@ -27,6 +27,8 @@ internal static class ProtocolTests {
     static int Main(string[] args) {
         // Only used by CheckServerLifetime. The child exits when its parent closes the pipe.
         if(args.Length==1&&args[0]=="--lifetime-probe") {Console.ReadLine();return 0;}
+        string testFolder=Path.Combine(Path.GetTempPath(),"VRCTranslate-tests-"+Guid.NewGuid().ToString("N"));
+        Settings.Folder=testFolder;
         try {
             Run().GetAwaiter().GetResult();
             Console.WriteLine(checks+" checks passed.");
@@ -34,11 +36,37 @@ internal static class ProtocolTests {
         } catch(Exception ex) {
             Console.Error.WriteLine(ex);
             return 1;
+        } finally {
+            try {if(Directory.Exists(testFolder)) Directory.Delete(testFolder,true);}
+            catch(IOException) {}
+            catch(UnauthorizedAccessException) {}
         }
     }
 
     static async Task Run() {
-        var settings=new Settings();
+        var settings=Settings.Load();
+        var setupIds=new[]{"2052","1028","1033","1041","1042","1034","1046","1049","1031","1036"};
+        var codes=new[]{"zh-Hans","zh-Hant","en","ja","ko","es","pt-BR","ru","de","fr"};
+        Check(setupIds.Select(id=>VrLanguage.Program.SetupLanguage(@"C:\Apps\VRC",@"c:\apps\vrc\",id)).SequenceEqual(codes)&&
+            codes.All(InterfaceText.Supported.Contains)&&
+            VrLanguage.Program.SetupLanguage(@"C:\Apps\VRC",@"C:\Other","2052")==""&&
+            VrLanguage.Program.SetupLanguage(@"C:\Apps\VRC",@"C:\Apps\VRC","invalid")=="",
+            "All ten installer languages are suggested only to the installed copy");
+        Check(!File.Exists(Settings.FilePath)&&!settings.InitialSetupSeen&&!settings.VrWorkspaceConfigured&&
+            String.IsNullOrEmpty(settings.DeviceName)&&String.IsNullOrEmpty(settings.VoiceSendOutput)&&
+            String.IsNullOrEmpty(settings.ListenDevice)&&String.IsNullOrEmpty(settings.ListenProcess)&&
+            String.IsNullOrEmpty(settings.TranslationConditions)&&String.IsNullOrEmpty(settings.Premise)&&
+            new[]{settings.Translation,settings.Recognition,settings.Ocr,settings.Speech}.All(x=>
+                String.IsNullOrEmpty(x.EncryptedKey)&&String.IsNullOrEmpty(x.Url)&&String.IsNullOrEmpty(x.Model)),
+            "Fresh profiles include no service credentials, custom conditions, setup state or personal devices");
+        Check(settings.VrOverlayEnabled&&settings.VrConversationHud&&settings.ListenSpeakers&&settings.ListenDisplay=="both"&&
+            settings.TranslateAutomatically&&settings.ScreenshotEnabled&&settings.GlossaryEnabled&&
+            !settings.LocalScreenshotOcr&&!settings.WatchPrintScreen&&!settings.AutoCopy&&!settings.OriginalSpeech&&
+            !settings.VrReplyDirect&&settings.VrReplyOutput=="text"&&!settings.VrCaptureInView,
+            "Core features stay available while experimental OCR and automatic side effects stay opt-in");
+        Check(settings.VrOverlayEnabled&&Json.Read<Settings>("{}").VrOverlayEnabled&&
+            !Json.Read<Settings>("{\"VrOverlayEnabled\":false}").Clone().VrOverlayEnabled,
+            "New profiles enable the SteamVR companion, persisted opt-out survives load and clone");
         Check(!settings.Translation.IsConfigured&&!settings.Ocr.IsConfigured&&!settings.Recognition.IsConfigured&&!settings.Speech.IsConfigured,
             "Fresh settings are provider-neutral");
         settings.Translation=Profile("https://translate.example.invalid/v1/chat/completions","text-model","test-text");
@@ -51,13 +79,15 @@ internal static class ProtocolTests {
             "Four endpoint profiles preserve separate key settings");
         Check(!Json.Write(settings).Contains("\"test-text\""),"Serialized settings do not contain the plaintext key");
         CheckSettingsRecovery();
+        await CheckServiceRoutes();
+        await CheckLiveLanguageSwitch();
         await CheckLanguagePair();
         await CheckVrCapture();
         CheckScreenshotLayout();
         CheckScreenshotArtwork();
         CheckVrScreenshotResultSurface();
         var testContext=SynchronizationContext.Current;
-        try {CheckDesktopScreenshotRegion();CheckReadableCapture();CheckSpeechMode();CheckRecordedOriginal();}
+        try {CheckConcurrentSettings();CheckEmbeddedNavigation();CheckDesktopScreenshotRegion();CheckReadableCapture();CheckSpeechMode();CheckRecordedOriginal();}
         finally {SynchronizationContext.SetSynchronizationContext(testContext);}
         CheckCaptureSceneDismissal();
         CheckMultilingualCaptions();
@@ -76,6 +106,8 @@ internal static class ProtocolTests {
         CheckVrWorkspaceLongText();
         await CheckReplyConditions();
         await CheckGlossary();
+        await CheckIncomingGlossaryIsolation();
+        CheckSpeakerOverlapEvidence();
         await CheckStreamingCancellation(settings);
         await CheckTemporaryConditionsAndRuby();
         await CheckReadingCoverage();
@@ -154,7 +186,17 @@ internal static class ProtocolTests {
                     handler.Rules.Contains("source_matches")&&handler.Rules.Contains("target_language"),
                     "VR reply stays Japanese to Simplified Chinese with listening language "+listen);
             }
+            foreach(var lang in PairLanguage.Available) {
+                settings.ListenSourceLanguage=lang.Code=="en"?"ja":"en";
+                await api.Transcribe(settings,Wave,ui,CancellationToken.None,lang);
+                Check(handler.LanguageHint==lang.Code.Split('-')[0],"Original microphone requests "+lang.Code+" independently of listening");
+            }
+            await api.Transcribe(settings,Wave,ui,CancellationToken.None);
+            Check(handler.LanguageHint==null,"Automatic speech does not inherit the previous lock or listening language");
             settings.Recognition=QuickPresets.DeepSeek(1,"test");
+            Check(Api.FileOnlyRecognition(new EndpointSettings {Url=QuickPresets.DeepSeekRecognition+"/?v=1"})&&
+                !Api.FileOnlyRecognition(new EndpointSettings {Url="https://remote.example.invalid/v1/tools/asr"}),
+                "File-only ASR detection handles manually entered provider URLs without disabling compatible routes");
             Check(await api.Transcribe(settings,Wave,ui,CancellationToken.None,japanese)=="今日一緒に遊ばない？"&&handler.LanguageHint==null,
                 "DeepSeek microphone ASR uses its file-only protocol");
             string tag=null;
@@ -165,6 +207,7 @@ internal static class ProtocolTests {
                 "One ASR request supplies both original text and optional language metadata");
             int calls=handler.Translations;
             var reference=await api.IdentifyAndReference(settings,handler.Transcript,japanese,chinese,ui,CancellationToken.None);
+            Check(handler.Rules.Contains("Style defaults")&&handler.Rules.Contains("VRChat"),"Original-mode reference uses the shared translation defaults");
             Check(reference.Source==japanese&&reference.Text==handler.Translation&&handler.Translations==calls+1&&handler.Recognitions==requests+1,
                 "Shared scripts reuse the reference translation without repeating recognition");
             calls=handler.Translations;
@@ -199,7 +242,7 @@ internal static class ProtocolTests {
         public string Reported="ja";
         public string LanguageHint,Rules,Target="zh-Hans",Transcript="今日一緒に遊ばない？",Translation="今天一起玩吗？";
         public bool SourceMatches=true;
-        public int Translations,Recognitions;
+        public int Translations,Recognitions,ReferenceChecks;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
             string content;
             if(request.Content is MultipartFormDataContent) {
@@ -212,6 +255,7 @@ internal static class ProtocolTests {
                 Translations++;
                 var payload=Json.Read<Dictionary<string,object>>(await request.Content.ReadAsStringAsync());
                 Rules=Json.Str(Json.Obj(((System.Collections.IList)payload["messages"])[0]),"content");
+                if(Rules.Contains("source_matches"))ReferenceChecks++;
                 string reply=Json.Write(new {source_language="ja",source_matches=SourceMatches,target_language=Target,
                     lines=SourceMatches?new[]{Translation}:new string[0]});
                 content=Json.Write(new {choices=new[]{new {finish_reason="stop",message=new {content=reply}}}});
@@ -1133,6 +1177,31 @@ internal static class ProtocolTests {
         return result;
     }
     static void CheckVrInputFocus() {
+        var gate=new VrWristAttention();
+        Check(!gate.Update(0,70,true,false,false)&&!gate.Update(1000,55,true,false,false)&&
+              !gate.Update(1020,8,true,false,false)&&!gate.Update(1100,8,true,false,false)&&
+              !gate.Update(1110,30,true,false,false),"A ray or a passing glance cannot wake the wrist");
+        Check(!gate.Update(1200,20,true,false,false)&&gate.Update(1300,20,true,false,false)&&
+              gate.Update(1600,30,true,false,false)&&gate.Update(1700,40,true,false,false)&&
+              gate.Update(1879,40,true,false,false)&&!gate.Update(1880,40,true,false,false),
+              "Gaze dwell and hysteresis are independent of visual fading");
+        Check(gate.Update(2000,80,true,false,true)&&gate.Update(2020,70,true,true,false)&&
+              gate.Update(3000,80,true,true,false)&&!gate.Update(3001,80,true,false,false),
+              "Recall is immediate and looking away during a press retains only this drag");
+        Check(gate.Update(3200,20,true,false,true)&&!gate.Update(3210,8,false,true,false)&&
+              !gate.Update(3400,8,true,false,false),"Lost tracking cancels capture and requires a fresh glance");
+        var head=VrTransform.At(0,0,0);
+        var edge=VrTransform.At(.25f,0,-.5f);
+        Check(VrWristAttention.Degrees(head,edge,.24f)<20&&VrWristAttention.Degrees(head,edge,.04f)>20&&
+              VrWristAttention.Degrees(head,VrTransform.At(0,0,.5f),.4f)>90,
+              "Nearby corners count, a distant small panel or one behind the player does not");
+        edge.XX=0;edge.ZZ=0;edge.XZ=1;edge.ZX=-1;
+        Check(VrWristAttention.Degrees(head,edge,.24f)>20&&
+              VrWristAttention.Degrees(head,VrTransform.At(.5f,0,-.25f),1)>32,
+              "An edge-on or very close panel cannot consume the peripheral field");
+        Check(VrPanel.HiddenShortcut("record")&&VrPanel.HiddenShortcut("confirm")&&VrPanel.HiddenShortcut("listen")&&
+              !VrPanel.HiddenShortcut("voice")&&!VrPanel.HiddenShortcut("text"),"Hiding only the wrist preserves speech keys but not a stale pointed send");
+
         var focus=new VrInputFocus();
         Check(focus.Update(10,true,false,false),
             "The first ray hit enables SteamVR mouse input without a second frame");
@@ -1579,7 +1648,6 @@ internal static class ProtocolTests {
                 panel.ReviseClick=panel.UndoClick=panel.CopyRomajiClick=panel.SendVoiceClick=i=>{};
                 panel.AutoVoiceClick=()=>{};
                 panel.SaveCaptureCalibration=(id,profile)=>{};
-                panel.SaveCaptureInView=on=>settings.VrCaptureInView=on;
                 panel.TranslateCapture=(request,token)=>Task.FromResult(result);
                 var pages=0;
                 int captionCount=0;
@@ -1711,6 +1779,239 @@ internal static class ProtocolTests {
         }
     }
 
+    sealed class LocalServiceHandler : HttpMessageHandler {
+        internal int Requests;
+        internal Uri Address;
+        internal string Token;
+        internal string Body="{\"data\":[{\"id\":\"alpha\"},{\"id\":\"beta\"},{\"id\":\"alpha\"},{\"id\":42},{}]}";
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            if(request.Method!=HttpMethod.Get||request.Content!=null)throw new InvalidOperationException("Expected a model list GET");
+            Requests++;Address=request.RequestUri;Token=request.Headers.Authorization==null?"":request.Headers.Authorization.Parameter;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(Body)});
+        }
+    }
+    static bool SameJsonValue(object a,object b) {
+        var map=a as IDictionary<string,object>;
+        if(map!=null) {
+            var other=b as IDictionary<string,object>;
+            return other!=null&&map.Count==other.Count&&map.All(p=>other.ContainsKey(p.Key)&&SameJsonValue(p.Value,other[p.Key]));
+        }
+        var list=a as System.Collections.IList;
+        if(list==null)return Object.Equals(a,b);
+        var values=b as System.Collections.IList;
+        return values!=null&&values.Count==list.Count&&Enumerable.Range(0,list.Count).All(i=>SameJsonValue(list[i],values[i]));
+    }
+    static async Task CheckServiceRoutes() {
+        var ui=new InterfaceText("en");
+        string origin="https://gateway.example.invalid";
+        var saved=Profile(origin+"/team/v1/chat/completions","old","dummy-key");
+        string[] endings={"/chat/completions","/audio/transcriptions","/chat/completions","/audio/speech"};
+        for(int i=0;i<4;i++){
+            var address=ServiceRoutes.Complete(origin+"/team/v1/",i);
+            Check(address==origin+"/team/v1"+endings[i]&&ServiceRoutes.Models(address).AbsoluteUri==origin+"/team/v1/models",
+                "Custom endpoint completion and model discovery preserve the base path, service "+i);
+        }
+        string full=origin+"/private/chat/completions?deployment=sample";
+        Check(ServiceRoutes.Complete(full,0)==full&&ServiceRoutes.Models(full)==null&&ServiceRoutes.Models(origin+"/private/chat")==null,
+            "Nonstandard endpoints are left intact and cannot trigger a guessed model request");
+        var pending=new EndpointSettings{Protocol="deepseek-pending"};
+        pending.SetKey("draft-only");
+        Check(ServiceRoutes.CanTestSavedPreset(pending)&&!QuickPresets.CanReuseDeepSeekKey(pending)&&
+            !ServiceRoutes.CanTestSavedPreset(saved)&&!PairServiceChecks.IsAvailable(new Settings{Translation=pending},0),
+            "A skipped key is a draft for explicit verification, never an active or cross-provider credential");
+        var retained=ServiceRoutes.Edit(saved,0,saved.Url,"new","","",false,ui);
+        var changed=ServiceRoutes.Edit(saved,0,"https://other.invalid","other","","",false,ui);
+        Check(retained.EncryptedKey==saved.EncryptedKey&&retained.Model=="new"&&saved.Model=="old"&&
+            changed.EncryptedKey==""&&changed.Url=="https://other.invalid/v1/chat/completions"&&
+            !ServiceRoutes.SameServer(saved.Url,origin+":8443/v1")&&!ServiceRoutes.SameServer(saved.Url,origin+".elsewhere"),
+            "Editing a model keeps its own protected key, a changed host or port never inherits it");
+        Check(ServiceRoutes.Edit(saved,0,saved.Url,"new","","",true,ui).EncryptedKey==""&&
+            ServiceRoutes.Edit(saved,0,saved.Url,"new","","replacement",false,ui).Key()=="replacement",
+            "Explicit credential replacement and removal do not mutate the saved object");
+        bool missing=false;
+        try {ServiceRoutes.Edit(saved,0,saved.Url,"","","",false,ui);}catch(InvalidOperationException){missing=true;}
+        Check(missing,"A custom model must be chosen before save");
+        var config=new Settings {Translation=QuickPresets.DeepSeek(0,"test-only")};
+        var initial=Json.Write(config);
+        var endpoints=Enumerable.Range(1,3).Select(i=>ServiceRoutes.Effective(config,i,"ja")).ToArray();
+        Check(endpoints.Select(x=>x.Url).SequenceEqual(new[]{QuickPresets.DeepSeekRecognition,QuickPresets.DeepSeekOcr,QuickPresets.DeepSeekSpeech})&&
+            endpoints.All(x=>x.EncryptedKey==config.Translation.EncryptedKey),"A single key supplies all three inherited services");
+        Check(SameJsonValue(Json.Read<Dictionary<string,object>>(initial),Json.Read<Dictionary<string,object>>(Json.Write(config))),
+            "Reading inherited routes leaves every setting unchanged regardless of JSON property order");
+        Check(!SameJsonValue(Json.Read<object>("{\"a\":[1,2]}"),Json.Read<object>("{\"a\":[2,1]}")),
+            "Configuration comparisons still detect reordered values within arrays");
+        bool textChanged,inputChanged,voiceChanged;
+        var same=QuickPresets.DeepSeek(0,"test-only");
+        Check(ServiceRoutes.Merge(config,new[]{same,null,null,null},out textChanged,out inputChanged,out voiceChanged)==null&&
+            !textChanged&&!inputChanged&&!voiceChanged,"Re-entering an identical service key does not write a profile or restart listening");
+        var replacement=new[]{QuickPresets.DeepSeek(0,"edit"),QuickPresets.DeepSeek(1,"mic"),
+            QuickPresets.ScreenshotRecognition("image"),QuickPresets.DeepSeek(3,"output")};
+        var merged=ServiceRoutes.Merge(config,replacement,out textChanged,out inputChanged,out voiceChanged);
+        Check(merged!=null&&textChanged&&inputChanged&&voiceChanged&&merged.ExplicitSpeechService&&
+            Enumerable.Range(0,4).All(i=>ServiceRoutes.Same(QuickPresets.Get(merged,i),replacement[i]))&&
+            config.Translation.Key()=="test-only"&&!config.Recognition.IsConfigured&&!config.Speech.IsConfigured&&!config.Ocr.IsConfigured,
+            "Four edits prepare a single snapshot and leave the live services intact before a successful save");
+        var imageOnly=ServiceRoutes.Merge(merged,new EndpointSettings[]{null,null,new EndpointSettings(),null},
+            out textChanged,out inputChanged,out voiceChanged);
+        Check(imageOnly!=null&&!imageOnly.Ocr.IsConfigured&&!textChanged&&!inputChanged&&!voiceChanged&&
+            ServiceRoutes.Same(imageOnly.Translation,merged.Translation)&&ServiceRoutes.Same(imageOnly.Speech,merged.Speech),
+            "Removing only an OCR override preserves active audio and the translation route");
+        var leftMap=new Dictionary<string,VrBinding>{{"record",new VrBinding {Key=4}},{"stop",new VrBinding {Key=7,Partners=new[]{3}}}};
+        var rightMap=leftMap.Reverse().ToDictionary(p=>p.Key,p=>p.Value.Copy());
+        Check(ShortcutPlan.SameMap(leftMap,rightMap),"Shortcut comparison ignores dictionary insertion order");
+        rightMap["stop"].Partners[0]=5;
+        Check(!ShortcutPlan.SameMap(leftMap,rightMap),"A changed chord still refreshes the shortcut list");
+        config.Ocr=retained;config.Recognition=changed;
+        Check(ServiceRoutes.Effective(config,2,null)==retained&&ServiceRoutes.Effective(config,1,null)==changed,
+            "Health checks respect the independent OCR and speech profiles");
+        using(var handler=new LocalServiceHandler())
+        using(var api=new Api(handler)) {
+            var choices=await api.DiscoverModels(saved,ui,CancellationToken.None);
+            Check(handler.Requests==1&&handler.Address.AbsoluteUri==origin+"/team/v1/models"&&handler.Token=="dummy-key"&&
+                choices.SequenceEqual(new[]{"alpha","beta"})&&saved.Model=="old","One explicit GET, duplicate model IDs removed, current model untouched");
+            await api.DiscoverModels(changed,ui,CancellationToken.None);
+            Check(handler.Token==""&&handler.Address.Host=="other.invalid","A different provider receives no previous credentials");
+            handler.Body="{\"error\":\"unavailable\"}";
+            bool rejected=false;
+            try {await api.DiscoverModels(saved,ui,CancellationToken.None);}catch(FormatException){rejected=true;}
+            Check(rejected&&handler.Requests==3,"Malformed model list requires manual selection without retries");
+            int before=handler.Requests;
+            try {await api.DiscoverModels(Profile(full,"manual",""),ui,CancellationToken.None);}catch(InvalidOperationException){}
+            Check(handler.Requests==before,"Unknown model routes do not contact the service");
+        }
+    }
+    sealed class SwitchLanguageHandler : HttpMessageHandler {
+        int n;
+        internal readonly System.Collections.Concurrent.ConcurrentQueue<string> Prompts=new System.Collections.Concurrent.ConcurrentQueue<string>();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) {
+            string raw;
+            if(request.Content is MultipartFormDataContent)
+                raw=Json.Write(new{text="See you at the station at "+Interlocked.Increment(ref n)});
+            else {
+                var prompt=await request.Content.ReadAsStringAsync();
+                Prompts.Enqueue(prompt);
+                raw=Json.Write(new{choices=new[]{new{message=new{content=Json.Write(new{source_matches=true,lines=new[]{"OK"}})}}}});
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(raw)};
+        }
+    }
+    static async Task CheckLiveLanguageSwitch() {
+        var result=new System.Collections.Concurrent.ConcurrentQueue<ListenSession.Line>();
+        var cfg=new Settings {ListenSpeakers=false,Recognition=Profile("http://127.0.0.1:1/asr","test",""),
+            Translation=Profile("http://127.0.0.1:1/mt","test","")};
+        int rate;var input=ListeningFixture(out rate);
+        using(var handler=new SwitchLanguageHandler())
+        using(var api=new Api(handler)) {
+            var session=new ListenSession(cfg,PairLanguage.Get("ja"),new InterfaceText("en"),api,text=>{},result.Enqueue);
+            await session.Run((feed,t)=>{
+                feed(input,input.Length,rate);
+                session.UpdateTarget(PairLanguage.Get("es"));
+                feed(input,input.Length,rate);
+            },null);
+            var finished=result.Where(l=>l.State==ListenSession.LineState.Translated).OrderBy(l=>l.Number).ToArray();
+            Check(finished.Length==2&&finished[0].Target.Code=="ja"&&finished[1].Target.Code=="es"&&
+                result.All(l=>l.Target.Code==(l.Number==1?"ja":"es")),"Changing subtitle language keeps the previous turn and does not restart the listener");
+            Check(handler.Prompts.Count==2&&handler.Prompts.Any(p=>p.Contains("Japanese (ja)"))&&handler.Prompts.Any(p=>p.Contains("Spanish (es)")),
+                "In-flight subtitle labels and outgoing translation requests use the same per-utterance target");
+        }
+    }
+    static void CheckEmbeddedNavigation() {
+        var history=new VrHistory();
+        history.AddResult("hello","hola",false);
+        history.AddResult("sign","cartel",true);
+        var shot=history.Entries.Single(x=>PairWindow.MatchesHistoryFilter(x,2));
+        Check(shot.Screenshot==null&&shot.Source==VrHistorySource.Screenshot&&
+            !PairWindow.MatchesHistoryFilter(shot,1)&&history.Entries.All(x=>PairWindow.MatchesHistoryFilter(x,0)),
+            "A text-only screenshot belongs in screenshots and all, never in conversation");
+        var defaults=DesktopShortcutRules.Read(new Settings());
+        foreach(var key in new[]{DesktopShortcutRules.OpenSettings,DesktopShortcutRules.TranslateNow}){
+            var attempted=(System.Windows.Forms.Keys[])defaults.Clone();
+            attempted[1]=key;
+            Check(PairWindow.SettingsCenter.KeyboardError(attempted,defaults)=="pcKeyReserved"&&
+                PairWindow.SettingsCenter.KeyboardError(attempted,attempted)=="",
+                "New keyboard bindings cannot mask local commands and existing bindings survive: "+key);
+        }
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var config=new Settings {MyLanguage="zh-Hans",OtherLanguage="ja",InterfaceLanguage="en",VrOverlayEnabled=false};
+        using(var api=new Api(new LocalServiceHandler()))
+        using(var main=new PairWindow(config,api,null,value=>{}))
+        using(var center=new PairWindow.SettingsCenter(main,0,null)){
+            var type=center.GetType();
+            main.Controls.Add(center);
+            center.Present();
+            var nav=(System.Windows.Forms.Panel)type.GetField("nav",flags).GetValue(center);
+            var body=(System.Windows.Forms.Panel)type.GetField("body",flags).GetValue(center);
+            var render=type.GetMethod("Render",flags);
+            var advanced=type.GetField("advanced",flags);
+            Check(center.Parent==main&&PairWindow.SettingsCenter.Sections.Length==5&&
+                nav.Controls.Find("nav-4",true).Length==1&&nav.Controls.Find("nav-5",true).Length==0,
+                "Desktop settings stay in the main window with five dedicated sections");
+            Check(body.Controls.Find("interface",true).Length==1&&body.Controls.OfType<System.Windows.Forms.CheckBox>().Count()==0&&
+                body.Controls.Find("automaticCopy",true).Length==0,"General settings do not duplicate translation controls");
+            center.Go(2);render.Invoke(center,null);
+            var key=body.Controls.Find("pad-main",true).Single();
+            var layout=body.Controls.Find("searchBox",true).Single().Parent.Bounds;
+            var keyboardTab=type.GetField("keyboard",flags);
+            keyboardTab.SetValue(center,true);render.Invoke(center,null);
+            Check(body.Controls.Find("searchBox",true).Single().Parent.Bounds==layout,
+                "Device selection keeps shortcut search anchored");
+            keyboardTab.SetValue(center,false);render.Invoke(center,null);
+            key=body.Controls.Find("pad-main",true).Single();
+            int emptied=0,navChanges=0;
+            nav.ControlRemoved+=(s,e)=>navChanges++;
+            body.ControlRemoved+=(s,e)=>{if(body.Controls.Count==0)emptied++;};
+            for(int i=0;i<4;i++) {
+                advanced.SetValue(center,i%2==0);render.Invoke(center,null);
+            }
+            Check(emptied==0&&navChanges==0&&!key.IsDisposed&&body.Controls.Find("pad-main",true).Single()==key,
+                "Ordinary shortcut expansion retains the active row and never empties the page or rebuilds navigation");
+            center.Go(3);render.Invoke(center,null);
+            Check(body.Controls.Find("secret",true).Length==1&&body.Controls.Find("url",true).Length==0&&body.Controls.Find("model",true).Length==0,
+                "Default provider setup only asks for a key");
+            var customPage=type.GetField("custom",flags);
+            customPage.SetValue(center,true);render.Invoke(center,null);
+            Check(Enumerable.Range(0,4).All(i=>body.Controls.Find("routeKey"+i,true).Length==1)&&
+                body.Controls.Find("serviceChecks",true).Length==0&&body.Controls.Find("model",true).Length==0,
+                "All four service keys share one page, with advanced settings kept out of the default flow");
+            customPage.SetValue(center,false);
+            center.Go(4);render.Invoke(center,null);
+            Check(body.Controls.Find("diagnostic-toggle",true).Length==1&&body.Controls.Find("hubFade",true).Length==0,
+                "Desktop SteamVR settings retain diagnostics and leave headset calibration on the wrist");
+        }
+    }
+    static void CheckConcurrentSettings() {
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var s=new Settings {MyLanguage="zh-Hans",OtherLanguage="ja",SpeechLock="ja",ListenSourceLanguage="en",
+            ListenTargetLanguage="ja",ListenMode="vrchat",ListenDisplay="both",VrWorkspaceConfigured=true,VrOverlayEnabled=false};
+        using(var pref=new ListenPreferences(new InterfaceText("en"),s)) {
+            var live=s.Clone();
+            live.ListenDisplay="original";live.ListenSourceLanguage="zh-Hans";live.ListenMode="device";live.ListenDevice="current-device";
+            ((MotionPicker)typeof(ListenPreferences).GetField("targetLanguage",flags).GetValue(pref)).SelectedIndex=2;
+            pref.Write(live);
+            Check(live.ListenTargetLanguage=="en"&&live.ListenSourceLanguage=="zh-Hans"&&live.ListenDisplay=="original"&&
+                live.ListenMode=="device"&&live.ListenDevice=="current-device"&&live.SpeechLock=="ja",
+                "Saving the desktop listening editor preserves concurrent changes made on the wrist");
+        }
+        using(var api=new Api(new FixedVrMicrophoneHandler()))
+        using(var view=new PairWindow(s,api,null,text=>{})) {
+            var panel=(VrPanel)typeof(PairWindow).GetMethod("GetVrPanel",flags).Invoke(view,null);
+            foreach(string code in InterfaceText.Supported) {
+                var labels=new InterfaceText(code);
+                var info=new VrOptions(labels,()=>s,panel);
+                var report=info.DiagnosticReport();
+                Check(info.Status==labels.Get("vrDiagOff")&&report.Contains(labels.Get("vrDiagRay"))&&
+                    report.Contains(labels.Get("voiceSendTitle"))&&report.Contains(labels.Get("vrDiagUnset")),
+                    code+" labels the SteamVR status, controller and services in local diagnostics");
+            }
+            foreach(string field in new[]{"editingDesktopShortcuts","showingOvrShortcut"}) {
+                typeof(PairWindow).GetField(field,flags).SetValue(view,true);
+                Check(!panel.WorkspaceKeysReady&&panel.WorkspaceConversationReady,
+                    "Editing on desktop blocks hand shortcuts without muting captions: "+field);
+                typeof(PairWindow).GetField(field,flags).SetValue(view,false);
+                Check(panel.WorkspaceKeysReady,"Leaving an editor re-arms controller shortcuts");
+            }
+        }
+    }
     static void CheckRecordedOriginal() {
         var cfg=new Settings {MyLanguage="zh-Hans",OtherLanguage="ja",OriginalSpeech=true,InterfaceLanguage="zh-Hans",
             VrOverlayEnabled=false,Recognition=QuickPresets.DeepSeek(1,"dummy"),Translation=Profile("https://translate.example.invalid/v1/chat/completions","mock","dummy")};
@@ -1729,6 +2030,9 @@ internal static class ProtocolTests {
             var history=(VrHistory)typeof(PairWindow).GetField("vrHistory",flags).GetValue(view);
             Check(history.Entries.Count>0&&history.Entries[0].Outgoing==handler.Transcript&&history.Entries[0].Translation==handler.Translation&&
                 !history.Entries[0].Sent&&handler.Recognitions==1,"Manual Japanese recording keeps the original and Chinese reference separate pending confirmation");
+            Check(handler.Rules.Contains("source_matches")&&handler.Rules.Contains("pause")&&
+                !handler.Rules.Contains("including code-switching within a clause")&&!handler.Rules.Contains("The source label guides interpretation"),
+                "Original-speech validation tolerates hesitation without instructing the model to translate mixed clauses");
             var host=(System.Windows.Forms.Panel)typeof(PairWindow).GetField("recordHost",flags).GetValue(view);
             host.PerformLayout();
             Check(host.Controls.Count==2&&host.Controls[0].Width>0&&!host.Controls[0].Bounds.IntersectsWith(host.Controls[1].Bounds),
@@ -1738,8 +2042,12 @@ internal static class ProtocolTests {
             var close=typeof(PairWindow).GetMethod("CloseModes",flags);
             show.Invoke(view,null);
             var menu=(MotionCard)typeof(PairWindow).GetField("modes",flags).GetValue(view);
-            Check(menu.Controls.Count==5&&menu.Controls.Cast<ThemeSwitch>().Count(t=>t.Checked)==2,
+            var modes=menu.Controls.OfType<ThemeSwitch>().Where(t=>t.Name!="desktopAutoVoice").ToArray();
+            Check(modes.Length==5&&modes.Count(t=>t.Checked)==2,
                 "Recording drawer uses theme switches for both groups");
+            Check(menu.Controls["direction"] is PairWindow.IconButton&&menu.Controls["desktopAutoVoice"] is ThemeSwitch&&
+                !menu.Controls["direction"].Bounds.IntersectsWith(modes[0].Bounds),
+                "Recording direction is explicit and session voice output is a separate control");
             close.Invoke(view,new object[]{true});
             Check(menu.IsDisposed,"Recording drawer releases controls on dismissal");
             Action<string,string,string,bool> run=(phrase,reported,locked,valid)=>{
@@ -1763,17 +2071,79 @@ internal static class ProtocolTests {
             run("こんばんは！","jpn","ja",true);
             run("今日は楽しいね","unknown","",true);
             handler.SourceMatches=false;
+            run("了解？","","ja",true);
+            run("了解……","","ja",true);
+            run("本当...？","ja-JP","ja",true);
+            run("你呢？","","ja",false);
+            run("她呢？","ja","ja",false);
+            run("可以吧…","ja","ja",false);
+            run("えっと…また、ね。","","ja",true);
+            run("本当？","ja","ja",true);
+            run("もう少し待って","ja","ja",true);
             run("こんにちは。大家好","ja","ja",false);
             run("また遊ぼう","zh","ja",false);
             run("你们今天好吗？","zh","ja",false);
+            // A forced ASR tag is an input hint, not independent evidence of the spoken language.
+            Action<string,string,string,bool> automatic=(phrase,reported,locked,valid)=>{
+                handler.Transcript=phrase;handler.Reported=reported;
+                cfg.SpeechLock=locked;cfg.ListenSourceLanguage=locked=="ja"?"zh-Hans":"ja";
+                var current=Activator.CreateInstance(sessionType,true);
+                var reply=new VrReplyDraft(5,true,"text");
+                sessionType.GetField("Conversation",flags|BindingFlags.Public).SetValue(current,reply);
+                sessionType.GetField("VrSourceSide",flags|BindingFlags.Public).SetValue(current,0);
+                typeof(PairWindow).GetField("voice",flags).SetValue(view,current);
+                int count=handler.Recognitions,refs=handler.ReferenceChecks;
+                var job=(Task)typeof(PairWindow).GetMethod("ProcessRecordedWave",flags).Invoke(view,new object[]{
+                    current,cfg,Wave,PairLanguage.Get("zh-Hans"),PairLanguage.Get("ja")});
+                clock.Restart();
+                while(!job.IsCompleted&&clock.ElapsedMilliseconds<4000){System.Windows.Forms.Application.DoEvents();Thread.Sleep(2);}
+                Check(job.Status==TaskStatus.RanToCompletion&&handler.Recognitions==count+1&&handler.ReferenceChecks<=refs+1&&
+                    (valid?reply.Verbatim&&reply.Translation==phrase:!reply.Verbatim&&String.IsNullOrEmpty(reply.Translation)),
+                    "Auto draft checks original before submission, including forced tag: "+phrase);
+                if(phrase.Length==0||phrase=="……"){
+                    typeof(PairWindow).GetMethod("CompleteConversationRecording",flags).Invoke(view,new object[]{reply,null});
+                    var timer2=(Stopwatch)typeof(PairWindow).GetField("vrConversationClock",flags).GetValue(view);
+                    Check(reply.Stage==VrReplyStage.Failed&&reply.Unclear&&reply.Expires-timer2.ElapsedMilliseconds<=1400&&
+                        handler.ReferenceChecks==refs&&!reply.TextSubmitted&&!reply.VoiceStarted&&
+                        ((string)typeof(PairWindow).GetField("speechTrace",flags).GetValue(view)).Contains(" · empty"),
+                        "An empty original does not stall the next automatic recording for nine seconds");
+                }
+                typeof(PairWindow).GetMethod("CompleteVoiceSession",flags).Invoke(view,new[]{current});
+            };
+            automatic("本当？","ja","ja",false);
+            automatic("我先回家休息一下","ja","ja",false);
+            automatic("我先去洗澡","","ja",false);
+            automatic("明天一起去吃饭","zh","ja",false);
+            automatic("東京","","zh-Hans",false);
+            handler.SourceMatches=true;
+            // A file-only recognizer has no independent language tag. Even a positive
+            // source_matches from the reference service must not override obvious script conflicts.
+            automatic("他还没买车。","","ja",false);
+            automatic("你先走。","","ja",false);
+            automatic("不過她已經到了。","ja","ja",false);
+            automatic("可以啊。","","ja",false);
+            automatic("大丈夫…ありがとう。","jpn-JP","ja",true);
+            automatic("大丈夫！","ja","ja",true);
+            automatic("","","ja",false);
+            automatic("……","","ja",false);
+            run("彼は没頭している","ja","ja",true);
+            automatic("今日も楽しかった","ja","ja",true);
             handler.SourceMatches=true;handler.Target="en";
             run("今から行くよ","zh","ja",false);
+            run("待合室前集合。","","ja",true);
+            run("今日、VRChatで…","ja","ja",true);
+            run("えーと…出口で","cmn","ja",false);
+            automatic("駅前集合。","","ja",false);
+            handler.SourceMatches=false;
+            run("待合室前解散。","","ja",false);
+            handler.SourceMatches=true;handler.Target="zh-Hans";
+            run("あの……もう、いい。","jpn_JP","ja",true);
             foreach(string code in InterfaceText.Supported) {
                 cfg.InterfaceLanguage=code;
                 using(var window=new PairWindow(cfg,api,null,t=>{})) {
                     show.Invoke(window,null);
                     var card=(MotionCard)typeof(PairWindow).GetField("modes",flags).GetValue(window);
-                    Check(card.Controls.Cast<ThemeSwitch>().All(c=>c.Right<=card.Width&&c.Bottom<=card.Height&&
+                    Check(card.Controls.OfType<ThemeSwitch>().Count()==6&&card.Controls.OfType<ThemeSwitch>().All(c=>c.Right<=card.Width&&c.Bottom<=card.Height&&
                         c.GetPreferredSize(Size.Empty).Width<=c.Width),code+" recording switches fit without clipping");
                 }
             }
@@ -1787,6 +2157,20 @@ internal static class ProtocolTests {
         Check(config.Clone().SpeechLock=="ja"&&config.Clone().OriginalSpeech,"Speech lock survives swapping or replacing the other language");
         SpeechMode.Normalize(config,en,zh);
         Check(config.SpeechLock==""&&!new Settings().OriginalSpeech,"Replacing a locked language clears it and older profiles translate by default");
+        var tags=new[]{"zho","eng","jpn","kor","spa","cmn","por","rus","deu","fra"};
+        var locales=new[]{"zh-Hans","en","ja","ko","es","zh-Hant","pt-BR","ru","de","fr"};
+        for(int i=0;i<locales.Length;i++){
+            var source=PairLanguage.Get(locales[i]);
+            Check(SpeechMode.Matches(source,tags[i])&&!SpeechMode.Matches(source,locales[i]=="ja"?"eng":"jpn"),
+                "A standard three-letter ASR tag matches only the intended language family: "+locales[i]);
+        }
+        Check(SpeechMode.Matches(PairLanguage.Get("zh-Hant"),"Chinese")&&SpeechMode.Matches(PairLanguage.Get("pt-BR"),"Portuguese"),
+            "A language name without a region is accepted for the selected regional variant");
+        Check(SpeechMode.Resolve("你來了嗎？","zh",zh,ja,zh.Code,out reject)==zh&&!reject&&
+            SpeechMode.Resolve("你想去吗？","cmn",zh,ja,zh.Code,out reject)==zh&&!reject,
+            "Japanese exclusions do not block Chinese when Chinese is selected");
+        Check(SpeechMode.Resolve("我慢。","",ja,zh,"ja",out reject)==null&&!reject,
+            "A shared Japanese kanji compound still goes through validation");
         Check(SpeechMode.Resolve("もう少しここにいたいな。","",ja,zh,"",out reject)==ja&&!reject,"Unambiguous kana speech keeps original wording");
         SpeechMode.Resolve("今天一起玩吗？","zh",ja,zh,"ja",out reject);
         Check(reject,"Lock mismatch blocks original submission");
@@ -1803,6 +2187,11 @@ internal static class ProtocolTests {
             string sample=lang.Code=="ko"?"안녕하세요":lang==ja?"こんばんは":lang.Code=="ru"?"Доброе утро":
                 lang.Code.StartsWith("zh-")?"今天出去玩":lang.Code=="es"?"Buenos días":lang.Code=="de"?"Guten Morgen":
                 lang.Code=="pt-BR"?"Bom dia":lang==en?"Good morning":"Bonjour";
+            string paused="… "+sample+" …";
+            Check(SpeechMode.Resolve(paused,lang.Code,lang,other,lang.Code,out reject)==lang&&!reject,
+                "A pause keeps the locked source language: "+lang.Code);
+            SpeechMode.Resolve(paused,lang.Code,lang,other,other.Code,out reject);
+            Check(reject,"A paused utterance cannot bypass a conflicting lock: "+lang.Code);
             Check(SpeechMode.Resolve(sample,lang.Code,lang,other,"",out reject)==lang&&!reject,
                 "ASR metadata routing "+lang.Code);
         }
@@ -1907,6 +2296,7 @@ internal static class ProtocolTests {
                 var tools=win.Controls.OfType<System.Windows.Forms.Panel>().Single().Controls.Cast<System.Windows.Forms.Control>().ToArray();
                 Check(tools.Length==4&&tools.All(a=>a.Dock==System.Windows.Forms.DockStyle.None&&tools.All(b=>b==a||!b.Bounds.IntersectsWith(a.Bounds))),code+" toolbar has four independent hit targets");
                 var strip=tools[0].Parent;
+                CheckTransparentTools((System.Windows.Forms.Panel)strip,code);
                 Check(tools.All(t=>t is PairWindow.IconButton&&strip.Region.IsVisible(t.Left+t.Width/2,t.Top+t.Height/2))&&
                     !strip.Region.IsVisible(tools[0].Right+1,tools[0].Top+5)&&
                     !win.Region.IsVisible(strip.Left+tools[0].Right+1,strip.Top+5),code+" exposed gaps between rounded capture buttons");
@@ -1919,6 +2309,68 @@ internal static class ProtocolTests {
         }
     }
 
+    static void CheckTransparentTools(System.Windows.Forms.Panel strip,string code) {
+        var original=DesktopTheme.Current;
+        var tools=strip.Controls.Cast<CaptureTool>().ToArray();
+        var baseBounds=tools.Select(t=>t.Bounds).ToArray();
+        string output=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
+        int scenes=0;
+        try {
+            foreach(string id in DesktopTheme.Choices) {
+                DesktopTheme.Current=DesktopTheme.FromId(id);
+                foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f}) {
+                    float factor=scale*35/baseBounds[0].Height;
+                    for(int i=0;i<tools.Length;i++) {
+                        var r=baseBounds[i];
+                        tools[i].Bounds=Rectangle.Round(new RectangleF(r.X*factor,r.Y*factor,r.Width*factor,r.Height*factor));
+                    }
+                    int width=tools.Last().Right+10,height=tools[0].Bottom+10;
+                    using(var source=new Bitmap(width,height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                    using(var composed=new Bitmap(width*3,height*5))
+                    using(var view=Graphics.FromImage(composed)) {
+                        for(int state=0;state<3;state++) {
+                            using(var g=Graphics.FromImage(source))
+                                CaptureToolbar.PaintTools(g,strip,scale,state>0?tools[0]:null,state==2?tools[0]:null,null);
+                            for(int i=0;i<tools.Length;i++) {
+                                var tool=tools[i];
+                                int partial=0;
+                                for(int y=tool.Top;y<tool.Top+10*scale;y++)
+                                    for(int x=tool.Left;x<tool.Left+10*scale;x++) {
+                                        var p=source.GetPixel(x,y);
+                                        if(p.A>0&&p.A<255)partial++;
+                                    }
+                                if(partial<5||source.GetPixel(tool.Left,tool.Top).A!=0||
+                                    source.GetPixel(tool.Right+1,tool.Top+10).A!=0||
+                                    source.GetPixel(tool.Left+tool.Width/2,tool.Top+tool.Height/2).A!=255)
+                                    throw new InvalidOperationException("Tool alpha "+code+" "+id+" "+scale+" "+i+" "+partial);
+                            }
+                            for(int bg=0;bg<5;bg++) {
+                                var rect=new Rectangle(width*state,height*bg,width,height);
+                                if(bg<3)view.FillRectangle(bg==0?Brushes.Black:bg==1?Brushes.White:Brushes.Gray,rect);
+                                else if(bg==3)using(var pattern=new System.Drawing.Drawing2D.HatchBrush(
+                                    System.Drawing.Drawing2D.HatchStyle.Weave,Color.DarkCyan,Color.Wheat))view.FillRectangle(pattern,rect);
+                                else {
+                                    view.FillRectangle(Brushes.Black,rect);
+                                    view.DrawString(String.Concat(Enumerable.Repeat("Aa耳VR ",50)),tools[0].Font,Brushes.White,rect);
+                                }
+                                int gap=rect.X+tools[0].Right+1,y=rect.Y+tools[0].Top+6;
+                                var before=composed.GetPixel(gap,y);
+                                view.DrawImageUnscaled(source,rect.Location);
+                                if(composed.GetPixel(gap,y)!=before)throw new Exception("Non-transparent gap");
+                                scenes++;
+                            }
+                        }
+                        if(code=="zh-Hans"&&scale==1&&!String.IsNullOrWhiteSpace(output))
+                            composed.Save(Path.Combine(output,"toolbar-"+id+".png"),System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+            }
+        } finally {
+            for(int i=0;i<tools.Length;i++)tools[i].Bounds=baseBounds[i];
+            DesktopTheme.Current=original;
+        }
+        Check(scenes==225,code+" toolbar edges, gaps and button centers over 225 DPI/theme/background/state composites");
+    }
     static void CheckDesktopScreenshotRegion() {
         var screen=new Rectangle(-1920,0,1920,1040);
         var small=new Rectangle(-1520,18,90,80);
@@ -1993,7 +2445,7 @@ internal static class ProtocolTests {
             Check(panel.SceneClick(new VrEvent{Type=302,Cursor=1,Device=6,Button=1})==0,"Shared cursor IDs cannot cross devices");
 
             g.Clear(Color.FromArgb(32,123,77));
-            var input=new VrCaptureInput(VrCaptureInput.Freeze(image),new PointF(.5f,.5f));
+            var input=new VrCaptureInput(VrCaptureInput.Freeze(image),new PointF(.5f,.5f),VrTransform.At(0,0,0),fullTools);
             var result=new VrCaptureResult(new[]{
                 new VrCaptureBlock("Original","译文",box:new[]{400,380,600,620})
             },"简体中文","",input);
@@ -2023,7 +2475,6 @@ internal static class ProtocolTests {
             var buttonRect=typeof(VrPanel).GetMethod("CaptureAction",fields);
             var next=typeof(VrPanel).GetField("nextCapturePartial",fields);
             var isOriginal=typeof(VrPanel).GetField("captureImageOriginal",fields);
-            panel.SaveCaptureInView=value=>settings.VrCaptureInView=value;
             string sent=null;panel.ScreenshotAction=(text,submit)=>{if(submit)sent=text;return "";};
             var send=(Rectangle)buttonRect.Invoke(panel,new object[]{6});
             var sendHit=hit.Invoke(panel,new object[]{new Point(send.Left+8,send.Top+8)});
@@ -2041,6 +2492,13 @@ internal static class ProtocolTests {
                         new VrEvent{Type=kind,Button=1,X=x,Y=VrPanel.Height-35,Device=5,Cursor=2},state,VrTransform.At(0,0,0),100L,false,true});
                 };
                 press(742);
+                Check(receiver.Available==0,"A sleeping wrist discards even a stale interactive click");
+                typeof(VrPanel).GetField("pointerEnabled",fields).SetValue(panel,true);
+                typeof(VrPanel).GetField("pointerSince",fields).SetValue(panel,101L);
+                press(742);
+                Check(receiver.Available==0,"A queued click from before re-focus cannot submit an image");
+                typeof(VrPanel).GetField("pointerSince",fields).SetValue(panel,95L);
+                press(742);
                 Check(ReadChatboxPacket(receiver)=="译文","Wrist down/up sends translation by OSC to isolated port");
                 press(520);press(742);
                 Check(ReadChatboxPacket(receiver)=="Original","Wrist down/up sends selected original through OSC");
@@ -2056,16 +2514,33 @@ internal static class ProtocolTests {
             Check(!((Rectangle)buttonRect.Invoke(panel,new object[]{5})).IntersectsWith(
                 (Rectangle)typeof(VrPanel).GetField("hideButton",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null)),
                 "The in-view switch does not share any hit area with the close button");
+            Check((int)hit.Invoke(panel,new object[]{point})!=65,"History cannot resurrect an old world-space placement");
+            var pendingScene=typeof(VrPanel).GetField("scenePublishPending",fields);
+            var observing=typeof(VrPanel).GetProperty("WatchCaptureMovement",fields);
+            next.SetValue(panel,true);
             int action=(int)hit.Invoke(panel,new object[]{point});
-            Check(action==65,"The persistent in-view switch is hit-testable on screenshot results");
-            click.Invoke(panel,new object[]{action});
-            Check(settings.VrCaptureInView&&Json.Read<Settings>(Json.Write(settings)).VrCaptureInView&&
-                !Json.Read<Settings>("{}").VrCaptureInView,"In-view display is opt-in and its preference survives a restart");
-            click.Invoke(panel,new object[]{action});
-            Check(!settings.VrCaptureInView,"Turning off in-view display persists immediately");
+            Check(action==65,"Live screenshot has a temporary scene switch");
+            foreach(bool preference in new[]{false,true}) {
+                settings.VrCaptureInView=preference;
+                pendingScene.SetValue(panel,true);
+                Check(panel.SceneRequested&&(bool)observing.GetValue(panel,null),"Manual scenes still observe motion, independent of the next capture default");
+                click.Invoke(panel,new object[]{action});
+                Check(!panel.SceneRequested&&!(bool)observing.GetValue(panel,null)&&settings.VrCaptureInView==preference,
+                    "Hiding a pending screenshot releases motion input without changing the saved preference");
+                click.Invoke(panel,new object[]{action});
+                Check(!panel.SceneRequested&&settings.VrCaptureInView==preference,"No SteamVR session cannot arm an invisible switch or change the default");
+            }
+            pendingScene.SetValue(panel,true);
+            typeof(VrPanel).GetField("sceneRequestedAt",fields).SetValue(panel,20L);
+            typeof(VrPanel).GetMethod("UpdateCaptureScene",fields).Invoke(panel,new object[]{2050L,false});
+            Check(!panel.SceneRequested&&(int)hit.Invoke(panel,new object[]{point})==action&&settings.VrCaptureInView,
+                "A stalled scene check releases the temporary switch and keeps the wrist image and next-shot default");
+            Check(Json.Read<Settings>(Json.Write(settings)).VrCaptureInView&&!Json.Read<Settings>("{}").VrCaptureInView,
+                "In-view display is opt-in and the selected default survives a restart");
             typeof(VrPanel).GetField("calibrationRequired",fields).SetValue(panel,true);
             Check((int)hit.Invoke(panel,new object[]{point})!=action,"Viewfinder calibration does not change in-view result preferences");
             typeof(VrPanel).GetField("calibrationRequired",fields).SetValue(panel,false);
+            next.SetValue(panel,null);
             var area=(Rectangle)buttonRect.Invoke(panel,new object[]{1});
             foreach(bool original in new[]{true,false}) {
                 click.Invoke(panel,new[]{hit.Invoke(panel,new object[]{new Point(area.X+15,area.Y+15)})});
@@ -2689,7 +3164,83 @@ internal static class ProtocolTests {
             }
         }
     }
+    static void CheckKeyPlans() {
+        var old=VrWorkspaceRules.Defaults();
+        Check(VrWorkspaceRules.Linked(old,false)&&!old.ContainsKey("stop")&&VrWorkspaceRules.Binding(old,"stop").Key==4,
+            "Legacy profile inherits the start key for stop without rewriting the profile");
+        var proposal=ShortcutPlan.Propose(old,"main",new VrBinding{Key=0,Gesture=0},true);
+        Check(proposal.Save==null&&proposal.Other=="redo"&&(proposal.Overlap&VrWorkspacePhase.Review)!=0&&proposal.Replace==null&&
+            proposal.Exchange!=null&&VrWorkspaceRules.Ready(proposal.Exchange)&&old["redo"].Key==0,
+            "An X double-press conflicts at review, allows atomic swap, never drops required redo");
+        var swapped=proposal.Exchange;
+        Check(VrWorkspaceRules.Main.All(k=>swapped[k].Key==0)&&swapped["redo"].Key==4&&
+            !Object.ReferenceEquals(swapped["confirm"],swapped["record"]),"Main swap updates all three commands independently");
+        var input=new VrWorkspaceInput();var samples=new VrWorkspaceSample[12];long t=100;
+        Func<VrWorkspacePhase,int,bool,string> step=(phase,key,down)=>{samples[key].Click=down;return input.Read(swapped,samples,t+=55,phase);};
+        foreach(var pair in new[]{new {stage=VrWorkspacePhase.Idle,name="record"},new {stage=VrWorkspacePhase.Recording,name="stop"},
+            new {stage=VrWorkspacePhase.Working,name=(string)null},new {stage=VrWorkspacePhase.Review,name="confirm"},
+            new {stage=VrWorkspacePhase.Retry,name="confirm"}}) {
+            Check(step(pair.stage,0,true)==null&&step(pair.stage,0,false)==null&&step(pair.stage,0,true)==null&&
+                step(pair.stage,0,false)==null&&step(pair.stage,0,true)==pair.name,"Shared X requires fresh presses in "+pair.stage);
+        }
+        var split=ShortcutPlan.Propose(swapped,"stop",new VrBinding{Key=2,Gesture=1},false).Save;
+        Check(split!=null&&split["stop"].Key==2&&!VrWorkspaceRules.Linked(split,false)&&!VrWorkspaceRules.Linked(swapped,true),
+            "Advanced stop can differ from record, and split mode survives identical key assignments");
+        var reused=ShortcutPlan.Propose(swapped,"full",new VrBinding{Key=4,IdleOnly=true},true);
+        Check(reused.Save!=null&&ShortcutPlan.Propose(swapped,"full",new VrBinding{Key=4},true).Save==null,
+            "Only explicit idle scope allows full screenshot and redo to share a gesture");
+        var shared=reused.Save;input.Reset();
+        Func<VrWorkspacePhase,string> press=phase=>{
+            var results=new[]{false,true,false,true,false}.Select(d=>{samples[4].Click=d;return input.Read(shared,samples,t+=60,phase);});
+            return results.SingleOrDefault(v=>v!=null);
+        };
+        Check(press(VrWorkspacePhase.Idle)=="full"&&press(VrWorkspacePhase.Review)=="redo"&&press(VrWorkspacePhase.Working)==null,
+            "Idle reuse delivers exactly one phase-specific action");
+        var replacement=ShortcutPlan.Propose(shared,"region",new VrBinding{Key=4,IdleOnly=true},true);
+        Check(replacement.Save==null&&replacement.Replace!=null&&!replacement.Replace.ContainsKey("full")&&replacement.Replace.ContainsKey("redo"),
+            "Explicit replacement affects only one optional shortcut");
+        Check(ShortcutPlan.Propose(shared,"main",new VrBinding{Key=4},true).Multiple&&
+            ShortcutPlan.Propose(shared,"main",new VrBinding{Key=4},true).Exchange==null,"A swap conflicting with a third binding is never proposed");
+        var roundTrip=new Settings{VrBindings=shared,VrSeparateReplyKeys=true}.Clone();
+        Check(roundTrip.VrSeparateReplyKeys&&roundTrip.VrBindings["full"].IdleOnly&&roundTrip.VrBindings["stop"].Key==0,
+            "Independent reply bindings and their limits survive serialization");
+        var onReview=new Dictionary<string,VrBinding>{{"confirm",new VrBinding{Key=0,Gesture=13,Partners=new[]{1}}}};
+        input.Reset();samples[0].Click=true;samples[1].Click=false;
+        input.Read(onReview,samples,t+=20,VrWorkspacePhase.Working);
+        input.Read(onReview,samples,t+=20,VrWorkspacePhase.Review);
+        samples[1].Click=true;
+        Check(input.Read(onReview,samples,t+=20,VrWorkspacePhase.Review)==null,
+            "Carrying one button from a previous phase cannot complete a send chord");
+        samples[0].Click=samples[1].Click=false;input.Read(onReview,samples,t+=20,VrWorkspacePhase.Review);
+        samples[0].Click=samples[1].Click=true;
+        Check(input.Read(onReview,samples,t+=20,VrWorkspacePhase.Review)=="confirm",
+            "A new chord works after both buttons have been released");
+        var legacy=VrWorkspaceRules.Defaults();
+        legacy["record"]=new VrBinding{Key=0,Gesture=0};
+        var link=ShortcutPlan.Propose(legacy,"main",legacy["record"],false);
+        Check(VrWorkspaceRules.Ready(legacy)&&!VrWorkspaceRules.Linked(legacy,false)&&
+            VrWorkspaceRules.Binding(legacy,"stop").Same(legacy["record"])&&!legacy.ContainsKey("stop"),
+            "An older split profile can start, stop and redo on X without being rewritten");
+        Check(link.Exchange!=null&&link.ExchangedBinding.Same(legacy["confirm"])&&link.Exchange["redo"].Key==4&&VrWorkspaceRules.Main.All(id=>link.Exchange[id].Key==0)&&
+            VrWorkspaceRules.Linked(link.Exchange,false)&&legacy["confirm"].Key==4&&legacy["redo"].Key==0,
+            "Linking X swaps redo with the old confirm gesture, even when recording was already X");
+        var recorder=new ShortcutCapture();
+        Func<int,int[],VrBinding> sample=(at,keys)=>{
+            var buttons=new VrWorkspaceSample[12];foreach(int k in keys)buttons[k].Click=true;
+            return recorder.Read(buttons,at);
+        };
+        var off=new int[0];
+        Action start=()=>{recorder.Reset();sample(0,new[]{7});sample(65,off);sample(190,off);};
+        start();sample(260,new[]{0});sample(325,off);
+        Check(sample(410,new[]{0}).Gesture==0,"Capture ignores the pointing trigger that opened the editor and detects a fresh double press");
+        start();sample(260,new[]{3});sample(310,off);
+        Check(sample(605,off).Gesture==2,"A captured single press waits for its second edge");
+        start();sample(260,new[]{4});Check(sample(760,off).Gesture==3,"Capture recognizes long hold");
+        start();sample(260,new[]{4});sample(310,new[]{4,6});
+        Check(sample(400,off).Keys.SequenceEqual(new[]{4,6}),"Manual and recorded chords share the same representation");
+    }
     static void CheckVrWorkspace() {
+        CheckKeyPlans();
         var bindings=VrWorkspaceRules.Defaults();
         Check(VrWorkspaceRules.Ready(bindings)&&bindings["record"].Key==bindings["confirm"].Key&&
             VrWorkspaceRules.Conflict(bindings,"confirm",bindings["confirm"])==null,
@@ -2881,7 +3432,7 @@ internal static class ProtocolTests {
             draw();
             Check(panel.WorkspacePageOpen&&panel.WorkspaceTestDrawer.IsEmpty,
                 "Dismissing the drawer does not also close the settings view");
-            Check(click(748,299),"The saved microphone opens a drawer in General");
+            Check(click(748,197),"The saved microphone opens a drawer in General");
             draw();list=panel.WorkspaceTestDrawer;
             string folder=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
             if(!String.IsNullOrWhiteSpace(folder)) {
@@ -2893,12 +3444,12 @@ internal static class ProtocolTests {
             int pageStart=(list.Height-18-42)/43;
             Check(click(list.Left+22,list.Top+22)&&config.DeviceId==10+pageStart,
                 "Selecting from a later microphone page changes the device");
-            draw();click(748,299);draw();list=panel.WorkspaceTestDrawer;
+            draw();click(748,197);draw();list=panel.WorkspaceTestDrawer;
             microphones.Clear();
             int saved=config.DeviceId;
             click(list.Left+22,list.Top+22);
             Check(config.DeviceId==saved,"Unplugging a microphone before selection preserves the previous setting");
-            draw();click(748,299);draw();
+            draw();click(748,197);draw();
             Check(!panel.WorkspaceTestDrawer.IsEmpty&&click(60,503),"An empty device drawer remains dismissible");
             draw();
             Check(click(83,157),"The listening settings can reopen after an empty drawer");
@@ -2910,26 +3461,65 @@ internal static class ProtocolTests {
             Check(click(list.Left+25,list.Top+65)&&config.ListenSourceLanguage!="",
                 "Picking a recognition language updates the preferences");
             draw();
-            Check(click(752,275),"The listening page opens a caption mode drawer instead of cycling blindly");
-            draw();list=panel.WorkspaceTestDrawer;
-            Check(click(list.Left+25,list.Top+108)&&config.ListenDisplay=="original",
-                "The direct original-text option updates the shared listen display");
+            Check(click(764,218)&&config.VrConversationHud,"Re-enabling subtitles restores the display controls");
+            draw();
+            Check(click(780,275)&&config.VrCaptionHold==8&&config.ListenDisplay=="both","Hold adjusts here without duplicating the wrist display choice");
             draw();
             Check(click(81,208),"The screenshot options tab remains reachable");
             draw();
-            Check(click(760,164),"The screenshot countdown uses its own drawer");
-            draw();list=panel.WorkspaceTestDrawer;
-            Check(click(list.Left+25,list.Top+65)&&config.VrScreenshotCountdown==1,"Selecting a one-second countdown saves one second");
+            Check(click(640,164)&&config.VrScreenshotCountdown==1,"The one-second segment saves in one click");
             draw();
             Check(click(765,220)&&config.VrCaptureInView,"The screenshot view toggle applies without creating a drawer");
+            draw();Check(!click(700,342)&&!click(700,401),"No shortcut detours in screenshot options");
             draw();
             Check(!config.VrPanelGazeFade&&click(83,318),"The appearance page opens with the saved toggle state");
             draw();
             Check(click(768,221)&&config.VrPanelGazeFade,"The appearance switch works after switching pages");
             draw();
-            Check(click(770,165),"The wrist panel size opens a drawer");
+            Check(click(686,165)&&config.VrPanelScale==105,"The wrist panel size retains its five percent step");
+            draw();Check(click(830,165)&&config.VrPanelScale==100,"The reset button changes only scale");
+            draw();Check(click(614,165)&&config.VrPanelScale==150,"Tapping the size rail commits the selected value");
+            draw();Check(click(83,261),"The shared VR shortcut list opens");
+            draw();Check(click(566,156)&&panel.LearningKeys&&!panel.WorkspaceKeysReady,"The main key starts capture and inhibits live actions");
+            draw();Check(click(767,118)&&!panel.LearningKeys,"Manual mode ends capture");
+            draw();Check(click(764,164),"Controller picker opens at the binding");
             draw();list=panel.WorkspaceTestDrawer;
-            Check(click(list.Left+25,list.Top+108)&&config.VrPanelScale==125,"Changing the wrist panel size persists its percentage");
+            Check(click(list.Left+23,list.Top+26),"Choose X");
+            draw();Check(click(760,505)&&panel.GetWorkspaceBinding("confirm").Key==0&&panel.GetWorkspaceBinding("redo").Key==4,
+                "One explicit exchange commits the grouped assignment and its displaced shortcut");
+            draw();Check(click(520,104),"Open advanced bindings");draw();
+            Check(click(781,161)&&!panel.ReplyKeysLinked,"The wrist can split the primary key without losing its assignments");
+            draw();Check(click(788,104),"Reset confirmation opens");draw();Check(click(238,209)&&!panel.ReplyKeysLinked,"Cancelling reset preserves the current bindings");
+            var all=panel.KeyActions(false);
+            Check(all.Distinct().Count()==VrWorkspaceRules.Actions.Length&&VrWorkspaceRules.Actions.All(k=>all.Contains(k))&&
+                Array.IndexOf(all,"mode")==Array.IndexOf(all,"listen")+1,"Advanced shortcut groups expose each action once");
+            config.VrBindings=VrWorkspaceRules.Defaults();config.VrBindings["record"]=new VrBinding {Key=0,Gesture=0};
+            config.VrSeparateReplyKeys=false;
+            draw();Check(click(781,161)&&!panel.ReplyKeysLinked&&config.VrBindings["confirm"].Key==4,
+                "Opening the link editor leaves a split legacy profile intact");
+            draw();Check(click(760,505)&&panel.ReplyKeysLinked&&config.VrBindings["redo"].Key==4&&config.VrBindings["confirm"].Key==0,
+                "The wrist offers and commits the phase-specific exchange for an older X / L3 / X profile");
+            Check(panel.ExtraReplyAction(new VrOverlayFrame{ReplyRecording=true})=="stop"&&
+                panel.ExtraReplyAction(new VrOverlayFrame{ReplyRecording=true,ReplyRevising=true})=="revise"&&
+                panel.ExtraReplyAction(new VrOverlayFrame{ReplyFailed=true,ReplyRestart=true})=="confirm"&&
+                panel.ExtraReplyAction(new VrOverlayFrame{ReplyFailed=true})=="redo"&&
+                panel.ExtraReplyAction(new VrOverlayFrame{ReplyTicket=5})==""&&
+                panel.ExtraReplyAction(new VrOverlayFrame())=="",
+                "Recording, editing and rerecording show the active action without adding a send cue while processing");
+            config.VrSeparateReplyKeys=true;
+            Check(panel.ExtraReplyAction(new VrOverlayFrame{ReplyFailed=true,ReplyRestart=true})=="redo",
+                "An independent confirmation key is not advertised as the rerecord key");
+            config.VrSeparateReplyKeys=false;
+            draw();Check(click(563,217)&&panel.LearningKeys&&panel.WristEditing,"Start entering a shortcut before losing the headset");
+            panel.Stop();
+            Check(!panel.LearningKeys&&!panel.WristEditing&&panel.WorkspaceKeysReady&&panel.ReplyKeysLinked&&config.VrBindings["confirm"].Key==0,
+                "Disconnect releases the desktop editor and drops incomplete input without changing saved keys");
+            var testDraft=new VrCaptionProfile {Horizontal=-14,Opacity=50};
+            typeof(VrPanel).GetField("workspaceCaptionDraft",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(panel,testDraft);
+            draw();Check(click(557,158)&&testDraft.Horizontal==0,"The middle of the horizontal calibration rail is zero");
+            draw();Check(click(641,158)&&testDraft.Horizontal==25,"The full horizontal limit is reachable");
+            draw();Check(click(808,375)&&testDraft.Opacity==100&&testDraft.Horizontal==25,"Calibration resets only its own row");
+            draw();Check(click(91,502)&&(config.VrCaptionPosition==null||config.VrCaptionPosition.Horizontal!=25),"Dismissed calibration never edits the saved profile");
         }
         var symmetric=new VrCaptureGeometry(VrTransform.At(0,0,0),-1,1,-.8f,1);
         var profile=new VrCaptionProfile();
@@ -3117,6 +3707,30 @@ internal static class ProtocolTests {
                     for(int tab=0;tab<5;tab++){
                         view="settings-"+tab;set(panel,"workspaceTab",tab);panel.DrawFrame(frame);
                     }
+                    set(panel,"workspaceTab",3);
+                    string dir=Environment.GetEnvironmentVariable("VRC_WORKSPACE_RENDERS");
+                    Action<string> keyView=name=>{
+                        view=name;
+                        var image=panel.DrawFrame(frame);
+                        if(code=="zh-Hans"&&!String.IsNullOrWhiteSpace(dir))
+                            image.Save(Path.Combine(dir,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+                    };
+                    keyView("wrist-stress");
+                    config.VrBindings.Remove("conversation");
+                    keyView("wrist-keys");
+                    set(panel,"keyAdvanced",true);
+                    set(panel,"keyOffset",5);keyView("wrist-advanced");
+                    set(panel,"keyOffset",10);keyView("wrist-more");
+                    set(panel,"workspaceEditAction","main");set(panel,"workspaceBinding",new VrBinding{Key=0,Gesture=0});
+                    set(panel,"keyListen",true);keyView("wrist-learn");
+                    set(panel,"keyListen",false);set(panel,"keyManual",true);
+                    config.VrBindings["record"]=new VrBinding {Key=0,Gesture=0};
+                    keyView("wrist-exchange");config.VrBindings=VrWorkspaceRules.Defaults();
+                    set(panel,"workspaceEditAction","region");
+                    set(panel,"workspaceBinding",new VrBinding{Key=6,Gesture=7,Threshold=65});keyView("wrist-strength");
+                    set(panel,"workspaceBinding",new VrBinding{Key=0,Gesture=13,Partners=new[]{6,7,8,9}});keyView("wrist-chord");
+                    set(panel,"workspaceEditAction",null);set(panel,"workspaceBinding",null);
+                    set(panel,"keyResetPrompt",true);keyView("wrist-reset");set(panel,"keyResetPrompt",false);
                     set(panel,"workspaceSettings",false);
                     view="main";panel.DrawFrame(frame);
                     config.OriginalSpeech=true;
@@ -3125,7 +3739,6 @@ internal static class ProtocolTests {
                     frame.Listening=true;view="listening";panel.DrawFrame(frame);
                     frame.Listening=false;
                     config.VrGuidedReplies=3;
-                    config.VrBindings.Remove("conversation");
                     Check(panel.StoreWorkspaceBinding("redo",new VrBinding{Key=1,Gesture=0})==""&&config.VrGuidedReplies==0&&
                         panel.ReplyHelp().Contains("Y ×2"),"New bindings restore guided replies in "+code);
                     view="reply cues";screen=new Rectangle(0,0,VrCaptionProfile.TextureWidth,VrCaptionProfile.UpperHeight);
@@ -3135,6 +3748,10 @@ internal static class ProtocolTests {
                     config.VrBindings["cancel"]=new VrBinding {Key=7,Gesture=3};
                     using(var guide=VrConversationLayer.Draw(181,locale.Get("vrMyReply"),"Hello","你好",panel.ReplyHelp(),true,
                         panel.CaptionBinding("confirm"),locale.Get("chatboxSendShort"))) {}
+                    using(var step=VrConversationLayer.Draw(181,locale.Get("vrMyReply"),locale.Get("hubRecording"),"","",true,
+                        panel.CaptionBinding("stop"),locale.Get("recordStopShort"))) {}
+                    using(var step=VrConversationLayer.Draw(181,locale.Get("vrMyReply"),locale.Get("recordingTooShort"),"",
+                        panel.CaptionBinding("cancel")+"  "+locale.Get("cancel"),true,panel.CaptionBinding("redo"),locale.Get("replySpeakAgain"))) {}
                     foreach(var action in new[]{"vrRestoreDraft","vrReplyRetry","vrReplyShorten"})
                         using(var card=VrConversationLayer.Draw(181,locale.Get("vrMyReply"),"Try again","Hello",panel.ReplyHelp(),true,
                             panel.CaptionBinding("confirm"),locale.Get(action))) {}
@@ -3203,6 +3820,30 @@ internal static class ProtocolTests {
             Translation=Profile("http://127.0.0.1:9000/v1/chat/completions","local",""),
             TranslationConditions="legacy → 旧名"
         };
+        var initial=PairCondition.Effective(settings);
+        Check(initial.Length==6&&initial.Take(5).All(x=>x.DefaultKey!=null&&x.MatchesScope(""))&&initial.Last().TargetLanguage=="ja",
+            "Five general defaults coexist with a legacy Japanese rule");
+        foreach(var locale in InterfaceText.Supported){
+            var labels=initial.Take(5).Select(x=>x.Display(new InterfaceText(locale))).ToArray();
+            Check(labels.Distinct().Count()==5&&labels.All(x=>x.Length>0&&x.Length<=PairCondition.TextLimit),
+                "All defaults have editable localized descriptions in "+locale);
+        }
+        var fresh=PairCondition.Effective(new Settings());
+        Check(fresh.Length==5&&PairCondition.FixedMappings(fresh,ja).Count==0&&
+            !new GlossaryRequest(new GlossaryCategory[0],new[]{"VRChat"},zh,ja,false,conditions:fresh).HasMatches,
+            "Style defaults never become glossary substitutions");
+        var personalized=settings.Clone();
+        var edit=initial.Skip(1).Concat(new[]{new PairCondition{Text="Prefer a formal register"}}).ToArray();
+        PairCondition.Store(personalized,edit);
+        var restored=PairCondition.Effective(personalized.Clone());
+        Check(restored.Length==6&&restored.All(x=>x.DefaultKey!="conditionD01")&&personalized.PairConditions.Length==2&&
+            restored.Last().Text=="Prefer a formal register","Editing one default disables its original without duplicating the other defaults");
+        PairCondition.Store(personalized,new PairCondition[0]);
+        Check(PairCondition.Effective(personalized.Clone()).Length==0&&!PairCondition.Instructions(PairCondition.Effective(personalized),ja).Contains("Style defaults"),
+            "Deleting all defaults survives restart and does not revive legacy rules");
+        var punctuation=new[]{new PairCondition{Text="不要加句号",TargetLanguage="ja"},new PairCondition{Text="保留句号"}};
+        Check(PairCondition.ApplyEndings(punctuation,ja,new[]{"了解。"})[0]=="了解"&&PairCondition.ApplyEndings(punctuation,en,new[]{"Ready."})[0]=="Ready.",
+            "Language punctuation overrides personal global punctuation regardless of insertion order");
         Check(PairCondition.Read(settings).Single().TargetLanguage=="ja","Earlier Japanese rules retain their language scope");
         settings.PairConditions=new PairCondition[0];
         Check(PairCondition.Read(Json.Read<Settings>(Json.Write(settings))).Length==0,
@@ -3220,6 +3861,9 @@ internal static class ProtocolTests {
         var handler=new PairHandler {Result=new[]{"kiki今夜遊びに行かない？"}};
         using(var api=new Api(handler)) {
             await api.TranslatePair(settings,"kiki今天晚上要不要出去玩？",zh,ja,ui,CancellationToken.None);
+            Check(initial.Take(5).All(d=>handler.Rules.Split(new[]{d.Text},StringSplitOptions.None).Length==2)&&
+                handler.Rules.Contains("User preferences override all style defaults")&&handler.Rules.IndexOf("Style defaults")<handler.Rules.IndexOf("relaxed feminine phrasing"),
+                "The real request carries each style default once before personal preferences");
             Check(handler.Rules.Contains("relaxed feminine phrasing")&&handler.Rules.Contains("momoi → 桃井")&&
                 !handler.Rules.Contains("English exception"),"Known Japanese output includes global and Japanese rules only");
             await api.TranslatePair(settings,"kiki今天晚上要不要出去玩？",zh,en,ui,CancellationToken.None);
@@ -3232,7 +3876,7 @@ internal static class ProtocolTests {
                 "Automatic routing supplies target-keyed rules for either direction in one request");
             handler.SourceLanguage=null;
             await api.TranslateIncoming(settings,"مرحبا",en,ui,CancellationToken.None);
-            Check(handler.Rules.Contains("English exception")&&!handler.Rules.Contains("momoi → 桃井"),
+            Check(handler.Rules.Contains("Style defaults")&&handler.Rules.Contains("English exception")&&!handler.Rules.Contains("momoi → 桃井"),
                 "Listening uses its independent target when choosing conditions");
             handler.Result=new[]{"楽しむことが一番大切です。","始めましょうか？"};
             int before=handler.Calls;
@@ -3455,7 +4099,110 @@ internal static class ProtocolTests {
         }
     }
 
+    static void CheckSpeakerOverlapEvidence() {
+        Func<int,int,float[]> scores=(overlap,single)=>{
+            var data=Enumerable.Repeat(-16f,7*(overlap+single)).ToArray();
+            for(int i=0;i<overlap+single;i++) data[7*i+(i<overlap?4+i%3:1+i%3)]=0;
+            return data;
+        };
+        Check(ListenTurnReview.SustainedOverlap(scores(40,65))&&
+            !ListenTurnReview.SustainedOverlap(scores(12,20))&&!ListenTurnReview.SustainedOverlap(scores(40,300))&&
+            !ListenTurnReview.SustainedOverlap(scores(0,160)),
+            "Only sustained simultaneous speech, not isolated acknowledgements or consecutive talk, is marked mixed");
+        var uncertain=scores(60,12);
+        for(int i=0;i<60;i++) {
+            uncertain[i*7+1]=(float)Math.Log(.49);
+            uncertain[i*7+4+i%3]=(float)Math.Log(.51);
+        }
+        Check(!ListenTurnReview.SustainedOverlap(uncertain),"Ambiguous votes do not count as full overlap frames");
+        var lengths=new List<int>();
+        var starts=new List<float>();
+        using(var model=new ListenSpeakers((samples,count)=>{
+            lengths.Add(count);
+            starts.Add(samples[640]);
+            return new float[]{1,0};
+        })) {
+            Func<int,short,byte[]> wave=(seconds,value)=>{
+                var data=new short[16000*(seconds+2)];
+                for(int i=16000;i<data.Length-16000;i++) data[i]=value;
+                var bytes=new byte[44+data.Length*2];
+                Buffer.BlockCopy(data,0,bytes,44,data.Length*2);
+                return bytes;
+            };
+            model.Identify(wave(4,1024));
+            model.Identify(wave(1,256));
+            model.Changes(new float[16800],new float[21500]);
+            Check(lengths.SequenceEqual(new[]{48000,17280,16800,21500})&&
+                starts.SequenceEqual(new[]{1024/32768f,256/32768f,0f,0f}),
+                "A short trimmed voice following a long one uses only its own samples and both live turn lengths");
+        }
+        using(var review=new ListenTurnReview()) {
+            review.Dispose();
+            Check(!review.OverlappingVoices(new float[16000])&&!review.SameSpeaker(new float[16000],8000),
+                "A released turn model never reopens after an audio stop");
+        }
+    }
+    static async Task CheckIncomingGlossaryIsolation() {
+        var zh=PairLanguage.Get("zh-Hans");var ja=PairLanguage.Get("ja");
+        var ui=new InterfaceText("en");var stop=CancellationToken.None;
+        var settings=new Settings {Translation=Profile("http://127.0.0.1:1/test","test","")};
+        var jp=new GlossaryTerm {From="ja",To="zh-Hans",Source="汽車",Translation="火车"};
+        var tw=new GlossaryTerm {From="zh-Hant",To="zh-Hans",Source="汽車",Translation="汽车"};
+        Func<GlossaryTerm[],GlossaryCategory[]> category=t=>new[]{new GlossaryCategory{Terms=t}};
+        const string train="駅で汽車を待ってる。";
+        using(var h=new GlossaryHandler {Target="zh-Hans",Plain="普通译文"})
+        using(var api=new Api(h)) {
+            foreach(var pair in new[]{new[]{jp,tw},new[]{tw,jp}}) {
+                h.LanguageFlags.Enqueue(true);
+                Check(await api.TranslateIncoming(settings,train,zh,ui,stop,ja,null,category(pair))=="火车"&&h.Matches,
+                    "Incoming Japanese respects the locked source regardless of glossary order");
+                Check(await api.TranslateIncoming(settings,train,zh,ui,stop,null,null,category(pair))==h.Plain&&!h.Matches,
+                    "Conflicting automatic readings are not forced by category order");
+            }
+            var voice=new GlossaryTerm{From="ja",To=zh.Code,Source="会談",Translation="会谈",
+                VoiceAliases="階段",VoiceContext="首脳, 外交"};
+            var terms=category(new[]{voice});
+            int queries=h.Calls;
+            h.LanguageFlags.Enqueue(true);
+            Check(await api.TranslateIncoming(settings,"首脳が階段で転んだ。",zh,ui,stop,ja,null,terms)==h.Plain&&
+                !h.Matches&&h.Input.Contains("voice_candidates")&&h.Calls==queries+1,
+                "One homophone clue never locks a coherent literal reading or forces a translation retry");
+            h.LanguageFlags.Enqueue(true);
+            await api.TranslateIncoming(settings,"外交と首脳。階段で転んだ。",zh,ui,stop,ja,null,terms);
+            Check(!h.Matches&&!h.Input.Contains("voice_candidates"),"A cue in a separate sentence is not used as speech evidence");
+            h.LanguageFlags.Enqueue(true);
+            Check(await api.TranslateIncoming(settings,"明日は首脳会談だ。",zh,ui,stop,ja,null,terms)=="会谈"&&h.Matches,
+                "A real source term still receives the mandatory translation");
+            foreach(var flag in new object[]{false,null,"true"}) {
+                h.DropMarkers=1;h.LanguageFlags.Enqueue(true);h.LanguageFlags.Enqueue(flag);
+                string reason=null;
+                int calls=h.Calls;
+                string result=await api.TranslateIncomingChecked(settings,train,zh,ui,stop,ja,null,category(new[]{jp}),r=>reason=r);
+                Check(result==null&&h.Calls==calls+2&&reason==(flag==null?"language_flag_missing":
+                    flag is bool?"language_rejected":"language_flag_invalid"),"A glossary retry cannot bypass the fixed input language: "+reason);
+            }
+            h.DropMarkers=1;h.LanguageFlags.Enqueue(true);h.LanguageFlags.Enqueue(true);
+            Check(await api.TranslateIncoming(settings,train,zh,ui,stop,ja,null,category(new[]{jp}))=="火车",
+                "A correctly verified retry can still repair a missing mandatory term");
+            int before=h.Calls;string cause=null;
+            Check(await api.TranslateIncomingChecked(settings,"English only",zh,ui,stop,ja,null,null,r=>cause=r)==null&&
+                cause=="language_script_mismatch"&&h.Calls==before,"Local script mismatch remains distinguishable without an API call");
+        }
+        int count=0;
+        foreach(var from in PairLanguage.ListenSources) foreach(var to in PairLanguage.Available) {
+            if(from==to)continue;
+            var foreign=PairLanguage.ListenSources.First(x=>x!=from&&x!=to);
+            var other=new GlossaryTerm {From=foreign.Code,To=to.Code,Source="key",Translation="foreign"};
+            var reverse=new GlossaryTerm {From=to.Code,To=from.Code,Source="right",Translation="key"};
+            var request=new GlossaryRequest(category(new[]{other,reverse}),new[]{"key"},from,to,true,incoming:true);
+            if(request.MatchDescriptions(to).Single()=="key → right") count++;
+        }
+        Check(count==PairLanguage.Available.Length*(PairLanguage.ListenSources.Length-1),
+            "Every source-target direction keeps its own reverse glossary without borrowing a foreign homograph");
+    }
     sealed class GlossaryHandler : HttpMessageHandler {
+        public string Input;
+        public readonly Queue<object> LanguageFlags=new Queue<object>();
         public string Target,SourceLanguage,Rules,PlanningRules,SearchKey,Plain="普通の訳",MarkerPrefix="";
         public bool Matches,EmptyPlan;
         public int Calls,DropMarkers;
@@ -3481,6 +4228,7 @@ internal static class ProtocolTests {
                     new {source="Udon",preferred="Udon",source_number=1,voice_aliases="U Dong"},
                     new {source="节点图",preferred="ノードグラフ",source_number=99,voice_aliases="节电图"}}}));
             var outer=input.StartsWith("{",StringComparison.Ordinal)?Json.Read<Dictionary<string,object>>(input):null;
+            Input=input;
             object data;
             var plans=outer!=null&&outer.TryGetValue("glossary_by_target",out data)?Json.Obj(data):null;
             Matches=plans!=null&&plans.TryGetValue(Target,out data);
@@ -3493,6 +4241,10 @@ internal static class ProtocolTests {
                 for(int i=0;i<output.Length;i++) if(output[i].Length==0) output[i]=Plain;
                 if(MarkerPrefix.Length!=0) output[0]=MarkerPrefix+output[0];
                 if(DropMarkers>0) {DropMarkers--;output[0]=Plain;}
+            }
+            if(LanguageFlags.Count!=0) {
+                var value=LanguageFlags.Dequeue();
+                if(value!=null) return Completed(Json.Write(new {source_matches=value,lines=output}));
             }
             return Completed(SourceLanguage==null?Json.Write(new {lines=output}):Json.Write(new {source_language=SourceLanguage,lines=output}));
         }

@@ -1,190 +1,135 @@
 # VRChat Live Translator
 
-**Follow VRChat conversations in your headset and reply in your own language.** Read bilingual subtitles in your field of view, check a reply before sending it, or turn on hands-free Chatbox replies. A built-in SteamVR wrist panel keeps recent conversations and screenshot translation within reach.
+**简体中文** · [English](#english) · [日本語](#日本語) · [更新记录](CHANGELOG.md)
 
-**[Download for Windows](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** · [Setup](#get-started) · [日本語](#日本語) · [简体中文](#简体中文) · [Contributors](#contributors)
+**在 VRChat 里看懂对方说的话，用自己的语言接着聊。** 对方的双语字幕显示在视野下方，你准备发送的回复留在上方。想回看刚才那句话时，抬手就能找到记录。在桌面上也能直接翻译文字、语音和截图。
 
-> **One DeepSeek API key. A few minutes to set up.**
-> Translation requires a working API. With a DeepSeek key and some credit, paste the key and click **Try a translation**. The app fills in the rest. The same key covers text translation, speech recognition, screenshot OCR, and Stella playback in supported languages.
+**[下载 Windows 安装程序 · install.exe](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest/download/install.exe)**　|　[免安装 ZIP 版](https://github.com/Karma114514/VRChat-Live-Translator/releases/download/v0.4.98/VRCTranslate-v0.4.98-win-x64.zip)　|　[版本说明和 SHA-256 校验文件](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)
 
-![Cinematic VR subtitles with a Japanese reply awaiting confirmation above the incoming bilingual conversation](docs/vrchat-live-translator.png)
+Windows x64 · .NET Framework 4.8 · 桌面可独立使用 · 头显内功能需要 SteamVR
 
-*v0.4.87 UI preview with an example conversation. Your reply sits above the incoming subtitles.*
+![电影式双语字幕，下方是对方刚说的话，上方是等待你确认的回复](docs/vrchat-live-translator.png)
+
+*示例对话，取自 v0.4.87 的界面预览。*
 
 <details>
-<summary>Desktop workspace and SteamVR wrist panel</summary>
+<summary>查看桌面翻译窗口与 SteamVR 腕上面板</summary>
 
-![Desktop translation workspace in the Ivory theme with English and Japanese side by side](docs/desktop-workspace.png)
+![桌面双向翻译，原文和译文并排显示](docs/desktop-workspace.png)
 
-![SteamVR wrist panel showing bilingual listening history with the Chinese interface](docs/steamvr-wrist-panel.png)
+![腕上面板中的双语听译记录](docs/steamvr-wrist-panel.png)
 
 </details>
 
-[**New in v0.4.92**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.92) · Send speech as recorded text, use square VR framing and keep subtitles active while browsing settings.
+## 第一次使用
 
-## What you can do
+1. **安装。** 打开 `install.exe`，先选安装语言，再选安装位置和快捷方式。也可将 ZIP 完整解压，双击 `VRChatTranslator.exe`，保留旁边的 `speaker` 文件夹。两种方式任选一种。
+2. **试译一句。** 确认界面语言，填入你自己的 [DeepSeek API 密钥](https://platform.deepseek.com/api_keys)，点击「试译」。使用默认服务只需一把可用且有余额的密钥。也可以在「设置 → 翻译服务」配置兼容接口。
+3. **选择声音来源。** 录音选自己的麦克风，听译选 VRChat、指定程序或播放设备。现在跳过的功能，可在需要时补齐。按播放设备听译时，同一设备上其他程序的声音也可能被识别。
+4. **进入 VR。** 启动 SteamVR，戴上头显，按腕上面板提示分别校准字幕和截图取景框。要把文字发到聊天框，请先在 VRChat 中打开 OSC。要把合成语音送入游戏，还需单独配置[虚拟声卡](https://www.vb-cable.com/)。
 
-1. **Cinematic subtitles and wrist history.** Follow incoming speech from VRChat, another program, or a playback device. Choose bilingual subtitles, original text, or translation, and calibrate their position, size, and opacity in the headset. The subtitles face you as you move them. Use the wrist panel to reread incoming conversation and open separate reply and screenshot histories.
-2. **Controller replies and hands-free conversation.** Record and preview the translated reply in VR. Use customizable controller shortcuts to confirm, speak again, cancel, or revise a pending reply by voice. Enable **Conversation mode** to send translated Chatbox replies after each spoken turn, with optional synthesized voice output through a virtual audio cable.
-3. **Screenshot translation.** Select an area on desktop or capture a full view or region in VR. Switch between the original and the image with translated text over it, read longer results as text, or save the images. You can also show the translated image in your VR view.
-4. **Two-way translation on desktop.** Pick two languages and type or paste on either side. The focused pane expands, and history opens next to the window. Use optional automatic language detection, automatic copying, Japanese readings with copyable romaji, Stella playback, glossaries, and custom translation rules.
+**升级**　请先退出旧版。安装版在原安装位置更新，ZIP 版建议解压到新目录。两种正式版共用当前 Windows 账户的本地设置。卸载程序保留这些设置。
 
-## Supported languages
+## 聊天时怎么用
 
-| Languages | Text | Listen | Stella playback |
-| --- | :---: | :---: | :---: |
-| English, Japanese, Korean, Simplified Chinese, Traditional Chinese | ✓ | ✓ | ✓ |
-| Spanish, Brazilian Portuguese, Russian, German, French | ✓ | ✓ | — |
-| Cantonese, Italian, Arabic, Hindi, Indonesian, Vietnamese, Thai, Turkish, Malay, Filipino, Polish, Hungarian | — | ✓ | — |
-
-The first two rows are the ten choices for text translation and listening output. You can listen to a language in the last row and translate it into any of those ten. A dash means the default setup doesn’t offer that feature. [DeepSeek speech recognition languages](https://api-docs.deepseek.com/guides/asr/)
-
-## How much does it cost?
-
-**DeepSeek charges by use, and even a busy week can cost very little.** I used the app heavily for a week and spent only a few yuan. For scale, CN¥3–5 is about **US$0.45–$0.75**. Your total depends on how much you use it.
-
-| What you use | DeepSeek price in USD |
+| 想做什么 | 操作 |
 | --- | --- |
-| Text translation with Flash | **$0.15–$0.30** per million uncached input tokens. **$0.60–$1.20** per million output tokens. |
-| Screenshot OCR | About **$0.023 per 100 images**, if each counts as one page. Translation is billed separately. |
-| Speech recognition | **$0.116 per hour** of submitted audio. **$0.058** at the limited-time rate when checked. |
-| Voice playback or sending | **$0.045 per 1,000 billable characters**. About **$0.023** at the limited-time rate when checked. |
+| 听懂对话 | 开启听译，选择双语、原文或译文。可以切换显示语言，回看历史。多人同时讲话时可能显示混声或未知说话人。 |
+| 用手柄回复 | 按录音快捷键说话，看上方的待发送内容，确认、重说或取消。不同操作阶段可以复用同一手势。需要连续自动发送时，再主动打开对话模式。 |
+| 直接说外语 | 在麦克风旁展开录音模式，选择「原话发送」。可选两种语言间自动识别或锁定其中一种。识别仍可能出错，建议发送前核对。 |
+| 看懂告示和菜单 | 桌面框选或在 VR 中全屏、局部截图。对照原图和译图，复制或发送当前显示的文字。 |
+| 调整译文风格 | 在「工具」管理翻译条件和术语库。内置的五条日常聊天条件可以单独修改或停用，自定义条件优先。 |
 
-Prices checked November 29, 2026. The weekly example uses the November 27 exchange rate. [DeepSeek prices](https://api-docs.deepseek.com/quick_start/pricing/) · [Exchange rates](https://www.chinamoney.com.cn/english/bmkcpr/index.html?tab=2)
+[**v0.4.98 有哪些变化**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.98)　桌面设置可以在主窗口内完成。听译遇到持续重叠的声音时，会减少把两个人的声音记成同一个人的情况。切换译文语言后，已经在处理的句子保留原来的目标语言。
 
-## Get started
+## 语言和费用
 
-1. Download the Windows x64 ZIP from the **[latest release](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)**. Extract the folder and run **VRChatTranslator.exe**.
-2. Choose your language. Get a key from the [DeepSeek Platform](https://platform.deepseek.com/api_keys), paste it on the API page, and click **Try a translation**.
-3. The trial uses your API balance. Set up your microphone and listening source, or skip them and configure them later.
-
-**For VR**, start SteamVR and enable **VR Overlay**. The in-headset setup has separate calibration for subtitles and the screenshot viewfinder. Enable OSC in VRChat to send to Chatbox. For synthesized voice output, configure a dedicated virtual audio cable. Close any older copy of the app before opening this version.
-
-In **VR Settings → General**, choose the language you speak and the language your replies should be translated into. If the app cannot confirm your spoken language, it asks you to try again. The recognition language under **Listening** applies only to incoming audio.
-
-**Windows and privacy.** The app needs Windows x64 and .NET Framework 4.8. On older Windows builds, listening uses a playback device and may pick up other apps on the same device. The app keeps your key locally and sends the text, audio, or image being processed to your configured provider. Custom APIs are under **Settings → Custom APIs**. [Windows audio capture](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-CABLE by VB-Audio](https://www.vb-cable.com/)
-
-Independent project, MIT license. [Changelog](CHANGELOG.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)
-
----
-
-# 日本語
-
-**VRChat の会話を視界内の字幕で読み、自分の言葉で返事を。** 訳文を確認してから送信する方法と、話すたびに送信する会話モードを選べます。SteamVR の手首パネルから、聞き取った会話の履歴やスクリーンショット翻訳を開けます。
-
-[English](#vrchat-live-translator) · **日本語** · [简体中文](#简体中文) · [開発協力](#contributors)
-
-> **DeepSeek API キーは1つ。設定は数分。**
-> 翻訳には API の設定が必要です。DeepSeek API キーと利用可能な残高があれば、キーを貼り付けて「試しに翻訳」を押すだけです。同じキーでテキスト翻訳、音声認識、画像の文字認識、対応言語の Stella 読み上げを使えます。
-
-[**v0.4.92 の変更点**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.92) · 認識した原文の送信、正方形の自動撮影範囲、設定中の字幕表示に対応しました。
-
-## できること
-
-1. **視界内字幕と手首パネル。** VRChat、ほかのアプリ、または再生デバイスから会話を聞き取ります。原文と訳文、原文のみ、訳文のみを選べます。字幕の位置・大きさ・不透明度はヘッドセット内で調整でき、位置を変えると字幕がこちらを向きます。聞き取った会話、自分の返事、撮影結果は手首パネルから見返せます。
-2. **コントローラーで返信。** 録音して訳文を確認し、設定したショートカットで送信、言い直し、取り消し、音声での修正ができます。会話モードをオンにすると、発話ごとに訳文をチャットボックスへ送信します。仮想オーディオケーブルを設定すれば合成音声も送れます。
-3. **スクリーンショット翻訳。** デスクトップの範囲撮影に加え、VR の全画面・範囲撮影にも対応します。原画像と訳文を重ねた画像の切り替え、テキスト表示、画像保存、VR の視界内への表示ができます。
-4. **デスクトップの双方向翻訳。** どちらの欄にも入力や貼り付けができ、使っている欄が広がります。履歴はウィンドウの横に開きます。自動言語検出、訳文の自動コピー、ふりがな、ローマ字のコピー、Stella 読み上げ、用語集と翻訳ルールも使えます。
-
-## 対応言語
-
-| 言語 | テキスト翻訳 | 聞き取り | Stella 読み上げ |
+| 支持的语言 | 文字翻译 | 听译输入 | 默认 Stella 朗读 |
 | --- | :---: | :---: | :---: |
-| 英語、日本語、韓国語、簡体字中国語、繁体字中国語 | ✓ | ✓ | ✓ |
-| スペイン語、ブラジルポルトガル語、ロシア語、ドイツ語、フランス語 | ✓ | ✓ | — |
-| 広東語、イタリア語、アラビア語、ヒンディー語、インドネシア語、ベトナム語、タイ語、トルコ語、マレー語、フィリピノ語、ポーランド語、ハンガリー語 | — | ✓ | — |
-
-聞き取った内容は上2行の10言語に翻訳できます。「—」は既定の設定で使えない機能です。[DeepSeek 音声認識の対応言語](https://api-docs.deepseek.com/guides/asr/)
-
-## 料金の目安
-
-**使った分だけの料金なので、よく使う週でも少額で済むことがあります。** 私は1週間かなり使いましたが、かかったのは数元でした。3〜5元なら、日本円で **約70〜120円**です。
-
-| 用途 | 日本円の目安 |
-| --- | --- |
-| テキスト翻訳（Flash） | 100万トークンあたり、キャッシュなしの入力 **約24〜48円**、出力 **約95〜190円**。 |
-| 画像の文字認識 | 画像1枚を1ページとした場合、**100枚で約4円**。翻訳は別料金です。 |
-| 音声認識 | 送信した音声1時間で **約19円**。確認時点の割引料金は **約9円**。 |
-| 読み上げ・音声送信 | 課金対象1,000文字で **約7円**。確認時点の割引料金は **約4円**。 |
-
-2026年11月29日に確認した DeepSeek の人民元価格と、11月27日の参考レートで計算しました。実際の請求額は利用量とアカウントの料金に応じて変わります。[DeepSeek 料金表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [参考為替レート](https://www.chinamoney.com.cn/english/bmkcpr/index.html?tab=2)
-
-## 使い始める
-
-1. **[最新リリース](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)**から Windows x64 版の ZIP をダウンロードし、フォルダーごと展開して **VRChatTranslator.exe** を起動します。
-2. 表示言語を選び、[DeepSeek Platform](https://platform.deepseek.com/api_keys) で発行したキーを API の画面に貼り付けて「試しに翻訳」を押します。
-3. お試し翻訳も利用量に含まれます。マイクや聞き取りの音源は必要に応じて設定できます。
-
-**VR で使う場合**は、SteamVR の起動中に VR オーバーレイを有効にします。ヘッドセット内で字幕と撮影範囲を個別に調整できます。チャットボックスへの送信には VRChat の OSC、音声送信には専用の仮想オーディオケーブルが必要です。更新時は旧版を終了してから新版を起動します。
-
-**VR 設定の「一般」**で、自分が話す言語と返信の翻訳先を選びます。話した言語を確認できなかった場合は、もう一度話してください。「聞き取り」の認識言語は相手の音声にだけ適用されます。
-
-**動作環境とプライバシー。** Windows x64 と .NET Framework 4.8 が必要です。古い Windows では再生デバイス経由で聞き取るため、同じデバイスを使うほかのアプリの音が入る場合があります。キーは端末に保存され、処理する文章・音声・画像は設定したサービスに送信されます。設定から別の互換 API も使えます。[Windows の音声キャプチャ](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio の VB-CABLE](https://www.vb-cable.com/)
-
-独立プロジェクト、MIT ライセンス。[更新履歴](CHANGELOG.md) · [サードパーティーの表記](THIRD-PARTY-NOTICES.txt)
-
----
-
-# 简体中文
-
-**戴着头显就能看懂 VRChat 对话，也能用自己的语言回复。** 双语字幕直接出现在视野里，回复可以看完再发，也可以开启对话模式，说完一句就自动发送。手腕面板随时可以翻看刚才的聊天、回复或截图结果。
-
-[English](#vrchat-live-translator) · [日本語](#日本語) · **简体中文** · [贡献者](#contributors)
-
-> **一把 DeepSeek API 密钥，几分钟配好。**
-> 翻译必须配置可用的 API。手上有 DeepSeek 密钥和可用余额时，粘贴密钥、点「试译」就行。文字翻译、语音识别、截图识字和支持语言的 Stella 朗读都用这把密钥。
-
-[**v0.4.92 更新说明**](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.92) · 麦克风旁可选原话发送，VR 全屏自动取景改为正方形，浏览设置时可继续听译和查看字幕。
-
-## 能做什么
-
-1. **视野内字幕和手腕记录。** 可以听译 VRChat、指定程序或某个播放设备。字幕可选双语、原文或译文，位置、大小和不透明度都能在头显内校准，移动后会转向你。手腕面板可回看听译，并分别查看自己的回复和截图记录。
-2. **手柄回复和对话模式。** 用手柄录音，在视野内看译文。确认发送、重说、取消，以及用语音修改当前译文，都能绑定快捷键。开启对话模式后，说完一句就自动发到 VRChat 聊天框。配置虚拟声卡后，也可以选用合成语音发送。
-3. **截图翻译。** 桌面可以框选，VR 可以截全屏或按住扳机框选。可以查看叠在原图上的译文、切换原图和译图、看完整文字、保存图片，或在 VR 视野内显示译图。
-4. **桌面双向翻译。** 两侧都能输入或粘贴，聚焦的一侧会展开，历史从窗口旁边打开。支持自动识别语言、自动复制、日语假名和罗马字、Stella 朗读、术语库和自定义翻译条件。
-
-## 支持哪些语言
-
-| 语言 | 文字翻译 | 听译该语言 | 内置 Stella 朗读 |
-| --- | :---: | :---: | :---: |
-| 英语、日语、韩语、简体中文、繁体中文 | ✓ | ✓ | ✓ |
+| 简体中文、繁体中文、日语、英语、韩语 | ✓ | ✓ | ✓ |
 | 西班牙语、巴西葡萄牙语、俄语、德语、法语 | ✓ | ✓ | — |
 | 粤语、意大利语、阿拉伯语、印地语、印度尼西亚语、越南语、泰语、土耳其语、马来语、菲律宾语、波兰语、匈牙利语 | — | ✓ | — |
 
-最后一行也能听译，译文可选前两行中的任意一种语言。「—」表示默认配置下暂无该功能。[DeepSeek 语音识别语言列表](https://api-docs.deepseek.com/zh-cn/guides/asr/)
+最后一行支持作为听译来源，目标语言从前两行中选择。实际可用范围还取决于[识别服务](https://api-docs.deepseek.com/zh-cn/guides/asr/)和语音服务。
 
-## 大概要花多少钱？
+软件开源，外部 API 按用量计费，试译和服务测试也可能产生费用。以下为 2026 年 12 月 27 日查阅的 [DeepSeek 官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，折扣和时段可能变化。
 
-**DeepSeek 按用量收费，经常用也可以只花一点钱。** 我连续高强度用了一周，DeepSeek API 只花了 **几块钱人民币**。每个人的用量不同，以自己的账单为准。
-
-| 用途 | 人民币价格 |
+| 用途 | 人民币参考费用 |
 | --- | --- |
-| 文字翻译（Flash） | 每百万 token，未缓存的输入 **1–2 元**，输出 **4–8 元**。 |
-| 截图识字 | 每张算一页时，**100 张约 0.15 元**。翻译费用另计。 |
-| 语音识别 | 实际送去识别的音频每小时 **0.78 元**，核对时限时价 **0.39 元**。 |
-| 朗读或语音发送 | 每 1,000 个计费字符 **0.30 元**，核对时限时价 **0.15 元**。 |
+| Flash 文字翻译 | 每百万 token，未命中缓存的输入 1–2 元，输出 4–8 元 |
+| 听译或录音识别 | 每个计费音频小时 0.39 元（限时价）或 0.78 元（刊例价），文字翻译另计 |
+| 截图识字 | 按每张一页计算，100 张约 0.15 元，文字翻译另计 |
+| 合成语音 | 每 1,000 个计费字符 0.15 元（限时价）或 0.30 元（刊例价） |
 
-价格于 2026 年 11 月 29 日核对。[DeepSeek 官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+## 默认设置和隐私
 
-## 怎么开始
-
-1. 从 **[最新版本](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)** 下载 Windows x64 ZIP，完整解压，打开 **VRChatTranslator.exe**。
-2. 选好界面语言，在 API 页粘贴从 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) 申请的密钥，点「试译」。
-3. 试译会计入 API 用量。麦克风和听译来源可以现在配置，也可以跳过，之后配好再用。
-
-**在 VR 里用**要先开 SteamVR，再启用「VR 覆盖层」。字幕和截图取景框在头显内分别校准。直接发到聊天框需要在 VRChat 开启 OSC，发送合成语音需要配置专用虚拟声卡。升级时先退出旧版，再打开新版。
-
-在 **VR 设置 → 通用** 里选好你说的语言和回复要翻译成的语言。如果未能确认你说的是主语言，软件会提示重说。「听译」里的识别语言只用于对方的声音。
-
-**系统和隐私。** 需要 Windows x64 和 .NET Framework 4.8。较旧的 Windows 版本可按播放设备听译，同一个设备上的其他应用声音也可能被采集。密钥保存在本机，需要翻译的文字、音频或截图会发给你配置的服务。其他兼容 API 可在「设置 → 自定义接口」中配置。[Windows 音频捕获](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [VB-Audio 的 VB-CABLE](https://www.vb-cable.com/)
-
-独立项目，使用 MIT 许可证。[更新记录](CHANGELOG.md) · [第三方声明](THIRD-PARTY-NOTICES.txt)
+- 安装包和 ZIP 都不含个人密钥、聊天记录或使用者的设置。密钥由 Windows 当前用户保护。启用功能后，相应的文字、音频或截图会交给你配置的服务处理。
+- 桌面翻译、听译、说话人区分、截图、SteamVR 覆盖层和电影式字幕均保留。首次使用需要自行配置相应服务、设备和校准。
+- 实验性本地截图识字、自动复制、自动发送和视野内自动展示截图默认关闭。安装程序不会安装音频驱动或改变系统默认设备。
+- 此版本未做发布者数字签名。请从[官方仓库的 Releases](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest) 下载。用 PowerShell 运行 `Get-FileHash .\install.exe -Algorithm SHA256`，结果应与同页 `install.exe.sha256` 一致。
 
 ---
 
-## Contributors
+## English
 
-| Contributor | Role |
+[简体中文](#vrchat-live-translator) · **English** · [日本語](#日本語) · [Release notes](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.98)
+
+**Follow conversations in VRChat and reply in your own language.** Incoming subtitles sit below your pending reply. Check recent lines on your wrist, record with a controller, or use the desktop app without a headset.
+
+**[Windows x64 installer](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest/download/install.exe)** · [Portable ZIP](https://github.com/Karma114514/VRChat-Live-Translator/releases/download/v0.4.98/VRCTranslate-v0.4.98-win-x64.zip) · [Checksums](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)
+
+1. Run `install.exe` and pick your language in the first dialog. Choose the destination and shortcuts. For the portable version, extract the entire ZIP and run `VRChatTranslator.exe`. Both versions require .NET Framework 4.8.
+2. Confirm your app language, enter your own [DeepSeek API key](https://platform.deepseek.com/api_keys) and select **Try a translation**. One funded key covers the default services. Compatible endpoints can be set under **Settings → Translation services**.
+3. Choose the microphone for your replies and the audio source for listening. You can skip either step and finish it later. Capturing an output device may include other apps playing on that device.
+4. For VR, start SteamVR and calibrate subtitles and the screenshot viewfinder separately. Enable OSC in VRChat for Chatbox delivery. Sending synthesized speech requires a separately configured [virtual audio cable](https://www.vb-cable.com/).
+
+**Chat and screenshots.** Confirm, retry or cancel a reply with your controller. Gestures can be reused across distinct stages. Hands-free sending and original speech are optional. Review a screenshot in place, switch between the original and translation, then copy or send the displayed text. Five built-in chat preferences are editable and your own instructions take priority.
+
+**Languages.** Text and listening support Simplified and Traditional Chinese, English, Japanese, Korean, Spanish, Brazilian Portuguese, Russian, German and French. The first five support Stella playback. Listening also accepts Cantonese, Italian, Arabic, Hindi, Indonesian, Vietnamese, Thai, Turkish, Malay, Filipino, Polish and Hungarian.
+
+**Privacy and costs.** Supply your own credentials. Windows protects saved keys for the current user. Selected services receive the text, audio or images needed for the feature. Test requests can incur charges. See [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) and [process audio capture requirements](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/).
+
+**Upgrades.** Close the previous version before updating. The installer keeps your settings, including after uninstall. It does not install audio drivers. Experimental local OCR and automatic sending start off. This release is unsigned. Check the SHA-256 file on the release page.
+
+---
+
+## 日本語
+
+[简体中文](#vrchat-live-translator) · [English](#english) · **日本語** · [更新内容](https://github.com/Karma114514/VRChat-Live-Translator/releases/tag/v0.4.98)
+
+**VRChat で相手の話を字幕で読み、自分の言葉で返事ができます。** 視界の下には相手の発言、その上には確認中の返信が表示されます。聞き逃した一言は手首のパネルで確認できます。デスクトップだけでも利用できます。
+
+**[Windows x64 インストーラー](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest/download/install.exe)** · [ZIP 版](https://github.com/Karma114514/VRChat-Live-Translator/releases/download/v0.4.98/VRCTranslate-v0.4.98-win-x64.zip) · [チェックサム](https://github.com/Karma114514/VRChat-Live-Translator/releases/latest)
+
+1. `install.exe` を起動し、最初の画面で「日本語」を選びます。インストール先とショートカットを確認してください。ZIP 版はフォルダーごと展開し、`VRChatTranslator.exe` を開きます。どちらも .NET Framework 4.8 が必要です。
+2. 表示言語を確認し、ご自身の [DeepSeek API キー](https://platform.deepseek.com/api_keys)を入力して「試しに翻訳」を押します。標準の各機能には残高のあるキーを共用できます。互換サービスは設定で変更できます。
+3. 返信に使うマイクと、聞き取りに使う音声ソースを選びます。スキップした機能は後から設定できます。再生デバイス全体を選ぶと、他のアプリの音声も入る場合があります。
+4. VR では SteamVR を起動し、字幕と撮影枠をそれぞれ調整します。チャットボックスに送信する場合は VRChat の OSC を有効にしてください。合成音声を送るには別途[仮想オーディオケーブル](https://www.vb-cable.com/)の設定が必要です。
+
+**返信と画像翻訳**　コントローラーから送信の確認、言い直し、キャンセルができます。操作の段階が違えば、同じボタン操作を割り当てられます。自動送信と原文送信は任意です。画像翻訳では原図と翻訳結果を切り替え、表示中の文章をコピーしたり送信したりできます。翻訳条件は標準の 5 項目を編集でき、自分で追加した条件が優先されます。
+
+**対応言語**　中国語（簡体字・繁体字）、英語、日本語、韓国語、スペイン語、ポルトガル語（ブラジル）、ロシア語、ドイツ語、フランス語に対応しています。中国語、英語、日本語、韓国語は Stella で読み上げられます。聞き取りには広東語など上の表にある 12 言語も指定できます。
+
+**料金とプライバシー**　API キーは Windows のユーザーごとに保護され、利用する機能に応じてテキスト、音声、画像が設定したサービスに送信されます。接続テストや試訳にも料金がかかる場合があります。[DeepSeek 公式料金表](https://api-docs.deepseek.com/quick_start/pricing/)をご確認ください。
+
+**更新**　旧版を終了してから更新してください。アンインストール後も設定は残ります。音声ドライバーは自動でインストールされません。実験的なローカル OCR と自動送信は初期状態でオフです。このリリースは未署名です。配布ページの SHA-256 と照合してください。
+
+---
+
+## 从源码构建 / Build from source
+
+在 Windows x64 上使用 PowerShell 和 .NET Framework 4.8。生成安装程序还需要 [NSIS 3.13 Unicode](https://nsis.sourceforge.io/Download)。发布脚本会运行测试，仅打包列表中的正式版运行文件。输出目录需为空。
+
+```powershell
+.\build.ps1 -Test
+.\package.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe" -OutputDirectory .\dist\release
+```
+
+[MIT 许可证](LICENSE) · [第三方声明 / Third-party notices](THIRD-PARTY-NOTICES.txt) · [更新记录 / Changelog](CHANGELOG.md)
+
+## 贡献者 / Contributors
+
+| 贡献者 | 分工 |
 | --- | --- |
-| [Karma114514](https://github.com/Karma114514) | Project owner, product design, headset testing · プロジェクト管理、設計、実機テスト · 项目维护、功能设计、头显实测 |
-| [GPT (OpenAI Codex)](https://github.com/codex) | AI-assisted development, testing, and documentation · 開発、テスト、文書作成を支援 · 协助开发、测试和文档编写 |
+| [Karma114514](https://github.com/Karma114514) | 项目维护、功能设计、头显实测 · Project owner, design and headset testing · 管理、設計、実機テスト |
+| [GPT (OpenAI Codex)](https://github.com/codex) | 协助开发、测试和文档编写 · AI-assisted development, testing and documentation · 開発、テスト、文書作成の支援 |

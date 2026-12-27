@@ -108,6 +108,7 @@ internal sealed class ThemeScrollView : Panel {
     internal void Reveal(Control control) {
         if(!control.IsHandleCreated||!viewport.IsHandleCreated) return;
         var area=viewport.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
+        if(area.Height>viewport.ClientSize.Height&&control.HasChildren)return;
         if(area.Top<0) SetScroll(offset+area.Top);
         else if(area.Bottom>viewport.ClientSize.Height) SetScroll(offset+area.Bottom-viewport.ClientSize.Height);
     }

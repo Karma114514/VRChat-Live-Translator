@@ -28,8 +28,14 @@ internal sealed partial class VrPanel {
     internal bool WorkspaceConversationReady {
         get {return (SaveWorkspace==null||settings().VrWorkspaceConfigured)&&workspaceCaptionDraft==null&&calibrationDraft==null;}
     }
+    internal Func<bool> DesktopEditingKeys;
+    internal bool WristEditing {get {return workspaceEditAction!=null||keyResetPrompt;}}
+    internal bool BindingDialog;
+    internal bool EditingBindings {
+        get {return BindingDialog||workspaceEditAction!=null||keyResetPrompt||DesktopEditingKeys!=null&&DesktopEditingKeys();}
+    }
     internal bool WorkspaceKeysReady {
-        get {return WorkspaceConversationReady&&workspaceEditAction==null&&!placement.Editing;}
+        get {return WorkspaceConversationReady&&!EditingBindings&&!placement.Editing;}
     }
     bool UsesWorkspace(VrOverlayFrame frame) {
         return SaveWorkspace!=null;
@@ -62,7 +68,7 @@ internal sealed partial class VrPanel {
     float workspaceDetailScroll;
     int workspaceDetailHeight;
     bool workspaceDetailCanCopy;
-    static readonly string[,] WorkspaceTabs={{"General","通用"},{"Listening","听译"},{"Screenshots","截图"},{"Shortcuts","快捷键"},{"Appearance","外观"}};
+    internal static readonly string[] SettingsTabs={"hubGeneral","listenTitle","hubShot","toolsShortcuts","appearance"};
     static readonly string[] WorkspaceTabIcons={"settings","listen","capture","controller","appearance"};
     static readonly string[,] WorkspaceSteps={{"Microphone","录音设备"},{"Listening","听译"},
         {"Subtitle position","字幕校准"},{"Subtitle options","字幕选项"},{"Voice output","语音译文"},
@@ -73,6 +79,7 @@ internal sealed partial class VrPanel {
         internal Action Invoke;
         internal string Hint;
         internal int Entry;
+        internal Action<int> BeginDrag;
     }
     sealed class WorkspaceLine {
         internal VrHistoryEntry Entry;
@@ -82,6 +89,12 @@ internal sealed partial class VrPanel {
     Dictionary<string,VrBinding> WorkspaceBindings {get {return settings().VrBindings??workspaceDefaultBindings;}}
     static readonly Dictionary<string,VrBinding> workspaceDefaultBindings=VrWorkspaceRules.Defaults();
     internal void WorkspaceRefresh() {workspaceSerial++;updateNeeded=true;}
+    internal void WorkspacePairChanged() {
+        // Language choices close over the old side and pair. Do not apply a stale click.
+        if(workspaceChoices!=null&&workspaceTab==0&&workspaceEditAction==null)CloseWorkspaceChoices();
+        if(recordDrawer)SetRecordDrawer(false);
+        WorkspaceRefresh();
+    }
     bool ChangeWorkspace(Action<Settings> change) {
         bool saved=SaveWorkspace!=null&&SaveWorkspace(change);
         if(!saved) {hint=locale().Get("saveFailed");hintUntil=clock.ElapsedMilliseconds+2500;}
@@ -89,14 +102,20 @@ internal sealed partial class VrPanel {
         return saved;
     }
     internal void OpenWorkspaceSetup() {
+        CloseWorkspaceChoices();ClearRange();EndShortcutEdit();
+        if(historyOpen)SetHistoryOpen(false);
+        workspaceHidden=false;workspaceCaptionDraft=null;
         workspaceSettings=true;workspaceStep=0;workspaceTab=0;
         ChangeWorkspace(s=>s.VrWorkspaceConfigured=false);
     }
     void OpenWorkspaceSettings() {
+        EndShortcutEdit();
         workspaceSettings=true;workspaceTab=0;workspaceEditAction=null;workspaceChoices=null;workspaceCaptionDraft=null;WorkspaceRefresh();
     }
     void CloseWorkspaceSettings() {
         if(!settings().VrWorkspaceConfigured)return;
+        ClearRange();EndShortcutEdit();
+        pressed=hoveredAction=0;workspaceDrag=workspaceTrackDrag=false;
         workspaceSettings=false;workspaceEditAction=null;workspaceChoices=null;workspaceCaptionDraft=null;WorkspaceRefresh();
     }
     void OpenWorkspaceDetail(string title,string text,bool canCopy=false) {
@@ -212,19 +231,21 @@ internal sealed partial class VrPanel {
     }
     internal string WorkspaceActionName(string name) {
         switch(name) {
+            case "main":return locale().Get("keyMain");
+            case "stop":return locale().Get("keyStop");
             case "mode":return locale().Get("recordMode");
-            case "record":return locale().Get("recordTool");
-            case "confirm":return Word("Confirm send","确认发送");
+            case "record":return locale().Get("keyStart");
+            case "confirm":return locale().Get("keyConfirm");
             case "redo":return locale().Get("replySpeakAgain");
             case "revise":return locale().Get("vrReplyRevise");
             case "cancel":return locale().Get("vrReplyCancel");
-            case "conversation":return Word("Toggle conversation","切换对话模式");
+            case "conversation":return locale().Get("keyMode");
             case "listen":return locale().Get("listenTitle");
             case "full":return locale().Get("vrCaptureFull");
             case "region":return locale().Get("vrCapturePartial");
-            case "text":return Word("Send focused translation","发送聚焦译文");
-            case "voice":return Word("Send focused voice","发送聚焦语音");
-            default:return Word("Show / hide panel","显示 / 隐藏面板");
+            case "text":return locale().Get("keyText");
+            case "voice":return locale().Get("keyVoice");
+            default:return locale().Get("keyPanel");
         }
     }
     internal string WorkspaceKeyName(int key) {
@@ -232,10 +253,12 @@ internal sealed partial class VrPanel {
         return key<6?name:locale().Get(name);
     }
     internal string WorkspaceBindingLabel(string action) {
-        VrBinding binding;
-        if(!WorkspaceBindings.TryGetValue(action,out binding)||!VrWorkspaceRules.Valid(binding)) return Word("Unassigned","未设置");
+        return BindingLabel(GetWorkspaceBinding(action));
+    }
+    internal string BindingLabel(VrBinding binding) {
+        if(!VrWorkspaceRules.Valid(binding))return locale().Get("keyNone");
         string keys=String.Join(" + ",binding.Keys.Distinct().Select(WorkspaceKeyName));
-        return keys+(binding.Gesture==0?" ×2":binding.Gesture==1?"": " · "+locale().Get("ovrGesture_"+VrWorkspaceRules.Gestures[binding.Gesture]));
+        return keys+(binding.Gesture==0?" ×2":binding.Gesture==1||binding.Gesture==13?"":binding.Gesture==7?" · "+binding.Threshold+"%":" · "+locale().Get("ovrGesture_"+VrWorkspaceRules.Gestures[binding.Gesture]));
     }
     void WorkspaceButton(Graphics g,Rectangle area,string caption,string icon,DesktopTheme theme,Action action,
         bool enabled=true,bool primary=false,string tooltip=null,int entry=0,bool quiet=false,Font captionFont=null) {
@@ -261,6 +284,47 @@ internal sealed partial class VrPanel {
         }
         if(action!=null||tooltip!=null) workspaceControls.Add(new WorkspaceControl {Area=area,Invoke=enabled?action:null,Hint=tooltip,Entry=entry});
     }
+    int rangePreview,rangeSerial,rangeRow;
+    Action<int> rangeCommit,rangeLive;
+    Func<int,int> rangeValue;
+    void ClearRange() {rangeCommit=rangeLive=null;rangeValue=null;rangePreview=0;updateNeeded=true;}
+    void WorkspaceRange(Graphics g,int x,int y,int width,string title,DesktopTheme theme,int value,int min,int max,int reset,
+        Action<int> set,int step=5,string unit="%",bool live=false) {
+        int right=x+width;
+        var line=new Rectangle(right-369,y+5,171,40);
+        var bar=new Rectangle(line.Left+8,line.Y+18,line.Width-16,5);
+        int shown=rangeCommit!=null&&rangeRow==y&&rangeSerial==workspaceSerial?rangePreview:value;
+        Surface(g,new Rectangle(x,y,width,50),theme.Panel,theme.Border,8);
+        Label(g,title,labelFont,theme.Text,new Rectangle(x+12,y,width-445,50),false);
+        WorkspaceButton(g,new Rectangle(right-421,y+5,48,40),"−",null,theme,()=>set(Math.Max(min,value-step)),value>min);
+        int tip=bar.X+(int)Math.Round((shown-min)*bar.Width/(double)Math.Max(1,max-min));
+        using(var fg=new SolidBrush(theme.Primary))
+        using(var bg=new SolidBrush(theme.Highlight)) {
+            g.FillRectangle(bg,bar);g.FillRectangle(fg,bar.X,bar.Y,Math.Max(0,tip-bar.X),bar.Height);g.FillEllipse(fg,tip-7,bar.Y-5,15,15);
+        }
+        Func<int,int> at=p=>p<=bar.Left?min:p>=bar.Right?max:VrCaptionProfile.Clamp(reset+
+            (int)Math.Round((min-reset+(p-bar.Left)*(max-min)/(double)bar.Width)/step)*step,min,max);
+        workspaceControls.Add(new WorkspaceControl {Area=line,Hint=title,Invoke=()=>set(at(lastPointer.X)),BeginDrag=p=>{
+            rangeRow=y;rangeSerial=workspaceSerial;rangeValue=at;rangeCommit=set;rangePreview=at(p);
+            rangeLive=live?set:null;
+            if(rangeLive!=null)rangeLive(rangePreview);
+            updateNeeded=true;
+        }});
+        WorkspaceButton(g,new Rectangle(right-194,y+5,48,40),"+",null,theme,()=>set(Math.Min(max,value+step)),value<max);
+        Label(g,shown+unit,labelFont,theme.Text,new Rectangle(right-143,y,86,50),true);
+        WorkspaceButton(g,new Rectangle(right-53,y+5,47,40),"","undo",theme,()=>set(reset),tooltip:locale().Get("keyReset"));
+    }
+    void WorkspaceSegment(Graphics g,int x,int y,int width,string name,string[] choices,int current,DesktopTheme theme,Action<int> choose) {
+        Surface(g,new Rectangle(x,y,width,50),theme.Panel,theme.Border,8);
+        int pad=String.IsNullOrEmpty(name)?3:Math.Min(236,width/3);
+        if(pad>3)Label(g,name,labelFont,theme.Text,new Rectangle(x+12,y,pad-20,50),false);
+        int size=(width-pad-3)/choices.Length;
+        for(int i=0;i<choices.Length;i++) {
+            int index=i;
+            var r=new Rectangle(x+pad+i*size+2,y+4,size-4,42);
+            WorkspaceButton(g,r,choices[i],null,theme,()=>choose(index),primary:index==current,quiet:index!=current);
+        }
+    }
     void WorkspaceRow(Graphics g,int x,int y,int width,string name,string value,DesktopTheme theme,Action action,string glyph=null) {
         Surface(g,new Rectangle(x,y,width,50),theme.Panel,theme.Border,8);
         Label(g,name,labelFont,theme.Text,new Rectangle(x+12,y,Math.Max(60,width-247),50),false);
@@ -284,101 +348,15 @@ internal sealed partial class VrPanel {
         SwitchButton(g,area,enabled?Word("On","开"):Word("Off","关"),enabled,theme,compact:true);
         workspaceControls.Add(new WorkspaceControl {Area=area,Invoke=action,Hint=label});
     }
-    void DrawWorkspaceShortcutEditor(Graphics g,DesktopTheme theme,int x,int width) {
-        int y=123;
-        Label(g,WorkspaceActionName(workspaceEditAction),titleFont,theme.Text,new Rectangle(x,y-42,width,40),false);
-        WorkspaceRow(g,x,y,width,locale().Get("ovrButton"),WorkspaceKeyName(workspaceBinding.Key),theme,
-            ()=>OpenWorkspaceChoices(OvrRecordingBinding.Buttons.Select((_,i)=>WorkspaceKeyName(i)).ToArray(),i=>{
-                workspaceBinding.Key=i;
-                if(!OvrRecordingBinding.SupportsGesture(i,VrWorkspaceRules.Gestures[workspaceBinding.Gesture]))
-                    workspaceBinding.Gesture=i>=10?5:1;
-                workspaceBinding.Partners=new int[0];workspaceProblem="";
-            }));
-        WorkspaceRow(g,x,y+56,width,locale().Get("ovrGesture"),locale().Get("ovrGesture_"+VrWorkspaceRules.Gestures[workspaceBinding.Gesture]),theme,()=>{
-            var actions=Enumerable.Range(0,VrWorkspaceRules.Gestures.Length).Where(i=>
-                OvrRecordingBinding.SupportsGesture(workspaceBinding.Key,VrWorkspaceRules.Gestures[i])).ToArray();
-            OpenWorkspaceChoices(actions.Select(i=>locale().Get("ovrGesture_"+VrWorkspaceRules.Gestures[i])).ToArray(),i=>{
-                workspaceBinding.Gesture=actions[i];workspaceProblem="";
-            });
-        });
-        if(workspaceBinding.Gesture==13) WorkspaceRow(g,x,y+112,width,Word("Combination keys","组合键"),
-            (workspaceBinding.Partners??new int[0]).Length==0?Word("Choose keys","选择按键"):
-                String.Join(" + ",workspaceBinding.Partners.Select(WorkspaceKeyName)),theme,()=>{
-            var keys=Enumerable.Range(0,10).Where(i=>i!=workspaceBinding.Key).ToArray();
-            Action show=null;
-            show=()=>OpenWorkspaceChoices(keys.Select(i=>(workspaceBinding.Partners.Contains(i)?"✓   ":"＋   ")+WorkspaceKeyName(i))
-                .Concat(new[]{locale().Get("done")}).ToArray(),i=>{
-                    if(i==keys.Length)return;
-                    int k=keys[i];
-                    workspaceBinding.Partners=workspaceBinding.Partners.Contains(k)?workspaceBinding.Partners.Where(p=>p!=k).ToArray():
-                        workspaceBinding.Partners.Concat(new[]{k}).ToArray();
-                    show();
-                });
-            show();
-        });
-        if(workspaceBinding.Gesture==7) WorkspaceRow(g,x,y+112,width,Word("Trigger threshold","触发力度"),
-            workspaceBinding.Threshold+"%",theme,()=>OpenWorkspaceChoices(Enumerable.Range(5,15).Select(i=>i*5+"%").ToArray(),
-                i=>workspaceBinding.Threshold=25+i*5));
-        if(workspaceProblem.Length>0) Label(g,workspaceProblem,labelFont,theme.Text,new Rectangle(x,299,width,45),false);
-        WorkspaceButton(g,new Rectangle(x,388,117,43),Word("Back","返回"),null,theme,()=>{workspaceEditAction=null;WorkspaceRefresh();});
-        WorkspaceButton(g,new Rectangle(x+125,388,122,43),Word("Clear binding","清除绑定"),null,theme,()=>SaveWorkspaceBinding(null));
-        WorkspaceButton(g,new Rectangle(x+width-168,388,168,43),locale().Get("save"),null,theme,()=>SaveWorkspaceBinding(workspaceBinding),primary:true);
-    }
-    void SaveWorkspaceBinding(VrBinding value) {
-        workspaceProblem=StoreWorkspaceBinding(workspaceEditAction,value);
-        if(workspaceProblem.Length==0)workspaceEditAction=null;
-    }
     internal VrBinding GetWorkspaceBinding(string action) {
-        VrBinding binding;
-        return WorkspaceBindings.TryGetValue(action,out binding)&&VrWorkspaceRules.Valid(binding)?binding:null;
+        return VrWorkspaceRules.Binding(WorkspaceBindings,action);
     }
     internal string StoreWorkspaceBinding(string action,VrBinding value) {
-        if(value==null&&(action=="confirm"||action=="redo"||action=="cancel"))
-            return Word("This shortcut is required. Choose another key.","此快捷键必须保留，请选择另一个键位。");
-        if(value!=null&&!VrWorkspaceRules.Valid(value))
-            return Word("Choose a supported key and action.","请选择有效的按键和动作，组合键至少需要两个键。");
-        string conflict=value==null?null:VrWorkspaceRules.Conflict(WorkspaceBindings,action,value);
-        if(conflict!=null) return Word("Conflicts with ","此键与「")+WorkspaceActionName(conflict)+Word(".","」冲突。");
-        return ChangeWorkspace(config=>{
-            var values=new Dictionary<string,VrBinding>(config.VrBindings??VrWorkspaceRules.Defaults());
-            if(value==null) values.Remove(action);
-            else values[action]=value;
-            if(action=="redo"||action=="confirm"||action=="cancel"||action=="record")
-                config.VrGuidedReplies=0;
-            config.VrBindings=values;
-        })?"":locale().Get("saveFailed");
+        var plan=PlanBinding(action,value);
+        if(plan.Save==null)return plan.Other==null?locale().Get("keyChoose"):locale().Get("keyConflict",WorkspaceActionName(plan.Other));
+        return SaveBindings(plan.Save,action!="main"&&!ReplyKeysLinked)?"":locale().Get("saveFailed");
     }
-    void DrawWorkspaceShortcuts(Graphics g,DesktopTheme theme,int x,int width,int y,bool setup) {
-        if(workspaceEditAction!=null) {DrawWorkspaceShortcutEditor(g,theme,x,width);return;}
-        var actions=setup?new[]{"record","confirm","redo","cancel","revise"}:VrWorkspaceRules.Actions;
-        int columns=setup?1:2,cell=(width-(columns-1)*10)/columns;
-        for(int i=0;i<actions.Length;i++) {
-            string action=actions[i];
-            int left=x+(i%columns)*(cell+10),top=y+(i/columns)*(setup?53:52);
-            var area=new Rectangle(left,top,cell,48);
-            Surface(g,area,theme.Panel,theme.Border,8);
-            int buttonWidth=setup?175:106;
-            Label(g,WorkspaceActionName(action),labelFont,theme.Text,new Rectangle(left+10,top,cell-buttonWidth-17,48),false);
-            var buttonArea=new Rectangle(area.Right-buttonWidth-5,top+4,buttonWidth,40);
-            string shortcut=WorkspaceBindingLabel(action);
-            VrBinding assigned;
-            string trigger=shortcut;
-            if(!VrText.CaptionFits(g,shortcut,labelFont,Rectangle.Inflate(buttonArea,-6,0))&&
-                WorkspaceBindings.TryGetValue(action,out assigned)&&VrWorkspaceRules.Valid(assigned)) {
-                trigger=assigned.Gesture==13?assigned.Keys.Distinct().Count()+Word(" keys"," 键组合"):
-                    Word("Assigned","已设置");
-            }
-            WorkspaceButton(g,buttonArea,trigger,null,theme,()=>{
-                VrBinding binding=GetWorkspaceBinding(action);
-                workspaceBinding=binding!=null?new VrBinding {Key=binding.Key,
-                    Gesture=binding.Gesture,Partners=(binding.Partners??new int[0]).ToArray(),Threshold=binding.Threshold}:new VrBinding {Gesture=1};
-                workspaceEditAction=action;workspaceProblem="";WorkspaceRefresh();
-            },tooltip:shortcut);
-        }
-        int footer=y+(int)Math.Ceiling(actions.Length/(double)columns)*(setup?53:52)+4;
-        if(!setup) WorkspaceSwitchRow(g,x,footer,width,Word("Conversation mode","对话模式"),theme,settings().VrReplyDirect,WorkspaceToggleConversation);
-    }
-    string CountLabel(int value) {return value==0?Word("Immediately","立即截图"):value+Word(" s"," 秒");}
+    string CountLabel(int value) {return value==0?locale().Get("hubNow"):locale().Get("hubSeconds",value);}
     void PickWorkspaceMicrophone(Rectangle anchor) {
         var devices=WorkspaceMicrophones().Where(d=>VoiceSendRules.IsSafeAutomaticInput(d.Name)).ToArray();
         OpenWorkspaceChoices(devices.Select(device=>device.Name).ToArray(),i=>{
@@ -445,23 +423,17 @@ internal sealed partial class VrPanel {
         Label(g,locale().Get("vrCaptionAlign"),titleFont,theme.Text,new Rectangle(38,25,720,52),false);
         Label(g,locale().Get("vrCaptionSampleHelp"),
             labelFont,theme.Muted,new Rectangle(38,77,802,48),false);
-        var labels=new[]{Word("Horizontal","水平位置"),Word("Vertical","竖直位置"),Word("Size","大小"),Word("Opacity","不透明度")};
-        var values=new[]{draft.Horizontal,draft.Vertical,draft.Scale,draft.Opacity};
-        var edits=new Action<int>[] {
-            delta=>{draft.Horizontal=VrCaptionProfile.Clamp(draft.Horizontal+delta*2,-25,25);FitCaptionVertical(draft,0);},
-            delta=>FitCaptionVertical(draft,delta*5),
-            delta=>{draft.Scale=VrCaptionProfile.Clamp(draft.Scale+delta*5,65,135);FitCaptionVertical(draft,0);},
-            delta=>draft.Opacity=VrCaptionProfile.Clamp(draft.Opacity+delta*5,25,100)
-        };
-        for(int i=0;i<labels.Length;i++) {
-            int top=134+i*71;
-            var adjust=edits[i];
-            Surface(g,new Rectangle(38,top,802,58),theme.Panel,theme.Border,8);
-            Label(g,labels[i],labelFont,theme.Text,new Rectangle(52,top,480,58),false);
-            Label(g,values[i]+(i<2?" cm":"%"),labelFont,theme.Text,new Rectangle(627,top,104,58),true);
-            WorkspaceButton(g,new Rectangle(561,top+6,62,46),"−",null,theme,()=>{adjust(-1);WorkspaceRefresh();});
-            WorkspaceButton(g,new Rectangle(733,top+6,91,46),"+",null,theme,()=>{adjust(1);WorkspaceRefresh();});
-        }
+        int minimum,maximum;
+        draft.VerticalLimits(captionLeftEye,captionRightEye,out minimum,out maximum);
+        // Only the calibration draft changes during a drag. Both subtitle lanes use it until Save or Cancel.
+        WorkspaceRange(g,38,138,802,locale().Get("hubHorizontal"),theme,draft.Horizontal,-25,25,0,
+            v=>{draft.Horizontal=v;FitCaptionVertical(draft,0);},2," cm",true);
+        WorkspaceRange(g,38,209,802,locale().Get("hubVertical"),theme,draft.Vertical,minimum,maximum,0,
+            v=>draft.Vertical=v,5," cm",true);
+        WorkspaceRange(g,38,280,802,locale().Get("hubSize"),theme,draft.Scale,65,135,100,
+            v=>{draft.Scale=v;FitCaptionVertical(draft,0);},live:true);
+        WorkspaceRange(g,38,351,802,locale().Get("hubOpacity"),theme,draft.Opacity,25,100,100,
+            v=>draft.Opacity=v,live:true);
         WorkspaceButton(g,new Rectangle(38,484,140,45),locale().Get("cancel"),null,theme,()=>{workspaceCaptionDraft=null;WorkspaceRefresh();});
         WorkspaceButton(g,new Rectangle(184,484,170,45),locale().Get("vrCalibrationReset"),null,theme,
             ()=>{workspaceCaptionDraft=new VrCaptionProfile();WorkspaceRefresh();});
@@ -482,24 +454,35 @@ internal sealed partial class VrPanel {
             default:return false;
         }
     }
+    void DrawCaptionOptions(Graphics g,DesktopTheme theme,int x,int y,int width,Settings config) {
+        if(!config.VrWorkspaceConfigured) {
+            WorkspaceSegment(g,x,y,width,locale().Get("vrListenDisplay"),ListenPreferences.DisplayKeys.Select(k=>locale().Get(k)).ToArray(),
+                ListenPreferences.DisplayIndex(config.ListenDisplay),theme,i=>ChangeWorkspace(s=>s.ListenDisplay=ListenPreferences.Displays[i]));
+            y+=57;
+        }
+        var times=new[]{3,5,8};
+        WorkspaceSegment(g,x,y,width,locale().Get("hubHold"),times.Select(n=>locale().Get("hubSeconds",n)).ToArray(),
+            Array.IndexOf(times,config.VrCaptionHold),theme,i=>ChangeWorkspace(s=>s.VrCaptionHold=times[i]));
+    }
     void DrawWorkspacePage(Graphics g,DesktopTheme theme,VrOverlayFrame frame) {
         bool setup=!settings().VrWorkspaceConfigured;
         var config=settings();
         int x=setup?38:188,width=setup?804:671;
         int titleY=setup?25:13;
-        string title=setup?Word(WorkspaceSteps[workspaceStep,0],WorkspaceSteps[workspaceStep,1]):Word(WorkspaceTabs[workspaceTab,0],WorkspaceTabs[workspaceTab,1]);
+        var lang=locale();
+        string title=setup?Word(WorkspaceSteps[workspaceStep,0],WorkspaceSteps[workspaceStep,1]):locale().Get(SettingsTabs[workspaceTab]);
         if(!setup) {
             Surface(g,new Rectangle(14,14,152,532),theme.Panel,theme.Border,12);
             var heading=new Rectangle(26,21,128,48);
             string settingsTitle=locale().Get("settings");
             Label(g,settingsTitle,VrText.CaptionFits(g,settingsTitle,titleFont,heading)?titleFont:labelFont,theme.Text,heading,false);
-            for(int i=0;i<5;i++) {
+            for(int i=0;i<SettingsTabs.Length;i++) {
                 int index=i;
-                string name=Word(WorkspaceTabs[i,0],WorkspaceTabs[i,1]);
+                string name=locale().Get(SettingsTabs[i]);
                 var area=new Rectangle(24,79+i*53,132,46);
                 var font=VrText.Measure(g,name,labelFont,400,System.Windows.Forms.TextFormatFlags.SingleLine).Width<=area.Width-49?labelFont:rubyFont;
                 string glyph=VrText.Measure(g,name,font,400,System.Windows.Forms.TextFormatFlags.SingleLine).Width<=area.Width-49?WorkspaceTabIcons[i]:null;
-                WorkspaceButton(g,area,name,glyph,theme,()=>{workspaceTab=index;workspaceEditAction=null;WorkspaceRefresh();},
+                WorkspaceButton(g,area,name,glyph,theme,()=>{EndShortcutEdit();workspaceTab=index;WorkspaceRefresh();},
                     primary:workspaceTab==i,captionFont:font);
             }
             WorkspaceButton(g,workspaceClose,"","clear",theme,CloseWorkspaceSettings);
@@ -509,14 +492,14 @@ internal sealed partial class VrPanel {
         Action<int> timerChoice=selected=>ChangeWorkspace(value=>value.VrScreenshotCountdown=new[]{0,1,3}[selected]);
         Action<bool> showInView=enabled=>ChangeWorkspace(value=>value.VrCaptureInView=enabled);
         if(setup&&workspaceStep==SetupMic) {
-            WorkspacePickerRow(g,x,y,width,Word("Microphone","麦克风"),String.IsNullOrEmpty(config.DeviceName)?Word("Choose device","选择设备"):config.DeviceName,
+            WorkspacePickerRow(g,x,y,width,locale().Get("microphone"),String.IsNullOrEmpty(config.DeviceName)?Word("Choose device","选择设备"):config.DeviceName,
                 theme,PickWorkspaceMicrophone);
             Label(g,Word("Pick the microphone you speak into. You can return here later.","请选择你说话用的麦克风。稍后也可以回来设置。"),labelFont,theme.Muted,
                 new Rectangle(x,y+60,width,48),false);
         } else if((setup&&workspaceStep==SetupListen)||!setup&&workspaceTab==1) {
             string source=config.ListenMode=="vrchat"?"VRChat":config.ListenMode=="process"?config.ListenProcess:
                 config.ListenMode=="device"?locale().Get("listenDevice"):Word("Choose source","选择来源");
-            WorkspacePickerRow(g,x,y,width,Word("Listen source","听译来源"),source,theme,PickWorkspaceListenSource);
+            WorkspacePickerRow(g,x,y,width,locale().Get("hubSource"),source,theme,PickWorkspaceListenSource);
             var sources=ListenPreferences.SourceNames(locale());
             var selectedSource=PairLanguage.ListenSource(config.ListenSourceLanguage);
             WorkspacePickerRow(g,x,y+57,width,locale().Get("listenRecognitionLanguage"),selectedSource==null?sources[0]:selectedSource.Name(locale()),
@@ -524,14 +507,18 @@ internal sealed partial class VrPanel {
                     var selected=ListenPreferences.SourceAt(i);
                     ChangeWorkspace(s=>s.ListenSourceLanguage=selected==null?"":selected.Code);
                 },anchor));
-            if(!setup) WorkspaceSwitchRow(g,x,y+114,width,Word("Cinematic subtitles","电影式字幕"),theme,config.VrConversationHud,
-                ()=>ChangeWorkspace(s=>s.VrConversationHud=!s.VrConversationHud));
             if(!setup) {
-                WorkspacePickerRow(g,x,y+171,width,Word("Text shown","字幕内容"),frame.ListenDisplay,theme,PickWorkspaceDisplay);
-                WorkspacePickerRow(g,x,y+228,width,Word("Subtitle display time","字幕停留"),config.VrCaptionHold+Word(" s"," 秒"),theme,
-                    anchor=>OpenWorkspaceChoices(new[]{"3","5","8"},i=>ChangeWorkspace(s=>s.VrCaptionHold=new[]{3,5,8}[i]),anchor));
-                WorkspaceRow(g,x,y+285,width,Word("Subtitle position","字幕校准"),locale().Get("vrCalibrationStart"),
-                    theme,()=>OpenWorkspaceCalibration(false));
+                WorkspaceSwitchRow(g,x,y+114,width,lang.Get("hubCaption"),theme,config.VrConversationHud,
+                    ()=>ChangeWorkspace(s=>s.VrConversationHud=!s.VrConversationHud));
+                if(config.VrConversationHud)DrawCaptionOptions(g,theme,x,y+171,width,config);
+                int bottom=y+(config.VrConversationHud?228:171);
+                WorkspaceRow(g,x,bottom,width,lang.Get("hubCalibrate"),lang.Get("vrCalibrationStart"),theme,()=>OpenWorkspaceCalibration(false));
+                var targets=PairLanguage.Available;
+                WorkspacePickerRow(g,x,bottom+57,width,lang.Get("listenOutputLanguage"),String.IsNullOrEmpty(config.ListenTargetLanguage)?lang.Get("listenFollowUi"):PairLanguage.ListenTarget(config,lang).Name(lang),theme,
+                    anchor=>OpenWorkspaceChoices(new[]{lang.Get("listenFollowUi")}.Concat(targets.Select(l=>l.Name(lang))).ToArray(),
+                        i=>ChangeWorkspace(s=>s.ListenTargetLanguage=i==0?"":targets[i-1].Code),anchor));
+                WorkspaceSwitchRow(g,x,bottom+114,width,lang.Get("listenIdentifySpeakers"),theme,config.ListenSpeakers,
+                    ()=>ChangeWorkspace(s=>s.ListenSpeakers=!s.ListenSpeakers));
             }
         } else if(setup&&workspaceStep==SetupCaptionPosition) {
             WorkspaceRow(g,x,y,width,Word("Position, size and opacity","位置、大小和不透明度"),locale().Get("vrCalibrationStart"),
@@ -539,11 +526,9 @@ internal sealed partial class VrPanel {
         } else if(setup&&workspaceStep==SetupCaptions) {
             WorkspaceSwitchRow(g,x,y,width,title,theme,config.VrConversationHud,
                 ()=>ChangeWorkspace(s=>s.VrConversationHud=!s.VrConversationHud));
-            WorkspacePickerRow(g,x,y+57,width,Word("Text shown","字幕内容"),frame.ListenDisplay,theme,PickWorkspaceDisplay);
-            WorkspacePickerRow(g,x,y+114,width,Word("Subtitle display time","字幕停留"),config.VrCaptionHold+Word(" s"," 秒"),theme,
-                anchor=>OpenWorkspaceChoices(new[]{"3","5","8"},i=>ChangeWorkspace(s=>s.VrCaptionHold=new[]{3,5,8}[i]),anchor));
+            if(config.VrConversationHud)DrawCaptionOptions(g,theme,x,y+57,width,config);
         } else if(setup&&workspaceStep==SetupVoice) {
-            WorkspaceRow(g,x,y,width,Word("Virtual microphone","虚拟麦克风"),Word("Auto configure","自动配置"),theme,WorkspaceVoiceCable,"voiceSend");
+            WorkspaceRow(g,x,y,width,locale().Get("hubCable"),locale().Get("hubAutoConfig"),theme,WorkspaceVoiceCable,"voiceSend");
             Label(g,frame.CanConfigureAutoVoice?Word("Voice output is available.","语音译文已可用。"):locale().Get("voiceSendNoRoute"),
                 labelFont,theme.Muted,new Rectangle(x,y+61,width,44),false);
         } else if(setup&&workspaceStep==SetupFraming) {
@@ -551,27 +536,28 @@ internal sealed partial class VrPanel {
         } else if((setup&&workspaceStep==SetupScreenshots)||!setup&&workspaceTab==2) {
             if(!setup) WorkspaceRow(g,x,y,width,locale().Get("vrCalibrationTitle"),locale().Get("vrCalibrationStart"),theme,OpenCalibration,"capture");
             int optionsY=setup?y:y+57;
-            WorkspacePickerRow(g,x,optionsY,width,Word("Full screenshot countdown","全屏倒计时"),CountLabel(VrWorkspaceRules.Countdown(config.VrScreenshotCountdown)),theme,
-                anchor=>OpenWorkspaceChoices(new[]{CountLabel(0),CountLabel(1),CountLabel(3)},timerChoice,anchor));
-            WorkspaceSwitchRow(g,x,optionsY+57,width,Word("Show in view","在视野中显示"),theme,config.VrCaptureInView,
+            WorkspaceSegment(g,x,optionsY,width,lang.Get("hubDelay"),new[]{CountLabel(0),CountLabel(1),CountLabel(3)},
+                Array.IndexOf(new[]{0,1,3},VrWorkspaceRules.Countdown(config.VrScreenshotCountdown)),theme,timerChoice);
+            WorkspaceSwitchRow(g,x,optionsY+57,width,locale().Get("pcAutoView"),theme,config.VrCaptureInView,
                 ()=>showInView(!config.VrCaptureInView));
-            if(!setup) WorkspaceRow(g,x,optionsY+114,width,Word("Screenshot history","截图历史"),Word("Open","打开"),theme,
-                ()=>SetHistoryView(true,true),"history");
+            if(!setup) {
+                WorkspaceRow(g,x,optionsY+114,width,lang.Get("hubShotHistory"),lang.Get("hubOpen"),theme,()=>SetHistoryView(true,true),"history");
+            }
         } else if((setup&&workspaceStep==SetupKeys)||!setup&&workspaceTab==3) {
             DrawWorkspaceShortcuts(g,theme,x,width,y,setup);
         } else if(workspaceTab==4) {
-            WorkspacePickerRow(g,x,y,width,locale().Get("appearance"),locale().Get("theme."+DesktopTheme.Current.Id),theme,
-                anchor=>OpenWorkspaceChoices(DesktopTheme.Choices.Select(key=>locale().Get("theme."+key)).ToArray(),
-                    i=>ChangeWorkspace(s=>s.DesktopAppearance=DesktopTheme.Choices[i]),anchor));
-            WorkspacePickerRow(g,x,y+57,width,locale().Get("vrPanelSize"),PanelScale(config.VrPanelScale)+"%",theme,
-                anchor=>OpenWorkspaceChoices(new[]{"75%","100%","125%","150%","175%"},i=>ChangeWorkspace(s=>s.VrPanelScale=75+i*25),anchor));
-            WorkspaceSwitchRow(g,x,y+114,width,Word("Fade when looking away","视线移开时渐隐"),theme,config.VrPanelGazeFade,
+            WorkspaceSegment(g,x,y,width,lang.Get("appearance"),DesktopTheme.Choices.Select(k=>lang.Get("theme."+k)).ToArray(),
+                Array.IndexOf(DesktopTheme.Choices,DesktopTheme.Current.Id),theme,i=>ChangeWorkspace(s=>s.DesktopAppearance=DesktopTheme.Choices[i]));
+            WorkspaceRange(g,x,y+57,width,lang.Get("vrPanelSize"),theme,PanelScale(config.VrPanelScale),75,175,100,
+                value=>ChangeWorkspace(s=>s.VrPanelScale=value));
+            WorkspaceSwitchRow(g,x,y+114,width,lang.Get("hubFade"),theme,config.VrPanelGazeFade,
                 ()=>ChangeWorkspace(s=>s.VrPanelGazeFade=!s.VrPanelGazeFade));
+            Label(g,lang.Get("hubGaze"),labelFont,theme.Muted,new Rectangle(x+8,y+175,width-16,50),false);
         } else {
             var pair=PairLanguage.Defaults(config,locale());
             int own=config.PairSwapped?1:0;
-            Label(g,Word("My language","主语言"),labelFont,theme.Muted,new Rectangle(x,y,width/2,26),false);
-            Label(g,Word("Translation language","翻译语言"),labelFont,theme.Muted,new Rectangle(x+width/2+31,y,width/2-31,26),false);
+            Label(g,locale().Get("myLanguage"),labelFont,theme.Muted,new Rectangle(x,y,width/2,26),false);
+            Label(g,locale().Get("otherLanguage"),labelFont,theme.Muted,new Rectangle(x+width/2+31,y,width/2-31,26),false);
             var first=new Rectangle(x,y+30,(width-62)/2,43);
             var second=new Rectangle(x+width-(width-62)/2,y+30,(width-62)/2,43);
             Action<int,int,Rectangle> choose=(role,side,anchor)=>{
@@ -581,12 +567,11 @@ internal sealed partial class VrPanel {
             WorkspaceButton(g,first,pair[0].Name(locale()),"optionsDown",theme,()=>choose(0,own,first));
             WorkspaceButton(g,new Rectangle(x+(width-50)/2,y+30,50,43),"","swap",theme,WorkspaceSwap);
             WorkspaceButton(g,second,pair[1].Name(locale()),"optionsDown",theme,()=>choose(1,1-own,second));
-            WorkspaceRow(g,x,y+82,width,Word("Virtual microphone","虚拟麦克风"),Word("Auto configure","自动配置"),theme,WorkspaceVoiceCable,"voiceSend");
-            WorkspaceRow(g,x,y+139,width,Word("First-time setup","首次配置"),Word("Open setup","重新配置"),theme,OpenWorkspaceSetup,"settings");
-            WorkspacePickerRow(g,x,y+196,width,Word("Microphone","麦克风"),String.IsNullOrEmpty(config.DeviceName)?Word("Choose device","选择设备"):config.DeviceName,
+            WorkspacePickerRow(g,x,y+90,width,lang.Get("microphone"),String.IsNullOrEmpty(config.DeviceName)?lang.Get("chooseMicrophone"):config.DeviceName,
                 theme,PickWorkspaceMicrophone);
+            WorkspaceButton(g,new Rectangle(x,y+162,width,46),lang.Get("hubRerun"),"settings",theme,OpenWorkspaceSetup);
         }
-        if(setup&&workspaceEditAction==null) {
+        if(setup&&workspaceEditAction==null&&!keyResetPrompt) {
             if(workspaceStep>0) WorkspaceButton(g,new Rectangle(535,489,128,46),Word("Back","上一步"),null,theme,()=>{workspaceStep--;WorkspaceRefresh();});
             bool last=workspaceStep==SetupKeys;
             if(WorkspaceSetupNeedsConfiguration(frame)) {
@@ -787,7 +772,7 @@ internal sealed partial class VrPanel {
                 ()=>SetRecordDrawer(!recordDrawer),
                 primary:settings().OriginalSpeech,tooltip:locale().Get("recordMode"));
             shift+=91;
-            WorkspaceButton(g,new Rectangle(293+shift,483,139,43),Word("Conversation mode","对话模式"),null,theme,()=>{
+            WorkspaceButton(g,new Rectangle(293+shift,483,139,43),locale().Get("keyMode"),null,theme,()=>{
                 if(WorkspaceToggleConversation!=null)WorkspaceToggleConversation();
                 conversationDrawer=settings().VrReplyDirect;copyDrawer=false;WorkspaceRefresh();
             },primary:settings().VrReplyDirect);
@@ -807,7 +792,7 @@ internal sealed partial class VrPanel {
                 WorkspaceOptionDrawer(g,theme,new Rectangle(126+shift-91,423,232,54),locale().Get("vrRomaji"),
                     frame.AutoCopyRomaji,frame.AutoCopy,AutoCopyRomajiClick);
             else if(conversationDrawer)
-                WorkspaceOptionDrawer(g,theme,new Rectangle(293+shift,423,243,54),Word("Auto-send voice","自动发送语音"),
+                WorkspaceOptionDrawer(g,theme,new Rectangle(293+shift,423,243,54),locale().Get("hubVoiceAuto"),
                     settings().VrReplyOutput=="both",settings().VrReplyDirect&&frame.CanConfigureAutoVoice,
                     ()=>ChangeWorkspace(s=>s.VrReplyOutput=s.VrReplyOutput=="both"?"text":"both"),
                     frame.CanConfigureAutoVoice?locale().Get(settings().OriginalSpeech?"sameVoice":"translatedVoice"):locale().Get("voiceSendNoRoute"));
@@ -874,10 +859,17 @@ internal sealed partial class VrPanel {
             point.Y-feedView.Y+workspaceScroll<row.Top+row.Height);
         return line==null?-1:line.Entry.Id;
     }
+    internal static bool HiddenShortcut(string action) {
+        // A hidden wrist cannot define a pointed history entry or present image results.
+        return action=="record"||action=="stop"||action=="confirm"||action=="redo"||action=="cancel"||
+            action=="revise"||action=="listen"||action=="mode";
+    }
     void TickWorkspace(VrOverlayFrame frame,bool dashboard,long now) {
         if(SaveWorkspace==null)return;
-        bool ready=WorkspaceKeysReady&&!dashboard;
-        bool handsFree=WorkspaceConversationReady&&!dashboard&&!placement.Editing&&capturePanelText==null&&!historyOpen&&!workspaceHidden;
+        bool learning=LearningKeys;
+        if(learning)PollLearnedKeys(dashboard,now);
+        bool ready=!learning&&WorkspaceKeysReady&&!dashboard;
+        bool handsFree=WorkspaceKeysReady&&!dashboard&&capturePanelText==null&&!historyOpen&&!workspaceHidden;
         if(WorkspaceHandsFree!=null)WorkspaceHandsFree(handsFree);
         if(ready) {
             if(runtime.ReadWorkspaceControls(workspaceSamples)) {
@@ -885,21 +877,18 @@ internal sealed partial class VrPanel {
                 if(action=="panel") {
                     workspaceHidden=!workspaceHidden;
                     if(workspaceHidden) {
-                        if(interactive) runtime.Interactive(handle,false);
-                        interactive=false;inputFocus.Reset();
-                        mousePosition.Clear();pressed=0;
-                        PointerState=VrPointerState.Waiting;
-                        runtime.Hide(handle);
-                    } else runtime.Show(handle);
+                        RestWrist();
+                        runtime.Hide(handle);displayed=VisibleConfirmed=false;
+                    }
                     WorkspaceRefresh();
                 }
-                else if(!workspaceHidden&&action!=null) {
+                else if(action!=null&&(!workspaceHidden||HiddenShortcut(action))) {
                     if(action=="full"||action=="region") TriggerScreenshotShortcut(action=="region");
                     else if(action=="text"||action=="voice") SendPointedHistory(action=="voice");
                     else if(WorkspaceShortcut!=null)WorkspaceShortcut(action);
                 }
             } else workspaceInput.Reset();
-        } else {workspaceInput.Reset();if(settings().VrWorkspaceConfigured)runtime.ReleaseCaptureInput();}
+        } else {workspaceInput.Reset();if(!learning&&settings().VrWorkspaceConfigured)runtime.ReleaseCaptureInput();}
         if(!WorkspacePageOpen&&capturePanelText==null&&!historyOpen) {
             int before=workspaceRevision,selected=workspaceSelected;
             BuildWorkspaceLines(now);
@@ -910,7 +899,7 @@ internal sealed partial class VrPanel {
     internal bool WorkspaceTestClick(Point target) {
         int index=WorkspaceHit(target)-WorkspaceStart;
         if(index<0||index>=workspaceControls.Count||workspaceControls[index].Invoke==null)return false;
-        workspaceControls[index].Invoke();return true;
+        lastPointer=target;workspaceControls[index].Invoke();return true;
     }
     internal int WorkspaceTestFocus {get{return workspaceLines.Where(row=>row.Focused).Select(row=>row.Entry.Id).DefaultIfEmpty(-1).Single();}}
     internal void WorkspaceTestSelect(int id){SelectWorkspaceLine(id);}

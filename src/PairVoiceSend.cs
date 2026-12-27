@@ -9,6 +9,7 @@ using System.Windows.Forms;
 namespace VrLanguage {
 internal static class VoiceSendRules {
     internal static EndpointSettings SpeechProfile(Settings settings,string language) {
+        if(settings.ExplicitSpeechService&&settings.Speech.IsConfigured)return settings.Speech;
         if(PairWindow.StellaSupports(language)&&QuickPresets.CanReuseDeepSeekKey(settings.Translation))
             return new EndpointSettings {Url=QuickPresets.DeepSeekSpeech,Model="DeepSeek TTS",Protocol="deepseek-tts",
                 Voice="stella",EncryptedKey=settings.Translation.EncryptedKey};
@@ -58,7 +59,7 @@ internal sealed partial class PairWindow {
     bool HasVoiceOutput {get {return !String.IsNullOrWhiteSpace(settings.VoiceSendOutput);}}
     bool VoiceSendConflict {get {return listenSession!=null&&VoiceSendRules.Conflicts(settings,settings.VoiceSendOutput);}}
     int VoiceSendTicket(int side) {
-        if(settingsOpen||voiceOutputSetupOpen||resourcesDisposed) return -1;
+        if(voiceOutputSetupOpen||resourcesDisposed) return -1;
         if(sending!=null) return sending.Side==side&&!sending.Stop.IsCancellationRequested?voiceSendControlTicket:-1;
         int ticket=ChatboxTicket(side);
         return HasVoiceOutput&&!VoiceSendConflict&&ticket>=0&&VoiceSendRules.SpeechProfile(settings,languages[side].Code)!=null?
@@ -218,154 +219,17 @@ internal sealed partial class PairWindow {
         ReconcileAutomaticReply(previous);
         return true;
     }
-    void OpenVoiceOutput() {
-        OpenVoiceOutput(false);
-    }
     internal void ResumeVoiceOutput() {
-        if(VoiceCableSetup.ResumeReady) OpenVoiceOutput(true);
+        if(VoiceCableSetup.ResumeReady)OpenVoiceOutput(true);
     }
     void OpenVoiceOutput(bool resume,bool automaticSetup=false) {
-        if(voiceOutputSetupOpen||settingsOpen) return;
-        voiceOutputSetupOpen=true;
-        CancelVoiceSend(false);
-        voiceArm++;
-        try {
-            using(var dialog=new VoiceOutputDialog(ui,settings,autoVoiceSend,SaveVoiceOutput)) {
-                if(resume||automaticSetup) dialog.Shown+=(s,e)=>dialog.AutoSetup();
-                if(dialog.ShowDialog(this)!=DialogResult.OK) return;
-                if(!SaveVoiceOutput(dialog.Output,null)) return;
-                SetAutoVoiceSend(dialog.Automatic);
-            }
-        } finally {
-            voiceOutputSetupOpen=false;
-            RefreshVoiceSend();
-        }
+        if(voiceOutputSetupOpen||resourcesDisposed)return;
+        OpenSettingsCenter(1);
+        if(center!=null&&(resume||automaticSetup))center.RequestSetup();
     }
 }
 
-internal sealed class VoiceOutputDialog : Form {
-    readonly InterfaceText ui;
-    readonly MotionPicker routes=new MotionPicker {CornerRadius=8};
-    readonly ThemeSwitch auto=new ThemeSwitch {Dock=DockStyle.Fill};
-    readonly Label state=Style.Label("",10,Style.Muted);
-    readonly Button test,save,setup,undo,close,refresh;
-    readonly Settings configuration;
-    readonly Func<string,InputDevice,bool> applySettings;
-    ListenCapture.VoiceCableRoute[] devices=new ListenCapture.VoiceCableRoute[0];
-    CancellationTokenSource sample;
-    bool settingUp;
-    ListenCapture.VoiceCableRoute Route {get {return routes.SelectedIndex<=0?null:devices[routes.SelectedIndex-1];}}
-    internal string Output {get {return Route==null?"":Route.Playback.Id;}}
-    internal bool Automatic {get {return Output.Length>0&&auto.Checked;}}
-    internal VoiceOutputDialog(InterfaceText ui,Settings settings,bool automatic,Func<string,InputDevice,bool> applySettings) {
-        this.ui=ui;
-        configuration=settings;
-        this.applySettings=applySettings;
-        PairUi.StyleForm(this);Text=ui.Get("voiceSendTitle");
-        StartPosition=FormStartPosition.CenterParent;
-        ShowInTaskbar=MinimizeBox=MaximizeBox=false;
-        ClientSize=new Size(690,375);MinimumSize=new Size(665,395);
-        var root=GlossaryUi.Layout(49,80,49,38,-1,46,47);Controls.Add(root);
-        root.Controls.Add(Style.Label(Text,21,Style.Text),0,0);
-        var help=Style.Label(ui.Get("voiceSendHelp"),10,Style.Muted);help.AutoSize=false;help.Dock=DockStyle.Fill;
-        root.Controls.Add(help,0,1);
-        var chooser=GlossaryUi.Columns(-1,125);
-        routes.AccessibleName=ui.Get("voiceSendRoute");chooser.Controls.Add(routes,0,0);
-        refresh=GlossaryUi.Action(ui.Get("listenRefresh"),()=>LoadOutputs(Output));
-        chooser.Controls.Add(refresh,1,0);
-        root.Controls.Add(chooser,0,2);
-        auto.Text=ui.Get("voiceSendAuto");auto.Checked=automatic;
-        root.Controls.Add(auto,0,3);
-        state.Dock=DockStyle.Fill;state.AutoSize=false;root.Controls.Add(state,0,4);
-        var actions=GlossaryUi.Columns(195,148,-1,177);
-        setup=GlossaryUi.Action(ui.Get("voiceSendCable"),AutoSetup);
-        test=GlossaryUi.Action(ui.Get("voiceSendTest"),Test);
-        undo=GlossaryUi.Action(ui.Get("voiceCableUndo"),UndoGame);
-        actions.Controls.Add(setup,0,0);actions.Controls.Add(test,1,0);actions.Controls.Add(undo,3,0);
-        root.Controls.Add(actions,0,5);
-        var footer=GlossaryUi.Columns(-1,102,100);
-        close=GlossaryUi.Action(ui.Get("cancel"),()=>DialogResult=DialogResult.Cancel);
-        save=GlossaryUi.Action(ui.Get("save"),()=>DialogResult=DialogResult.OK);
-        footer.Controls.Add(close,1,0);footer.Controls.Add(save,2,0);
-        root.Controls.Add(footer,0,6);
-        CancelButton=close;
-        routes.SelectedIndexChanged+=(s,e)=>{
-            state.Text=Route==null?"":ui.Get("voiceCablePickup",Route.Capture.Name);
-            RefreshButtons();
-        };
-        FormClosing+=(s,e)=>{
-            if(settingUp&&e.CloseReason!=CloseReason.WindowsShutDown&&e.CloseReason!=CloseReason.TaskManagerClosing)
-                {e.Cancel=true;return;}
-            if(sample!=null) sample.Cancel();
-        };
-        LoadOutputs(settings.VoiceSendOutput);
-    }
-    void LoadOutputs(string selected) {
-        try {devices=ListenCapture.VoiceRoutes();}
-        catch(Exception) {devices=new ListenCapture.VoiceCableRoute[0];}
-        int saved=Array.FindIndex(devices,item=>item.Playback.Id==selected);
-        routes.SetChoices(new[]{ui.Get("voiceSendNoDevice")}.Concat(devices.Select(route=>route.Playback.Name)).ToArray(),saved+1);
-        state.Text=Route==null?"":ui.Get("voiceCablePickup",Route.Capture.Name);
-        RefreshButtons();
-    }
-    void RefreshButtons() {
-        bool idle=sample==null&&!settingUp;
-        routes.Enabled=refresh.Enabled=setup.Enabled=save.Enabled=idle;
-        close.Enabled=!settingUp;
-        test.Enabled=auto.Enabled=Output.Length>0&&idle;
-        undo.Enabled=idle&&VoiceCableSetup.HasGameBackup;
-    }
-    internal async void AutoSetup() {
-        if(settingUp||sample!=null) return;
-        settingUp=true;
-        RefreshButtons();
-        string selected=Output;
-        try {
-            state.Text=ui.Get("voiceCableInstalling");
-            var result=await Task.Run(()=>VoiceCableSetup.Install());
-            if(IsDisposed) return;
-            if(result!=VoiceCableSetup.InstallResult.Ready) {
-                state.Text=ui.Get(result==VoiceCableSetup.InstallResult.Restart?"voiceCableRestart":
-                    result==VoiceCableSetup.InstallResult.Cancelled?"voiceCableCancelled":
-                    result==VoiceCableSetup.InstallResult.CloseGame?"voiceCableCloseGame":"voiceCableFailed");
-                return;
-            }
-            var route=VoiceCableSetup.SelectRoute(selected);
-            LoadOutputs(route==null?"":route.Playback.Id);
-            if(route==null) {state.Text=ui.Get("voiceCableFailed");return;}
-            if(!ListenCapture.VoiceRouteIsolated(route)) {state.Text=ui.Get("voiceCableDefault");return;}
-            var microphone=VoiceCableSetup.RecordingMic(configuration);
-            if(microphone==null) {state.Text=ui.Get("voiceSendCaptureLoop");return;}
-            if(!applySettings(route.Playback.Id,microphone)) {state.Text=ui.Get("saveFailed");return;}
-            if(!VoiceCableSetup.ConfigureGame(route.Capture.Name)) {
-                state.Text=ui.Get(ListenCapture.FindVrChat()!=0?"voiceCableCloseGame":"voiceCableGameMismatch",route.Capture.Name);
-                return;
-            }
-            VoiceCableSetup.FinishSetup();
-            state.Text=ui.Get("voiceCableReady",route.Capture.Name,microphone.Name);
-        } catch(Exception) {if(!IsDisposed) state.Text=ui.Get("voiceCableFailed");}
-        finally {settingUp=false;if(!IsDisposed) RefreshButtons();}
-    }
-    void UndoGame() {
-        try {state.Text=ui.Get(VoiceCableSetup.UndoGame()?"voiceCableUndone":"voiceCableCloseGame");}
-        catch(Exception) {state.Text=ui.Get("voiceCableFailed");}
-        RefreshButtons();
-    }
-    async void Test() {
-        if(Output.Length==0||sample!=null) return;
-        string route=Output;
-        var token=new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        sample=token;
-        RefreshButtons();
-        try {
-            state.Text=ui.Get("voiceSendPlaying");
-            var wave=VoiceTestTone();
-            await ListenCapture.PlayToVoiceOutput(route,ListenCapture.MonoVoiceWave(wave),null,token.Token);
-            if(!IsDisposed) state.Text=ui.Get("voiceSendTestReady");
-        } catch(VoiceIsolationException) {if(!IsDisposed&&!Disposing) state.Text=ui.Get("voiceSendIsolation");}
-        catch(Exception) {if(!IsDisposed&&!Disposing) state.Text=ui.Get("voiceSendFailed");}
-        finally {sample=null;token.Dispose();if(!IsDisposed&&!Disposing) RefreshButtons();}
-    }
+internal static class VoiceOutputDialog {
     internal static byte[] VoiceTestTone() {
         const int rate=24000, count=rate/4;
         var pcm=new byte[count*2];

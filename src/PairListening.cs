@@ -45,11 +45,11 @@ internal sealed partial class PairWindow {
         if(open&&listeningExpanded&&!IsListenSourceSaved()) OpenListenSettings();
     }
     void SetListeningExpanded(bool open) {
-        if(resourcesDisposed||settingsOpen) return;
+        if(resourcesDisposed||voiceOutputSetupOpen) return;
         if(listeningExpanded==open) return;
         if(listenWindow==null||listenWindow.IsDisposed) {
             listenWindow=new ListenWindow(ui,ListenSource,ListenTarget,ToggleDesktopListening,SetListenSourceLanguage,
-                settings.Recognition.IsPreset("deepseek-asr",QuickPresets.DeepSeekRecognition)||
+                Api.FileOnlyRecognition(settings.Recognition)||
                 !settings.Recognition.IsConfigured&&QuickPresets.CanReuseDeepSeekKey(settings.Translation),RenameListeningSpeaker,OpenListenSettings,ToggleListenProbe);
             listenWindow.Dock=DockStyle.Fill;listenHost.Controls.Add(listenWindow);
             UpdateListening();
@@ -70,58 +70,56 @@ internal sealed partial class PairWindow {
         listenRow.Height=listeningExpanded?Math.Max(112*dpi/96,height):0;
     }
 
-    void OpenListenSettings() {
+    async void OpenListenSettings() {
+        if(inline!=null||center!=null||resourcesDisposed)return;
         if(listenProbeStop!=null) {StopListenProbe();UpdateListening();}
-        using(var dialog=new Form()) {
-            PairUi.StyleForm(dialog);
-            dialog.Text=ui.Get("listenSettings");dialog.ClientSize=new Size(664,502);
-            dialog.MinimumSize=new Size(535,360);dialog.StartPosition=FormStartPosition.CenterParent;
-            dialog.MinimizeBox=dialog.MaximizeBox=dialog.ShowInTaskbar=false;
+        using(var dialog=new InlinePage{Text=ui.Get("listenSettings"),PreferredWidth=628,PreferredHeight=382}) {
             var root=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(13),RowCount=3,ColumnCount=1};
             root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,55));
-            var preferences=new ListenPreferences(ui,settings);
+            var preferences=new ListenPreferences(ui,settings,true);
             root.Controls.Add(preferences,0,0);
             var feedback=Style.Label(IsListenSourceSaved()?"":ui.Get("setupListeningUnavailable"),10,Style.Muted);
+            feedback.Margin=new Padding(4,0,4,0);feedback.AutoSize=false;feedback.Dock=DockStyle.Fill;
             root.Controls.Add(feedback,0,1);
-            var actions=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};
             var save=PairUi.Action(ui.Get("save"),()=>{
                 var next=settings.Clone();
-                try {preferences.Write(next);next.Save();}
+                try {preferences.Write(next,true);
+                    if(VoiceSendRules.Conflicts(next,next.VoiceSendOutput)){feedback.Text=ui.Get("voiceSendConflict");return;}
+                    next.Save();}
                 catch(InvalidOperationException ex) {feedback.Text=ex.Message;return;}
                 catch {feedback.Text=ui.Get("saveFailed");return;}
                 bool restart=settings.ListenMode!=next.ListenMode||settings.ListenProcess!=next.ListenProcess||
                     settings.ListenDevice!=next.ListenDevice||settings.ListenSourceLanguage!=next.ListenSourceLanguage||
-                    settings.ListenTargetLanguage!=next.ListenTargetLanguage||settings.ListenSpeakers!=next.ListenSpeakers;
+                    settings.ListenSpeakers!=next.ListenSpeakers;
                 bool resume=restart&&(listenSession!=null||restartListening);
                 if(restart&&listenSession!=null) StopListening();
                 settings=next;
+                if(listenSession!=null)listenSession.UpdateTarget(ListenTarget);
+                if(vrPanel!=null)vrPanel.WorkspaceRefresh();
                 if(resume) {
                     if(stoppingListen==null) StartListening();
                     else restartListening=true;
                 }
                 UpdateListening();
-                dialog.DialogResult=DialogResult.OK;
+                dialog.Finish(DialogResult.OK);
             });
-            save.BackColor=DesktopTheme.Current.Primary;save.ForeColor=DesktopTheme.Current.OnPrimary;
             var cancel=PairUi.Action(ui.Get("cancel"),dialog.Close);
-            actions.Controls.AddRange(new Control[]{save,cancel});
-            root.Controls.Add(actions,0,2);dialog.Controls.Add(root);
-            dialog.AcceptButton=save;dialog.CancelButton=cancel;
-            dialog.ShowDialog(this);
+            root.Controls.Add(dialog.Actions(save,cancel),0,2);dialog.Controls.Add(root);
+            await dialog.ShowInside(this,listenWindow==null?listenButton:listenWindow.SettingsButton);
         }
     }
     string ListeningAlias(int speaker) {
         string alias;
         return speakerAliases.TryGetValue(speaker,out alias)?alias:"";
     }
-    void RenameListeningSpeaker(int speaker) {
+    async void RenameListeningSpeaker(int speaker) {
         if(speaker<=0||!incoming.Any(line=>line.Speaker==speaker)||listenWindow==null) return;
         int generation=shownListenGeneration;
         string title=ui.Get("listenSpeakerRename");
         using(var dialog=new GlossaryTextDialog(ui,title,"listenSpeakerAlias",24,ListeningAlias(speaker),allowEmpty:true)) {
-            if(dialog.ShowDialog(this)!=DialogResult.OK||generation!=shownListenGeneration) return;
+            if(await dialog.ShowInside(this,listenWindow)!=DialogResult.OK||generation!=shownListenGeneration||resourcesDisposed) return;
             speakerAliases[speaker]=dialog.Value;
             for(int i=0;i<incoming.Count;i++)
                 if(incoming[i].Speaker==speaker) incoming[i]=incoming[i].WithSpeaker(speaker,dialog.Value);
@@ -138,6 +136,7 @@ internal sealed partial class PairWindow {
         bool resume=listenSession!=null||restartListening;
         if(listenSession!=null) StopListening();
         settings=next;
+        if(vrPanel!=null)vrPanel.WorkspaceRefresh();
         if(resume) {
             if(stoppingListen==null) StartListening();
             else restartListening=true;
@@ -362,6 +361,7 @@ internal sealed class ListenWindow : UserControl {
         AutoSizeMode=AutoSizeMode.GrowAndShrink,FlowDirection=FlowDirection.TopDown,WrapContents=false,Margin=Padding.Empty};
     readonly Label empty=Style.Label("",11,Style.Muted);
     readonly List<MessageRow> rows=new List<MessageRow>();
+    internal Control SettingsButton;
     readonly ListenSwitch toggle;
     readonly ListenAudioButton probeButton=new ListenAudioButton();
     readonly Timer signalTimer=new Timer {Interval=120};
@@ -396,6 +396,7 @@ internal sealed class ListenWindow : UserControl {
         Button settingsButton=null;
         if(openSettings!=null) {
             settingsButton=PairUi.Action(ui.Get("settings"),openSettings);
+            SettingsButton=settingsButton;settingsButton.Name="listenOptions";
             settingsButton.AccessibleName=ui.Get("listenSettings");
             settingsButton.Dock=DockStyle.Fill;
             header.Controls.Add(settingsButton);
@@ -697,7 +698,7 @@ internal sealed class ListenPreferences : UserControl {
     readonly InterfaceText ui;
     readonly Settings initial;
     readonly MotionPicker mode=new MotionPicker {CornerRadius=7},selection=new MotionPicker {CornerRadius=7},
-        display=new MotionPicker {CornerRadius=7},sourceLanguage=new MotionPicker {CornerRadius=7},
+        sourceLanguage=new MotionPicker {CornerRadius=7},
         targetLanguage=new MotionPicker {CornerRadius=7};
     readonly Label status=Style.Label("",10,Style.Muted);
     readonly ThemeSwitch speakers=new ThemeSwitch {Dock=DockStyle.Fill,MinimumSize=new Size(0,32)};
@@ -713,16 +714,19 @@ internal sealed class ListenPreferences : UserControl {
     internal string LocaleCode {get {return ui.Code;}}
     internal bool SourceReady {get {return !loading&&(AudioMode==1||SelectedAudio!=null);}}
     internal event Action SourceAvailabilityChanged;
-    internal ListenPreferences(InterfaceText ui,Settings initial) {
+    readonly bool attached;
+    internal ListenPreferences(InterfaceText ui,Settings initial,bool attached=false) {
+        this.attached=attached;
         this.ui=ui;this.initial=initial.Clone();
         Dock=DockStyle.Fill;
-        var root=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=1,RowCount=9};
+        var root=new PaintLayout {Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=9};
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         for(int i=0;i<9;i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(new ThemeScrollView(root,ui.Get("verticalScrollbar")));
-        foreach(var picker in new[]{mode,selection,display,sourceLanguage,targetLanguage}) {
-            picker.MinimumSize=new Size(0,34);picker.Margin=new Padding(4,3,4,5);
+        foreach(var picker in new[]{mode,selection,sourceLanguage,targetLanguage}) {
+            picker.CornerRadius=8;picker.MinimumSize=new Size(0,36);picker.Margin=new Padding(4,3,4,5);
         }
+        mode.Name="listen-mode";selection.Name="listen-source";targetLanguage.Name="listen-target";
         mode.Text=mode.AccessibleName=ui.Get("listenProgram");
         mode.SetChoices(canIsolate?new[]{ui.Get("listenProgram"),ui.Get("listenVrchat"),ui.Get("listenDevice")}:
             new[]{ui.Get("listenDevice")},canIsolate?(initial.ListenMode=="vrchat"?1:initial.ListenMode=="device"?2:0):0);
@@ -737,14 +741,6 @@ internal sealed class ListenPreferences : UserControl {
         root.Controls.Add(scope,0,2);
         var notice=Style.Label(ui.Get("listenCloud"),9,Style.Muted);notice.MaximumSize=new Size(540,0);
         root.Controls.Add(notice,0,3);
-        display.SetChoices(DisplayKeys.Select(k=>ui.Get(k)).ToArray(),DisplayIndex(initial.ListenDisplay));
-        display.AccessibleName=ui.Get("listenVrDisplay");
-        var displayRow=new TableLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1};
-        displayRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,45));
-        displayRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,55));
-        var caption=Style.Label(display.AccessibleName,10,Style.Text);
-        caption.Anchor=AnchorStyles.Left;
-        displayRow.Controls.Add(caption,0,0);displayRow.Controls.Add(display,1,0);root.Controls.Add(displayRow,0,4);
         sourceLanguage.SetChoices(SourceNames(ui),
             1+Array.FindIndex(PairLanguage.ListenSources,l=>l.Code==initial.ListenSourceLanguage));
         targetLanguage.SetChoices(new[]{ui.Get("listenFollowUi")}.Concat(PairLanguage.Available.Select(l=>l.Name(ui))).ToArray(),
@@ -754,19 +750,32 @@ internal sealed class ListenPreferences : UserControl {
         langs.RowStyles.Add(new RowStyle(SizeType.AutoSize));langs.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         sourceLanguage.AccessibleName=ui.Get("listenRecognitionLanguage");
         targetLanguage.AccessibleName=ui.Get("listenOutputLanguage");
-        langs.Controls.Add(Style.Label(sourceLanguage.AccessibleName,10,Style.Text),0,0);
-        langs.Controls.Add(Style.Label(targetLanguage.AccessibleName,10,Style.Text),1,0);
-        langs.Controls.Add(sourceLanguage,0,1);langs.Controls.Add(targetLanguage,1,1);
+        if(!attached) {
+            langs.Controls.Add(Style.Label(sourceLanguage.AccessibleName,10,Style.Text),0,0);
+            langs.Controls.Add(sourceLanguage,0,1);
+            var hint=Style.Label(ui.Get("listenHintLimit"),9,Style.Muted);
+            hint.MaximumSize=new Size(510,0);root.Controls.Add(hint,0,6);
+            bool deepSeek=Api.FileOnlyRecognition(initial.Recognition)||
+                !initial.Recognition.IsConfigured&&QuickPresets.CanReuseDeepSeekKey(initial.Translation);
+            hint.Visible=deepSeek&&sourceLanguage.SelectedIndex>0;
+            sourceLanguage.SelectedIndexChanged+=(s,e)=>hint.Visible=deepSeek&&sourceLanguage.SelectedIndex>0;
+        } else {
+            sourceLanguage.Dispose();
+            langs.ColumnCount=1;langs.ColumnStyles.RemoveAt(1);langs.ColumnStyles[0].Width=100;
+        }
+        int column=attached?0:1;
+        langs.Controls.Add(Style.Label(targetLanguage.AccessibleName,10,Style.Text),column,0);
+        langs.Controls.Add(targetLanguage,column,1);
         root.Controls.Add(langs,0,5);
-        var hint=Style.Label(ui.Get("listenHintLimit"),9,Style.Muted);
-        hint.MaximumSize=new Size(510,0);root.Controls.Add(hint,0,6);
-        bool deepSeek=initial.Recognition.IsPreset("deepseek-asr",QuickPresets.DeepSeekRecognition)||
-            !initial.Recognition.IsConfigured&&QuickPresets.CanReuseDeepSeekKey(initial.Translation);
-        hint.Visible=deepSeek&&sourceLanguage.SelectedIndex>0;
-        sourceLanguage.SelectedIndexChanged+=(s,e)=>hint.Visible=deepSeek&&sourceLanguage.SelectedIndex>0;
+        Action resizeNotes=()=>{
+            int width=Math.Max(140,root.Width-16);scope.MaximumSize=notice.MaximumSize=status.MaximumSize=new Size(width,0);
+        };
+        root.SizeChanged+=(s,e)=>resizeNotes();
+        line.Visible=AudioMode!=1;
+        mode.SelectedIndexChanged+=(s,e)=>line.Visible=AudioMode!=1;
         speakers.Text=ui.Get("listenIdentifySpeakers");speakers.Checked=initial.ListenSpeakers;
         root.Controls.Add(speakers,0,7);
-        status.MaximumSize=new Size(540,0);root.Controls.Add(status,0,8);
+        status.Visible=false;status.MaximumSize=new Size(540,0);root.Controls.Add(status,0,8);
         mode.SelectionChangeCommitted+=(s,e)=>{sourceChanged=true;LoadChoices();};
         selection.SelectionChangeCommitted+=(s,e)=>sourceChanged=true;
         selection.SelectedIndexChanged+=(s,e)=>OnSourceAvailabilityChanged();
@@ -775,7 +784,7 @@ internal sealed class ListenPreferences : UserControl {
         UpdateButtons();
     }
     async void LoadChoices() {
-        int ticket=++scan;
+        int ticket=++scan;status.Visible=false;
         bool playback=AudioMode==2,choose=AudioMode==0;
         string remembered=playback?initial.ListenDevice:initial.ListenProcess;
         var oldOutput=SelectedAudio as ListenCapture.Output;
@@ -800,7 +809,7 @@ internal sealed class ListenPreferences : UserControl {
                     String.Equals((string)entry,oldProcess??remembered+".exe",StringComparison.OrdinalIgnoreCase);
             });
             selection.SetChoices(entries.Select(entry=>entry.ToString()).ToArray(),index);
-        } catch(Exception) {if(!IsDisposed&&ticket==scan) status.Text=ui.Get("listenListError");}
+        } catch(Exception) {if(!IsDisposed&&ticket==scan){status.Text=ui.Get("listenListError");status.Visible=true;}}
         finally {if(!IsDisposed&&ticket==scan) {loading=false;UpdateButtons();}}
     }
     internal static bool HasConfiguredSource(Settings settings) {
@@ -809,11 +818,19 @@ internal sealed class ListenPreferences : UserControl {
             settings.ListenMode=="process"&&!String.IsNullOrWhiteSpace(settings.ListenProcess));
     }
     internal void Write(Settings next,bool requireSource=false) {
-        next.ListenSpeakers=speakers.Checked;
-        next.ListenDisplay=Displays[Math.Max(0,display.SelectedIndex)];
-        var source=SourceAt(sourceLanguage.SelectedIndex);
-        next.ListenSourceLanguage=source==null?"":source.Code;
-        next.ListenTargetLanguage=targetLanguage.SelectedIndex<=0?"":PairLanguage.Available[targetLanguage.SelectedIndex-1].Code;
+        // The wrist can keep editing the live profile while this dialog is open.
+        // Patch only controls the desktop user actually changed.
+        if(speakers.Checked!=initial.ListenSpeakers)next.ListenSpeakers=speakers.Checked;
+        if(!attached) {
+            var source=SourceAt(sourceLanguage.SelectedIndex);
+            if(source!=PairLanguage.ListenSource(initial.ListenSourceLanguage))
+                next.ListenSourceLanguage=source==null?"":source.Code;
+        }
+        var target=targetLanguage.SelectedIndex<=0?null:PairLanguage.Available[targetLanguage.SelectedIndex-1];
+        if(target!=PairLanguage.Get(initial.ListenTargetLanguage))
+            next.ListenTargetLanguage=target==null?"":target.Code;
+        if(!sourceChanged&&(!requireSource||HasConfiguredSource(next))&&(next.ListenMode!=initial.ListenMode||
+            next.ListenDevice!=initial.ListenDevice||next.ListenProcess!=initial.ListenProcess))return;
         if(loading) {
             if(sourceChanged||requireSource&&!HasConfiguredSource(next))
                 throw new InvalidOperationException(ui.Get("listenSelectSource"));

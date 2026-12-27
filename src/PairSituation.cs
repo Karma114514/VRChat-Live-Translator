@@ -76,7 +76,7 @@ internal sealed partial class PairWindow {
         return draft;
     }
     void ToggleSituationRecording() {
-        if(settingsOpen||resourcesDisposed||IsComposing()) return;
+        if(voiceOutputSetupOpen||resourcesDisposed||IsComposing()) return;
         if(voice!=null) {
             if(voice.Situation&&voice.CanStop) FinishRecording(voice);
             return;

@@ -7,6 +7,7 @@ internal sealed partial class PairWindow {
     bool workspaceGameRunning;
     readonly ListeningReference listeningReference=new ListeningReference();
     void BindWorkspace(VrPanel panel) {
+        panel.DesktopEditingKeys=()=>editingDesktopShortcuts||showingOvrShortcut;
         panel.SelectRecordingMode=ChooseRecordingMode;
         panel.SaveWorkspace=ApplyWorkspaceSettings;
         panel.WorkspaceLanguage=SelectLanguage;
@@ -28,17 +29,24 @@ internal sealed partial class PairWindow {
         try {next.Save();}
         catch {status.Text=ui.Get("saveFailed");return false;}
         if(current.OriginalSpeech!=next.OriginalSpeech||current.SpeechLock!=next.SpeechLock) {
+            if(!modeClosing)CloseModes(true);
             CancelVoiceSend(false);InvalidatePending();
         }
         settings=next;
+        if(center!=null)center.SharedChanged(current,next);
         if(vrPanel!=null) vrPanel.WorkspaceRefresh();
         if(current.DesktopAppearance!=next.DesktopAppearance)ApplyAppearance(DesktopTheme.FromId(next.DesktopAppearance));
+        if(current.DeviceId!=next.DeviceId||current.DeviceName!=next.DeviceName)UpdateDesktopShortcuts();
         ReconcileAutomaticReply(current);
         if(current.ListenMode!=next.ListenMode||current.ListenDevice!=next.ListenDevice||
-            current.ListenProcess!=next.ListenProcess||current.ListenSourceLanguage!=next.ListenSourceLanguage) {
+            current.ListenProcess!=next.ListenProcess||current.ListenSourceLanguage!=next.ListenSourceLanguage||
+            current.ListenSpeakers!=next.ListenSpeakers) {
             if(listenSession!=null) {StopListening();restartListening=true;}
             UpdateListening();
-        } else if(current.ListenDisplay!=next.ListenDisplay) UpdateListening();
+        } else if(current.ListenTargetLanguage!=next.ListenTargetLanguage||current.ListenDisplay!=next.ListenDisplay) {
+            if(listenSession!=null)listenSession.UpdateTarget(ListenTarget);
+            UpdateListening();
+        }
         return true;
     }
     void ReconcileAutomaticReply(Settings previous) {
@@ -73,13 +81,16 @@ internal sealed partial class PairWindow {
         switch(vrReply.Stage) {
             case VrReplyStage.Recording:return VrWorkspacePhase.Recording;
             case VrReplyStage.Ready:return VrWorkspacePhase.Review;
-            case VrReplyStage.Failed:return VrWorkspacePhase.Failed;
+            case VrReplyStage.Failed:return vrReply.Recoverable?VrWorkspacePhase.Retry:VrWorkspacePhase.Failed;
             case VrReplyStage.Finished:return VrWorkspacePhase.Idle;
             default:return VrWorkspacePhase.Working;
         }
     }
+    bool EditingAnyShortcut {
+        get {return editingDesktopShortcuts||showingOvrShortcut||vrPanel!=null&&vrPanel.EditingBindings;}
+    }
     void DispatchWorkspaceShortcut(string action) {
-        if(resourcesDisposed||settingsOpen||showingOvrShortcut||voiceOutputSetupOpen||IsComposing())return;
+        if(resourcesDisposed||EditingAnyShortcut||voiceOutputSetupOpen||IsComposing())return;
         switch(action) {
             case "mode":ChooseRecordingMode(!settings.OriginalSpeech,settings.SpeechLock);return;
             case "conversation":ToggleWorkspaceConversation();return;
@@ -90,7 +101,12 @@ internal sealed partial class PairWindow {
         long now=vrConversationClock.ElapsedMilliseconds;
         if(now-workspaceRecordAt<300)return;
         workspaceRecordAt=now;
-        if(action=="redo") {
+        if(action=="stop") {
+            if(voice!=null&&voice.CanStop&&voice.Conversation!=null&&!voice.RevisionInstruction)FinishRecording(voice);
+            return;
+        }
+        if(action=="redo"||action=="confirm"&&WorkspaceReplyPhase()==VrWorkspacePhase.Failed&&
+                vrPanel!=null&&vrPanel.ReplyKeysLinked) {
             var pending=DisplayVrReply();
             if(pending==null||pending.TextSubmitted)return;
             CancelVrReply();
@@ -106,7 +122,7 @@ internal sealed partial class PairWindow {
             }
             if(!draft.CanSubmit(vrPanel.VisibleReplyTicket,now))return;
         }
-        if(action=="record"||action=="confirm")ToggleVrConversationRecord();
+        if(action=="record"&&WorkspaceReplyPhase()==VrWorkspacePhase.Idle||action=="confirm")ToggleVrConversationRecord();
     }
     void ToggleVrVoiceRevision() {
         var draft=vrReply;
@@ -119,7 +135,7 @@ internal sealed partial class PairWindow {
     }
     void UpdateWorkspaceHandsFree(bool canCapture) {
         var session=voice;
-        if(!settings.VrReplyDirect||!canCapture||settingsOpen||voiceOutputSetupOpen||showingOvrShortcut||
+        if(!settings.VrReplyDirect||!canCapture||voiceOutputSetupOpen||showingOvrShortcut||
             editingDesktopShortcuts||resourcesDisposed||!VoiceSendRules.IsSafeAutomaticInput(settings.DeviceName)) {
             if(session!=null&&session.HandsFree&&session.CanStop)CancelVrReply();
             return;
@@ -171,7 +187,7 @@ internal sealed partial class PairWindow {
         return HasVoiceOutput&&!VoiceSendConflict&&!voiceOutputSetupOpen&&VoiceSendRules.SpeechProfile(settings,WorkspaceHistoryLanguage(entry))!=null;
     }
     string SendWorkspaceHistory(VrHistoryEntry entry,bool synthesize) {
-        if(entry.Source!=VrHistorySource.Reply||settingsOpen||voiceOutputSetupOpen||resourcesDisposed||vrPanel==null||vrPanel.WorkspacePageOpen)return "";
+        if(entry.Source!=VrHistorySource.Reply||voiceOutputSetupOpen||resourcesDisposed||vrPanel==null||vrPanel.WorkspacePageOpen)return "";
         string text=entry.Outgoing;
         if(String.IsNullOrWhiteSpace(text))return ui.Get("chatboxInvalid");
         if(ListenCapture.FindVrChat()==0)return ui.Get("voiceSendNoGame");

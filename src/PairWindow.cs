@@ -59,7 +59,7 @@ internal sealed partial class PairWindow : Form {
     int source=-1, translatedSide=-1;
     bool currentResult,updating,stacked,layoutReady,resourcesDisposed,compactRail;
     VrPanel vrPanel;
-    VrOptions vrOptions;
+
 
     public PairWindow(Settings initial,Api api,EventWaitHandle show,Action<string> writeClipboard=null,
         Func<byte[],CancellationToken,Task> playWave=null) {
@@ -136,7 +136,7 @@ internal sealed partial class PairWindow : Form {
             undoButtons[i].Submit=ticket=>UndoReply(side,ticket);
         }
         swap.Click+=(s,e)=>Swap();
-        settingsButton.Click+=(s,e)=>OpenSettings();
+        settingsButton.Click+=(s,e)=>OpenSettingsCenter();
         translate=(MotionButton)PairUi.Action("",TranslateNow);
         translate.CornerRadius=8;
         translate.BackColor=DesktopTheme.Current.Primary;
@@ -687,6 +687,7 @@ internal sealed partial class PairWindow : Form {
         try {settings.Save();}
         catch {settings.AutoCopyJapaneseRomaji=!settings.AutoCopyJapaneseRomaji;status.Text=ui.Get("saveFailed");}
         if(!settings.AutoCopyJapaneseRomaji) romajiCopyTicket=-1;
+        UpdateQuickCopy();
     }
     void SelectLanguage(int side,PairLanguage language) {
         if(language==null||language==languages[side]) return;
@@ -725,10 +726,14 @@ internal sealed partial class PairWindow : Form {
         RememberLanguages();
     }
     void RememberLanguages() {
+        CloseModes(true);
         int ownSide=settings.PairSwapped?1:0;
         SpeechMode.Normalize(settings,languages[0],languages[1]);
         settings.MyLanguage=languages[ownSide].Code;
         settings.OtherLanguage=languages[1-ownSide].Code;
+        UpdateQuickCopy();
+        if(center!=null)center.RefreshSoon();
+        if(vrPanel!=null)vrPanel.WorkspacePairChanged();
         try { settings.Save(); }
         catch { status.Text=ui.Get("saveLanguagesFailed"); }
     }
@@ -841,9 +846,17 @@ internal sealed partial class PairWindow : Form {
         BeginTranslation();
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+        if(inline!=null){
+            if(inline.Key(keyData))return true;
+            return base.ProcessCmdKey(ref msg,keyData);
+        }
+        if(center!=null){
+            if(keyData==DesktopShortcutRules.OpenSettings){center.Back();return true;}
+            return base.ProcessCmdKey(ref msg,keyData);
+        }
         if(keyData==Keys.Escape&&historyWindow!=null) {historyWindow.Close();return true;}
-        if(keyData==(Keys.Control|Keys.Oemcomma)&&!IsComposing()&&screenshotOperation==null) {
-            OpenSettings();return true;
+        if(keyData==DesktopShortcutRules.OpenSettings&&!IsComposing()&&screenshotOperation==null) {
+            OpenSettingsCenter();return true;
         }
         if(keyData==Keys.Escape&&!IsComposing()&&screenshotOperation!=null) {
             CancelScreenshotFromWindow();return true;
@@ -853,7 +866,7 @@ internal sealed partial class PairWindow : Form {
             CancelVoiceFromWindow();
             return true;
         }
-        if(keyData==(Keys.Control|Keys.Enter)&&historyWindow==null) { TranslateNow(); return true; }
+        if(keyData==DesktopShortcutRules.TranslateNow) { TranslateNow(); return true; }
         return base.ProcessCmdKey(ref msg,keyData);
     }
     async void BeginTranslation(int autoVoiceArm=-1,bool automatic=false) {
@@ -916,12 +929,6 @@ internal sealed partial class PairWindow : Form {
         vrPanel.ScreenshotReady=CanRecognizeScreenshot;
         vrPanel.TranslateCapture=TranslateVrScreenshot;
         vrPanel.SaveCaptureLanguage=SetVrCaptureLanguage;
-        vrPanel.SaveCaptureInView=enabled=>{
-            var next=settings.Clone();
-            next.VrCaptureInView=enabled;
-            next.Save();
-            settings=next;
-        };
         vrPanel.SaveCaptureCalibration=(device,profile)=>{
             var next=settings.Clone();
             next.SetCaptureProfile(device,profile);
@@ -1005,33 +1012,11 @@ internal sealed partial class PairWindow : Form {
         settings=next;
         if(enabled) GetVrPanel().Start();
         else if(vrPanel!=null) {CancelVrReply();vrPanel.Stop();}
-        if(vrOptions!=null) vrOptions.SyncEnabled();
+        if(center!=null)center.RefreshSoon();
     }
     void DisableVrOverlay() {
         try {SetVrOverlay(false);}
         catch {vrPanel.Stop();status.Text=ui.Get("saveFailed");}
-    }
-    void OpenVrOptions() {
-        var panel=GetVrPanel();
-        try {
-            using(var dialog=new VrOptions(ui,()=>settings,panel,SetVrOverlay,hand=>{
-                SaveVrPlacement(hand,default(VrTransform));
-                panel.InvalidatePlacement();
-            },SetVrPanelScale,enabled=>{
-                var next=settings.Clone();
-                next.VrPanelGazeFade=enabled;next.Save();settings=next;
-            },ApplyWorkspaceSettings,OpenListenSettings,()=>OpenVoiceOutput(false,true),OpenOvrAdvancedShortcuts)) {
-                vrOptions=dialog;
-                dialog.ShowDialog(this);
-            }
-        } finally {vrOptions=null;}
-    }
-    void SetVrPanelScale(int scale) {
-        var next=settings.Clone();
-        next.VrPanelScale=VrPanel.PanelScale(scale);
-        next.Save();
-        settings=next;
-        vrPanel.RefreshSize();
     }
     void SetVrCaptureShortcut(bool enabled) {
         var next=settings.Clone();
@@ -1044,9 +1029,6 @@ internal sealed partial class PairWindow : Form {
         next.VrShowCaptureTranslation=translated;
         next.Save();
         settings=next;
-    }
-    void OpenAppearance() {
-        using(var dialog=new ThemePickerWindow(ui,settings.DesktopAppearance,SetAppearance)) dialog.ShowDialog(this);
     }
     bool SetAppearance(DesktopTheme theme) {
         var previous=DesktopTheme.Current;
@@ -1070,60 +1052,35 @@ internal sealed partial class PairWindow : Form {
 
         UpdateActions();
     }
-    void OpenSettings() {OpenSettings(false);}
-    void OpenProviderSettings() {OpenSettings(true);}
-    void OpenSettings(bool provider,string setupNotice=null) {
-        CloseToolsDrawer();
-        CloseTranslationDrawer();
-        CancelVoiceSend(false);
-        InvalidatePending();
-        settingsOpen=true;
-        if(vrPanel!=null) vrPanel.Suspend(true);
-        try {
-            using(var dialog=new PairSetupWindow(settings,api,false)) {
-                if(provider) dialog.SelectProviderSettings();
-                if(setupNotice!=null) dialog.ShowSetupNotice(setupNotice);
-                if(dialog.ShowDialog(this)==DialogResult.OK) {
-                    bool languageChanged=settings.InterfaceLanguage!=dialog.Result.InterfaceLanguage;
-                    bool reconnect=languageChanged||settings.ListenMode!=dialog.Result.ListenMode||
-                        settings.ListenProcess!=dialog.Result.ListenProcess||settings.ListenDevice!=dialog.Result.ListenDevice||
-                        settings.ListenSourceLanguage!=dialog.Result.ListenSourceLanguage||
-                        settings.ListenTargetLanguage!=dialog.Result.ListenTargetLanguage||
-                        settings.ListenSpeakers!=dialog.Result.ListenSpeakers||
-                        Json.Write(settings.Translation)!=Json.Write(dialog.Result.Translation)||
-                        Json.Write(settings.Recognition)!=Json.Write(dialog.Result.Recognition);
-                    bool keepListening=listenSession!=null&&reconnect;
-                    if(reconnect) StopListening();
-                    if(languageChanged&&listenWindow!=null&&!listenWindow.IsDisposed) {
-                        listenWindow.Dispose();
-                        listenWindow=null;
-                        listeningExpanded=false;
-                        listenHost.Hide();
-                        listenRow.Height=0;
-                    }
-                    if(languageChanged&&historyWindow!=null) historyWindow.Close();
-                    settings=dialog.Result;
-                    cachedReadAloud=null;
-                    ui=new InterfaceText(settings.InterfaceLanguage);
-                    ApplyAppearance(DesktopTheme.FromId(settings.DesktopAppearance));
-                    RefreshLabels();
-                    UpdateListening();
-                    if(keepListening) {
-                        if(stoppingListen==null) StartListening();
-                        else restartListening=true;
-                    }
-                }
-            }
-        } finally {
-            settingsOpen=false;
-            if(vrPanel!=null) vrPanel.Suspend(false);
+    void OpenProviderSettings(){OpenSettingsCenter(3);}
+    void OpenSettings(bool provider,string setupNotice=null) {OpenSettingsCenter(provider?3:1,setupNotice);}
+    bool SetInterfaceLanguage(string language) {
+        if(language==ui.Code)return true;
+        var next=settings.Clone();next.InterfaceLanguage=language;
+        // An older profile may still derive the pair from the interface locale.
+        next.MyLanguage=languages[settings.PairSwapped?1:0].Code;
+        next.OtherLanguage=languages[settings.PairSwapped?0:1].Code;
+        try {next.Save();}catch{return false;}
+        bool expanded=listeningExpanded;
+        if(listenWindow!=null&&!listenWindow.IsDisposed) {
+            StopListenProbe();listenWindow.Dispose();listenWindow=null;listeningExpanded=false;
         }
-        UpdateDesktopShortcuts();
-        Queue();
+        settings=next;
+        ui=new InterfaceText(language);
+        if(listenSession!=null)listenSession.UpdateTarget(ListenTarget);
+        if(historyWindow!=null&&!historyWindow.IsDisposed)historyWindow.Localize(ui);
+        RefreshLabels();
+        if(expanded)SetListeningExpanded(true);
+        UpdateListening();
+        if(request==null&&voice==null)ShowIdle();
+        if(vrPanel!=null)vrPanel.WorkspaceRefresh();
+        return true;
     }
     protected override void Dispose(bool disposing) {
         if(disposing&&!resourcesDisposed) {
             resourcesDisposed=true;
+            ClearInline();
+            if(center!=null){center.Dispose();center=null;}
             if(screenshotRegionResult!=null) screenshotRegionResult.Close();
 
             CancelHistoryCopy();
@@ -1278,10 +1235,14 @@ internal static class UiGlyph {
                 case "editDraft":
                     g.DrawLines(pen,new[]{new Point(-7,7),new Point(-5,1),new Point(4,-8),new Point(8,-4),new Point(-1,5),new Point(-7,7)});
                     break;
+                case "back":
+                    g.DrawLines(pen,new[]{new Point(0,-6),new Point(-6,0),new Point(0,6)});g.DrawLine(pen,-6,0,7,0);break;
                 case "undo":
                     g.DrawLines(pen,new[]{new Point(-2,-7),new Point(-8,-1),new Point(-2,5)});
                     g.DrawArc(pen,-7,-2,15,14,230,160);
                     break;
+                case "plus":
+                    g.DrawLine(pen,-6,0,6,0);g.DrawLine(pen,0,-6,0,6);break;
                 case "conditions":
                     g.DrawLines(pen,new[]{new Point(-8,-5),new Point(-5,-2),new Point(-1,-7)});
                     g.DrawLines(pen,new[]{new Point(-8,4),new Point(-5,7),new Point(-1,2)});

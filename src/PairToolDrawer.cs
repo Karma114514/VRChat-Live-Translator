@@ -51,7 +51,7 @@ internal sealed partial class PairWindow {
             menu.Region=new Region(shape);
         menu.Show(toolsButton,toolsButton.PointToClient(new Point(x+(animate?offset:0),y)),ToolStripDropDownDirection.BelowRight);
         if(toolsDrawer!=menu||!menu.Visible) return;
-        menu.Items[1].Select();
+        menu.Items[0].Select();
         menu.Update();
         toolsReveal.Run(0,1,210,value=>{
             if(toolsDrawer!=menu||!menu.Visible) return;
@@ -61,39 +61,32 @@ internal sealed partial class PairWindow {
     }
 
     internal ToolStripDropDown BuildToolsDrawer(Size max) {
-        int width=Math.Min(max.Width,Math.Max(260,InterfaceCaption.Width(ui.Get("toolsShortcuts"),toolsButton.Font)+76));
-        string[] labels={ui.Get("conditionTitle"),ui.Get("glossaryTitle"),ui.Get("voiceSendTitle"),ui.Get("toolsVr"),
-            ui.Get("desktopShortcuts"),ui.Get("ovrShortcutTitle"),ui.Get("appearance")};
-        foreach(string label in labels)
-            width=Math.Min(max.Width,Math.Max(width,InterfaceCaption.Width(label,toolsButton.Font)+67));
-        int height=Math.Min(max.Height,374);
+        var names=new[]{ui.Get("pcRules"),ui.Get("glossaryTitle")};
+        int scale=Math.Max(96,toolsButton.DeviceDpi);
+        int width=Math.Min(max.Width,Math.Max(242*scale/96,Math.Max(InterfaceCaption.Width(names[0],toolsButton.Font),
+            InterfaceCaption.Width(names[1],toolsButton.Font))+122*scale/96));
+        int row=Math.Max(49*scale/96,toolsButton.Font.Height+15);
         var menu=new ToolStripDropDown {AutoSize=false,CanOverflow=false,LayoutStyle=ToolStripLayoutStyle.VerticalStackWithOverflow,
-            Font=toolsButton.Font,Padding=new Padding(7),Size=new Size(width,height),Renderer=new ToolsDrawerRenderer(),
+            Font=toolsButton.Font,Padding=new Padding(7),Size=new Size(width,14+row*2),Renderer=new ToolsDrawerRenderer(),
             AccessibleName=ui.Get("toolsDrawer"),ShowItemToolTips=true};
-        int usable=width-14;
-        int row=Math.Min(36,(height-14)*7/10/7),heading=Math.Min(26,(height-14-7*row)/4);
-        AddToolsHeading(menu,"toolsTranslation",usable,heading);
-        AddTool(menu,labels[0],"conditions",OpenPairConditions,usable,row);
-        AddTool(menu,labels[1],"glossary",OpenGlossary,usable,row);
-        AddToolsHeading(menu,"toolsDevices",usable,heading);
-        AddTool(menu,labels[2],"voiceSend",OpenVoiceOutput,usable,row);
-        AddTool(menu,labels[3],"vr",OpenVrOptions,usable,row);
-        AddToolsHeading(menu,"toolsShortcuts",usable,heading);
-        AddTool(menu,labels[4],"keyboard",OpenDesktopShortcuts,usable,row);
-        AddTool(menu,labels[5],"controller",OpenControllerShortcuts,usable,row);
-        AddToolsHeading(menu,"toolsInterface",usable,heading);
-        AddTool(menu,labels[6],"appearance",OpenAppearance,usable,row);
+        AddTool(menu,names[0],"conditions","hubAddRule",OpenPairConditions,width-14,row);
+        AddTool(menu,names[1],"glossary","hubAddTerm",OpenGlossary,width-14,row);
         return menu;
     }
 
-    void AddToolsHeading(ToolStripDropDown menu,string key,int width,int height) {
-        menu.Items.Add(new ToolStripLabel(ui.Get(key)) {AutoSize=false,Size=new Size(width,height),Margin=Padding.Empty});
-    }
-    void AddTool(ToolStripDropDown menu,string label,string icon,Action action,int width,int height) {
-        var item=new ToolStripMenuItem(label) {AutoSize=false,Size=new Size(width,height),Margin=Padding.Empty,
-            Tag=icon,AccessibleName=label,ToolTipText=InterfaceCaption.WrappedHeight(label,menu.Font,width-50)>height?label:""};
-        item.Click+=(sender,e)=>{CloseToolsDrawer();action();};
-        menu.Items.Add(item);
+    void AddTool(ToolStripDropDown menu,string label,string icon,string addKey,Action<bool> open,int width,int height) {
+        var row=new Panel {Name=icon,Size=new Size(width,height),BackColor=Style.Panel,Margin=Padding.Empty,
+            Padding=new Padding(1,3,1,3)};
+        var manage=new IconButton(icon){Name=icon+"-manage",AccessibleName=label,Margin=Padding.Empty,Font=toolsButton.Font};
+        manage.SetCaption(label,"");
+        var create=new IconButton("plus"){Name=icon+"-add",AccessibleName=ui.Get(addKey),Dock=DockStyle.Right,
+            Width=height-6,Margin=Padding.Empty};
+        manage.Click+=(s,e)=>{CloseToolsDrawer();open(false);};
+        create.Click+=(s,e)=>{CloseToolsDrawer();open(true);};
+        var tip=new ToolTip();tip.SetToolTip(create,create.AccessibleName);row.Disposed+=(s,e)=>tip.Dispose();
+        row.Controls.Add(manage);row.Controls.Add(create);
+        var host=new ToolStripControlHost(row){AutoSize=false,Size=row.Size,AccessibleName=label,Margin=Padding.Empty,Padding=Padding.Empty};
+        menu.Items.Add(host);
     }
     void CloseToolsDrawer() {
         if(toolsDrawer!=null) toolsDrawer.Close();
@@ -107,26 +100,6 @@ internal sealed partial class PairWindow {
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             using(var shape=MotionCard.Rounded(new Rectangle(0,0,e.ToolStrip.Width-1,e.ToolStrip.Height-1),11))
             using(var pen=new Pen(DesktopTheme.Current.Border)) e.Graphics.DrawPath(pen,shape);
-        }
-        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
-            if(!e.Item.Selected) return;
-            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            using(var shape=MotionCard.Rounded(Rectangle.Inflate(new Rectangle(Point.Empty,e.Item.Size),-2,-2),7))
-            using(var brush=new SolidBrush(DesktopTheme.Current.Highlight)) e.Graphics.FillPath(brush,shape);
-        }
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
-            bool heading=e.Item is ToolStripLabel;
-            int x=heading?11:42;
-            if(!heading) {
-                var state=e.Graphics.Save();
-                try {
-                    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-                    e.Graphics.TranslateTransform(21,e.Item.Height/2f);
-                    using(var pen=new Pen(DesktopTheme.Current.Text,1.5f)) UiGlyph.Draw(e.Graphics,pen,(string)e.Item.Tag);
-                } finally {e.Graphics.Restore(state);}
-            }
-            InterfaceCaption.Draw(e.Graphics,e.Text,e.TextFont,new Rectangle(x,0,e.Item.Width-x-8,e.Item.Height),
-                heading?DesktopTheme.Current.Muted:DesktopTheme.Current.Text);
         }
     }
 }

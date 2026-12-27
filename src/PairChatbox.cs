@@ -15,7 +15,7 @@ internal sealed partial class PairWindow {
 
     int ChatboxTicket(int side) {
         return side>=0&&side==translatedSide&&currentResult&&chatboxRevision==revision&&
-            request==null&&voice==null&&screenshotOperation==null&&!settingsOpen&&!chatboxDraftOpen&&!replyDialogOpen&&
+            request==null&&voice==null&&screenshotOperation==null&&!voiceOutputSetupOpen&&!chatboxDraftOpen&&!replyDialogOpen&&
             !resourcesDisposed&&!IsComposing()&&!String.IsNullOrWhiteSpace(editors[side].Text)?revision:-1;
     }
 
